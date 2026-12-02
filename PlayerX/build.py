@@ -64,12 +64,38 @@ SCRIPTS_DIR     = os.path.join(SOURCE_DIR, "scripts")
 REPO_ROOT_LEGACY    = os.path.dirname(SOURCE_DIR)
 PARENT_BUILD_LEGACY = os.path.join(REPO_ROOT_LEGACY, "build")
 
+# 构建目录后缀：默认空（build/out / build/install）。
+# 需要"同一台机器用不同 Qt 出两套包"时用 --suffix 或 PLAYERX_BUILD_SUFFIX 隔离，
+# 典型场景：主线用 brew Qt（minos 14.0，最低 macOS 14），另出一份 legacy 包给
+# macOS 13 用户（用官方二进制 Qt，minos 13.0）：
+#   QT6_DIR=~/Qt/6.11.2/macos python3 build.py --suffix macos13 --clean --package
+# 两套产物目录互不覆盖，来回切换不需要全量重编（CMake cache 各自独立）。
+BUILD_SUFFIX = ""
+
+# 更新通道名覆写（默认空 → 按架构自动推导 mac-x64 / mac-arm64）。
+# 用于"同一架构出两份包、各自一条更新通道"的场景，典型是 macOS 13 老系统：
+# 主线 x64 包内嵌的 Qt 要求 macOS 14+，老系统用户装了会启动崩溃，因此单独维护
+# 一条 mac-x64-legacy 通道（低部署目标的 Qt 构建），客户端 Updater::platformKey()
+# 会按当前系统版本选择对应通道。
+# 注意：latest.json 只有**一个** version 字段，两条通道必须同版本号。
+CHANNEL = ""
+
+# 是否跳过写 release/latest.json（纯本地出包、不想动更新清单时用）。
+NO_LATEST_JSON = False
+
+# 是否构建 macOS x64 legacy 包（--legacy-mac 一键开关）。
+# 开启后自动等价于：官方二进制 Qt + suffix=legacy + channel=mac-x64-legacy
+# + 注入 PLAYERX_MAC_X64_LEGACY 宏（Updater.cpp 那段 legacy 分支才会被编译进产物）。
+# 主线 x64 与 arm64 构建恒为 False —— 这是"不影响正常 mac 编译"的隔离点。
+LEGACY_MAC = False
+
+
 def build_dir_for(target: str) -> str:
-    suffix = "_win" if target == "windows" else ""
+    suffix = "_win" if target == "windows" else BUILD_SUFFIX
     return os.path.join(BUILD_ROOT, f"out{suffix}")
 
 def install_dir_for(target: str) -> str:
-    suffix = "_win" if target == "windows" else ""
+    suffix = "_win" if target == "windows" else BUILD_SUFFIX
     return os.path.join(BUILD_ROOT, f"install{suffix}")
 
 
@@ -380,6 +406,183 @@ def prepare_icons():
         success(f"已生成 {os.path.basename(ico_out)}")
 
 
+# ─── macOS 最低系统版本（deployment target）推导 ──────────────────────────────
+# 背景（一次真实线上崩溃）：
+#   CMAKE_OSX_DEPLOYMENT_TARGET 只约束"我们自己编译的代码"，完全管不到
+#   macdeployqt 内嵌进来的 Qt framework。brew 的 Qt 6.11 是 minos=14.0 / sdk=14.5
+#   编出来的，引用了 macOS 14 才导出的 std::pmr::memory_resource；而我们声明
+#   LSMinimumSystemVersion=13.0，macOS 13 用户双击后 LaunchServices 放行，dyld 却
+#   在启动期报 "Symbol not found: __ZNSt3__13pmr15memory_resourceD2Ev" 直接
+#   SIGABRT —— 用户侧就是"打开就闪退"，没有任何可读提示。
+# 因此：真实下限 = max(脚本默认, Qt framework minos)，并且打包后还要按 .app 内
+# 所有 Mach-O 的实际 minos 再校正一次 Info.plist（见 verify_macos_min_system）。
+MACOS_MIN_FALLBACK = "13.0"
+
+
+def _ver_tuple(v: str) -> tuple:
+    """把 "14" / "14.0" / "14.0.1" 转成可比较的三段元组。"""
+    parts = (v.split(".") + ["0", "0"])[:3]
+    try:
+        return tuple(int(x) for x in parts)
+    except ValueError:
+        return (0, 0, 0)
+
+
+def _macho_minos(path: str) -> str:
+    """返回 Mach-O 的 LC_BUILD_VERSION.minos（如 "14.0"），拿不到返回 ""。
+
+    minos 是"这个二进制能在哪个系统上运行"的唯一真相。dyld 虽然不主动拒绝高
+    minos 的镜像，但高 minos 意味着它是用更新的 SDK 编的，极可能引用老系统
+    libc++.1.dylib 里根本不存在的符号，启动期必崩。
+    """
+    try:
+        out = subprocess.run(
+            ["vtool", "-show-build", path],
+            capture_output=True, text=True, timeout=60,
+        ).stdout
+    except (FileNotFoundError, subprocess.SubprocessError):
+        return ""
+    m = re.search(r"minos\s+([0-9]+(?:\.[0-9]+)*)", out)
+    return m.group(1) if m else ""
+
+
+def _qt_minos(qt_dir: str) -> str:
+    """探测 Qt framework 自身的最低系统要求（读 QtCore 的 minos）。"""
+    if not qt_dir:
+        return ""
+    core = os.path.join(qt_dir, "lib", "QtCore.framework", "Versions", "A", "QtCore")
+    return _macho_minos(core) if os.path.isfile(core) else ""
+
+
+def _find_official_qt_macos() -> str:
+    """探测"官方二进制 Qt"（非 brew 源码编译），供 --legacy-mac 使用。
+
+    legacy 通道存在的全部意义就是"低部署目标"：官方预编译包的 framework minos
+    是 13.0，而 brew 的 qtbase formula 把 CMAKE_OSX_DEPLOYMENT_TARGET 钳在
+    min(系统版本, 14.0)，编出来必然是 14.0。所以这里只认官方安装布局
+    （~/Qt/6.x.y/macos 这种），**绝不回退到 brew** —— 否则编出来的包照样
+    在 macOS 13 上闪退，而且不会有任何提示。
+
+    优先级：
+      1) 环境变量 PLAYERX_LEGACY_QT_DIR（环境固定的机器建议直接写死这个）
+      2) ~/Qt、/opt/Qt、/Applications/Qt 下的 6.x.y/macos，取版本号最高者
+    """
+    env_p = os.environ.get("PLAYERX_LEGACY_QT_DIR", "").strip()
+    if env_p:
+        p = os.path.expanduser(env_p)
+        if os.path.isdir(p):
+            return p
+        warn(f"PLAYERX_LEGACY_QT_DIR={env_p} 无效，继续在默认位置搜索")
+
+    home = os.path.expanduser("~")
+    best, best_v = "", (0, 0, 0)
+    for base in (os.path.join(home, "Qt"), "/opt/Qt", "/Applications/Qt"):
+        if not os.path.isdir(base):
+            continue
+        for v in sorted(os.listdir(base), reverse=True):
+            if not v.startswith("6."):
+                continue
+            cand = os.path.join(base, v, "macos")
+            core = os.path.join(cand, "lib", "QtCore.framework", "Versions", "A", "QtCore")
+            if os.path.isfile(core) and os.path.isfile(os.path.join(cand, "bin", "macdeployqt")):
+                if _ver_tuple(v) > best_v:
+                    best, best_v = cand, _ver_tuple(v)
+    return best
+
+
+def verify_macos_min_system(app_path: str):
+    """扫描 .app 内所有 Mach-O，把 Info.plist 的 LSMinimumSystemVersion 校正为真实下限。
+
+    CMake 只会把 CMAKE_OSX_DEPLOYMENT_TARGET 写进 Info.plist，它不知道 macdeployqt
+    内嵌的 Qt framework / brew 第三方 dylib 各自的 minos。这里统一取最大值并改写
+    声明，让老系统用户被 LaunchServices 拦下、看到"需要 macOS X 或更高版本"的
+    明确提示，而不是毫无信息的启动崩溃。
+
+    必须在 codesign 之前调用：改写 Info.plist 会让旧签名失效。
+    """
+    if not os.path.isdir(app_path):
+        return
+
+    # Mach-O magic：64/32 位镜像 + fat 头
+    _magics = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+    by_minos: dict = {}
+    for dpath, _, files in os.walk(app_path):
+        for f in files:
+            p = os.path.join(dpath, f)
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue
+            try:
+                with open(p, "rb") as fh:
+                    if fh.read(4) not in _magics:
+                        continue
+            except OSError:
+                continue
+            m = _macho_minos(p)
+            if m:
+                by_minos.setdefault(m, []).append(os.path.relpath(p, app_path))
+
+    if not by_minos:
+        warn("未能读取任何 Mach-O 的 minos（vtool 缺失？），跳过最低系统版本校验")
+        return
+
+    # 参与"声明下限"计算的只有两类可信二进制：
+    #   * 主可执行文件（我们自己编的，minos = CMAKE_OSX_DEPLOYMENT_TARGET）
+    #   * Qt*.framework（Qt 官方/brew 用明确的 deployment target 编的，minos 可信）
+    # 其余 brew 第三方 dylib（ssl / zstd / pcre2 …）的 minos 只反映构建机 SDK 版本
+    # （本机 brew 是源码编译，minos 直接等于 26.0），并不代表它真的用到 26 才有的
+    # 符号 —— dyld 只按符号解析，不看 minos。把它们算进来会把 LSMinimumSystemVersion
+    # 抬到 26.0 这种荒谬值，反而让所有用户都打不开。这里仅统计提示。
+    def _is_binding(rel: str) -> bool:
+        return ".framework/" in rel or rel.startswith("Contents/MacOS")
+
+    binding = {m: [f for f in fs if _is_binding(f)] for m, fs in by_minos.items()}
+    binding = {m: fs for m, fs in binding.items() if fs}
+    if not binding:
+        warn("未找到主 exe / Qt framework，跳过 LSMinimumSystemVersion 校正")
+        return
+    worst = max(binding, key=_ver_tuple)
+
+    info("最低系统版本扫描: " + ", ".join(
+        f"minos {k} × {len(v)}" for k, v in sorted(by_minos.items(), key=lambda x: _ver_tuple(x[0]))))
+    others = sorted({m for m in by_minos if _ver_tuple(m) > _ver_tuple(worst)})
+    if others:
+        warn(f"另有第三方 dylib 的 minos 高于 {worst}（{'/'.join(others)}，多为构建机 "
+             f"brew 用新 SDK 编的）：dyld 只按符号解析、不看 minos，一般不影响运行，"
+             f"但出包前建议在目标系统上实机验证一次")
+
+    plist = os.path.join(app_path, "Contents", "Info.plist")
+    if not os.path.isfile(plist):
+        warn(f"未找到 {plist}，跳过 LSMinimumSystemVersion 校正")
+        return
+
+    declared = subprocess.run(
+        ["plutil", "-extract", "LSMinimumSystemVersion", "raw", "-o", "-", plist],
+        capture_output=True, text=True,
+    ).stdout.strip()
+
+    if declared and _ver_tuple(declared) >= _ver_tuple(worst):
+        info(f"LSMinimumSystemVersion={declared} 已覆盖产物真实下限 {worst}")
+        return
+
+    warn(f"Info.plist 声明 LSMinimumSystemVersion={declared or '<未设置>'}，"
+         f"但 .app 内有 minos {worst} 的二进制；若按旧声明分发到更低系统，"
+         f"dyld 会因缺符号在启动期 SIGABRT（表现为打开即闪退）。")
+    r = subprocess.run(
+        ["plutil", "-replace", "LSMinimumSystemVersion", "-string", worst, plist],
+        capture_output=True, text=True,
+    )
+    if r.returncode == 0:
+        success(f"已把 LSMinimumSystemVersion 校正为 {worst}")
+    else:
+        error(f"改写 LSMinimumSystemVersion 失败: {r.stderr.strip()}")
+
+    # 把"抬高了下限"的二进制列出来，便于判断是主 exe 还是哪个 Qt 模块拖高的
+    for f in sorted(binding[worst])[:8]:
+        info(f"  下限来源 minos {worst}: {f}")
+    if len(binding[worst]) > 8:
+        info(f"  ... 另有 {len(binding[worst]) - 8} 个同级二进制")
+
+
 # ─── 构建步骤 ──────────────────────────────────────────────────────────────────
 def clean(target: str):
     bdir = build_dir_for(target)
@@ -455,7 +658,24 @@ def configure(target: str, build_type: str, ffmpeg_dir: str, qt_dir: str):
         # macOS 原生
         if has_ninja:
             cmake_args += ["-G", "Ninja"]
-        cmake_args += ["-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0"]
+        # 最低系统版本不能低于 Qt framework 自身的 minos：
+        # CMAKE_OSX_DEPLOYMENT_TARGET 管不到 macdeployqt 内嵌的 Qt framework，
+        # 声明得比 Qt 低 → 老系统放行安装、dyld 启动期缺符号 SIGABRT（详见
+        # MACOS_MIN_FALLBACK 处注释）。这里显式对齐。
+        min_sys = MACOS_MIN_FALLBACK
+        qt_minos = _qt_minos(qt_dir)
+        if qt_minos and _ver_tuple(qt_minos) > _ver_tuple(min_sys):
+            warn(f"Qt framework 要求 macOS {qt_minos}+（高于脚本默认 "
+                 f"{MACOS_MIN_FALLBACK}），自动抬升 CMAKE_OSX_DEPLOYMENT_TARGET")
+            min_sys = qt_minos
+        info(f"CMAKE_OSX_DEPLOYMENT_TARGET={min_sys}"
+             f"（Qt framework minos={qt_minos or '未知'}）")
+        cmake_args += [f"-DCMAKE_OSX_DEPLOYMENT_TARGET={min_sys}"]
+        # legacy 构建：注入宏，让 Updater.cpp 里的 mac-x64-legacy 分支参与编译。
+        # 主线 / arm64 不传，那段代码在产物里根本不存在。
+        if LEGACY_MAC:
+            cmake_args += ["-DPLAYERX_MAC_X64_LEGACY=ON"]
+            info("注入 PLAYERX_MAC_X64_LEGACY=ON（启用 mac-x64-legacy 更新通道）")
 
     run(cmake_args, cwd=bdir)
 
@@ -673,15 +893,95 @@ def post_build(target: str, qt_dir: str, deploy_qt: bool = False):
                     # 而不会把 QtWidgets / Qt3D* / QtVirtualKeyboard 之类主 exe
                     # 完全没引用、只是被其他 framework 内部弱链接提到的 module
                     # 也拽进来（那会白白让分发包膨胀到 180MB+）。
+
+                    # ── 剔除确实未使用的 Qt 模块（只在 brew Qt 装了额外模块时命中）──
+                    # macdeployqt 是按「插件类别目录」整体拷贝的。brew Qt 若装了
+                    # qtvirtualkeyboard / qt3d / qtpdf 这些额外模块（Intel 机器上很常见），
+                    # 它们的插件会被整包拷进 .app：
+                    #   PlugIns/quick/libqtvkb*.dylib、libvirtualkeyboardplugin.dylib
+                    #   PlugIns/quick/libpdfquickplugin.dylib、libqtquickscene[23]dplugin.dylib
+                    #   PlugIns/platforminputcontexts/libqtvirtualkeyboardplugin.dylib
+                    #   PlugIns/imageformats/libqpdf.dylib
+                    # 只要这些插件留在 .app 里，下面的闭包 BFS 就会顺着它们把
+                    # QtVirtualKeyboard、Qt3D*、QtPdf、QtHunspell* 全套拖进来（包体从
+                    # ~60MB 涨到 180MB+），并连带引入 dbus / brotli / zstd / graphite2 /
+                    # hunspell 一堆第三方 dylib，最终触发补拷不收敛（详见下方 brew
+                    # dylib 补漏段）。
+                    #
+                    # ⚠ QtMultimedia 不能在这里剔除！
+                    #   CMakeLists 已 REQUIRED Qt6::Multimedia，QML 的
+                    #   TutorialVideoPanel.qml 也真的在用。旧注释"本项目未引用
+                    #   QtMultimedia"已过时：按旧逻辑删掉 QtMultimedia.framework 后，
+                    #   主 exe 对它的依赖是 @executable_path/../Frameworks/... 形式，
+                    #   而下面的 BFS 正则只认 @rpath/...，不会补拷回来 —— 用户机上
+                    #   就是 "Library not loaded: QtMultimedia.framework" 启动即崩。
+                    #   PlugIns/multimedia 同理必须保留，否则 QMediaPlayer 找不到后端。
+                    # ARM Mac 的 brew Qt 没装这些模块，这里全部是 no-op。
+                    _unused_re = re.compile(
+                        r'(qtvkb|virtualkeyboard|hunspell|pdfquick'
+                        r'|qtquickscene[23]d|qt3d)', re.IGNORECASE)
+                    pruned: list = []
+                    for _sub in ("Plugins", "PlugIns"):
+                        _proot = os.path.join(app_path, "Contents", _sub)
+                        if not os.path.isdir(_proot):
+                            continue
+                        # PlugIns/multimedia 必须保留：TutorialVideoPanel.qml 的
+                        # QMediaPlayer 需要它里面的媒体后端插件（darwinmedia 等）。
+                        for _d, _, _files in os.walk(_proot):
+                            for _f in _files:
+                                if _f.endswith(".dylib") and _unused_re.search(_f):
+                                    os.remove(os.path.join(_d, _f))
+                                    pruned.append(_f)
+                        # imageformats 里的 PDF 插件依赖 QtPdf，同样用不到
+                        _pdf = os.path.join(_proot, "imageformats", "libqpdf.dylib")
+                        if os.path.isfile(_pdf):
+                            os.remove(_pdf)
+                            pruned.append("libqpdf.dylib")
+                    # 对应的 QML 模块目录（BFS 也会扫 Resources/qml 下的 .dylib）
+                    _qml_root = os.path.join(app_path, "Contents", "Resources", "qml")
+                    for _rel in ("QtQuick/VirtualKeyboard", "QtQuick/Pdf",
+                                 "QtQuick/Scene2D", "QtQuick/Scene3D"):
+                        _p = os.path.join(_qml_root, *_rel.split("/"))
+                        if os.path.isdir(_p):
+                            shutil.rmtree(_p, ignore_errors=True)
+                            pruned.append(_rel)
+                    if pruned:
+                        info(f"剔除项目未使用的 Qt 模块插件: {sorted(set(pruned))}")
+
                     fw_dir = os.path.join(app_path, "Contents", "Frameworks")
+
+                    # 上面剔掉的模块，其 framework 若已被拷进 Frameworks 就一并删掉：
+                    # 对应插件/QML 模块已删，它们不会被任何 Mach-O 引用，留着只是
+                    # 白占体积。
+                    # 注意 QtMultimedia 不在此列：主 exe 直接 REQUIRED 链接了它，
+                    # 删掉会让分发包启动期 dyld 找不到 framework（见上方注释）。
+                    if os.path.isdir(fw_dir):
+                        for _d in sorted(os.listdir(fw_dir)):
+                            if not _d.endswith(".framework"):
+                                continue
+                            _mod = _d[:-len(".framework")]
+                            if _unused_re.search(_mod) or _mod in (
+                                    "QtPdf", "QtPdfQuick"):
+                                shutil.rmtree(os.path.join(fw_dir, _d), ignore_errors=True)
+                                pruned.append(_d)
+                        if any(x.endswith(".framework") for x in pruned):
+                            info(f"已剔除未使用的 Qt framework: "
+                                 f"{sorted({x for x in pruned if x.endswith('.framework')})}")
 
                     def _fw_binary(fw_root: str) -> str:
                         base = os.path.basename(fw_root)
                         name = base[:-len(".framework")] if base.endswith(".framework") else base
                         return os.path.join(fw_root, "Versions", "A", name)
 
+                    # 同时识别两种依赖写法：
+                    #   @rpath/QtXxx.framework/Versions/A/QtXxx                  ← macdeployqt 拷进来的多数 framework
+                    #   @executable_path/../Frameworks/QtXxx.framework/...        ← CMake install 改写后的主 exe 依赖
+                    # 之前只认 @rpath，导致被"瘦身"删掉的 QtMultimedia 无法被 BFS
+                    # 补拷回来（主 exe 里它是 @executable_path 形式），分发到用户机
+                    # 就 dyld "Library not loaded" 启动即崩。
                     _qt_dep_re = re.compile(
-                        r'@rpath/(Qt[A-Za-z0-9]+)\.framework/Versions/A/\1'
+                        r'(?:@rpath|@executable_path/(?:\.\./)+Frameworks)/'
+                        r'(Qt[A-Za-z0-9]+)\.framework/Versions/A/\1'
                     )
 
                     def _seed_binaries(root_app: str):
@@ -795,8 +1095,12 @@ def post_build(target: str, qt_dir: str, deploy_qt: bool = False):
                             deps = ""
                         for line in deps.splitlines():
                             line = line.strip()
+                            # Intel Mac 的 brew 前缀是 /usr/local，ARM Mac 是
+                            # /opt/homebrew，两种都要覆盖：只写 /opt/homebrew 时
+                            # Intel 上拷进来的 framework 内部仍是指向构建机的绝对
+                            # 路径，分发到别的机器启动即崩。
                             m = re.match(
-                                r'^(/opt/homebrew\S*?/(Qt[A-Za-z0-9]+)\.framework/'
+                                r'^(/(?:opt/homebrew|usr/local)\S*?/(Qt[A-Za-z0-9]+)\.framework/'
                                 r'Versions/A/\2)\s',
                                 line,
                             )
@@ -860,18 +1164,39 @@ def post_build(target: str, qt_dir: str, deploy_qt: bool = False):
                     # （主 exe 的 @executable_path/../Frameworks rpath 会覆盖解析），
                     # 新拷进来的 dylib 可能再级联引用别的 brew dylib，循环到收敛。
                     _brew_dep_re = re.compile(
-                        r'^(/(?:opt/homebrew|usr/local)\S+?\.dylib)\s')
+                        r'^/(?:opt/homebrew|usr/local)\S+?\.dylib$')
 
                     def _otool_brew_deps(binp: str) -> set:
+                        """返回 binp 的 LC_LOAD_DYLIB 中指向 brew 绝对路径的 dylib。
+
+                        这里必须用 otool -l 而不是 otool -L：otool -L 的第一行是
+                        LC_ID_DYLIB（库自身的 id），而 brew 的 brotli 之类库的 id
+                        恰好就是 /usr/local/opt/brotli/lib/libbrotlicommon.1.dylib
+                        这种绝对路径。把 ID 当成依赖会带来两个后果：
+                          ① 每轮扫描都重新"发现"它；
+                          ② install_name_tool -change 只改 LC_LOAD_DYLIB，改不动
+                             ID 行 —— 于是 8 轮跑满后误报"补拷未收敛"，实际只是
+                             一条改不动的 ID，与真正的依赖缺失无关。
+                        otool -l 能精确拿到 LC_LOAD_DYLIB 段里的 name 字段。
+                        """
                         try:
                             out = subprocess.run(
-                                ["otool", "-L", binp],
+                                ["otool", "-l", binp],
                                 capture_output=True, text=True, check=False,
                             ).stdout
                         except Exception:
                             return set()
-                        return {m.group(1) for line in out.splitlines()
-                                if (m := _brew_dep_re.match(line.strip()))}
+                        deps: set = set()
+                        cmd = ""
+                        for line in out.splitlines():
+                            s = line.strip()
+                            if s.startswith("cmd "):
+                                cmd = s[4:].strip()
+                            elif s.startswith("name ") and cmd == "LC_LOAD_DYLIB":
+                                name = s[5:].split(" (offset")[0].strip()
+                                if _brew_dep_re.match(name):
+                                    deps.add(name)
+                        return deps
 
                     def _bundle_machos(root_app: str):
                         """遍历可能含 Mach-O 的目录；otool 会自动跳过非 Mach-O 文件。"""
@@ -886,6 +1211,7 @@ def post_build(target: str, qt_dir: str, deploy_qt: bool = False):
                                     yield os.path.join(dpath, f)
 
                     patched_dylibs: list[str] = []
+                    _prev_pending: frozenset = frozenset()
                     for _ in range(8):
                         pending: dict = {}   # brew 源 dylib 路径 -> {引用它的二进制}
                         for binp in _bundle_machos(app_path):
@@ -893,18 +1219,34 @@ def post_build(target: str, qt_dir: str, deploy_qt: bool = False):
                                 pending.setdefault(dep, set()).add(binp)
                         if not pending:
                             break
+                        # 与上一轮集合完全相同 → 这一轮什么也没修好，再跑纯属浪费
+                        # 时间（典型：某条依赖根本不在 brew 目录里，或 install_name_tool
+                        # 改写失败）。直接把清单打出来，比干跑 8 轮好定位。
+                        if frozenset(pending) == _prev_pending:
+                            error(f"brew 第三方 dylib 补拷未收敛：以下 {len(pending)} 项"
+                                  f"连续两轮无法改写")
+                            for _k in sorted(pending):
+                                error(f"  {_k}  （被 {len(pending[_k])} 个 Mach-O 引用，"
+                                      f"源文件存在={os.path.isfile(_k)}）")
+                            sys.exit(1)
+                        _prev_pending = frozenset(pending)
                         for src, users in pending.items():
                             base = os.path.basename(src)
                             dst = os.path.join(fw_dir, base)
                             # brew 的 .dylib 常是软链，拷真实文件但保留被引用名
-                            if os.path.isfile(src) and not os.path.isfile(dst):
-                                shutil.copy2(os.path.realpath(src), dst)
+                            if os.path.isfile(src):
+                                if not os.path.isfile(dst):
+                                    shutil.copy2(os.path.realpath(src), dst)
+                                    patched_dylibs.append(base)
                                 os.chmod(dst, 0o755)
+                                # 不管是不是刚拷进来的，id 都要统一成 @rpath/base：
+                                # macdeployqt 自己拷的库会保留 brew 的绝对路径 id
+                                # （权限还是 644），若只在"首次拷贝"时 -id，这些
+                                # 漏网之鱼就永远修不掉了。
                                 subprocess.run(
                                     ["install_name_tool", "-id",
                                      f"@rpath/{base}", dst],
                                     check=False, capture_output=True)
-                                patched_dylibs.append(base)
                             for binp in users:
                                 subprocess.run(
                                     ["install_name_tool", "-change", src,
@@ -915,6 +1257,67 @@ def post_build(target: str, qt_dir: str, deploy_qt: bool = False):
                         sys.exit(1)
                     if patched_dylibs:
                         info(f"已补齐 brew 第三方 dylib: {sorted(set(patched_dylibs))}")
+
+                    # ── 兜底：把 .app 内残留的"构建机绝对路径 Qt framework"改成 @rpath ──
+                    # macdeployqt 一旦遇到 "Cannot resolve rpath @rpath/QtXxx.framework/..."
+                    # 就会中断对该 framework 的改写，于是内嵌进来的几十个 framework
+                    # 内部仍写着构建机路径（ARM 上 /opt/homebrew/...，Intel 上
+                    # /usr/local/...）。上面 _copy_qt_framework 只管得到"我们补拷的"
+                    # 那几个，管不到 macdeployqt 自己拷进来的，所以这里统一兜底扫一遍。
+                    # 不修的后果：本机运行正常（brew Qt 就在那个路径），分发到别的机器
+                    #   dyld: Library not loaded: /usr/local/opt/qtbase/lib/QtCore.framework/...
+                    # 启动即崩。ARM Mac 的 brew Qt 没装额外模块、不触发该错误，所以
+                    # 这段在 ARM 上是 no-op（没有可匹配项）。
+                    _fw_abs_re = re.compile(
+                        r'^(/(?:opt/homebrew|usr/local)\S*?/(Qt[A-Za-z0-9]+)\.framework/'
+                        r'Versions/A/\2)$')
+
+                    def _otool_abs_qt_deps(binp: str) -> dict:
+                        """binp 的 LC_LOAD_DYLIB 中指向 brew 绝对路径的 Qt framework。
+
+                        返回 {原始绝对路径: Qt 模块名}。同样只看 LC_LOAD_DYLIB，
+                        不去动 LC_ID_DYLIB（id 不参与 dyld 路径解析）。
+                        """
+                        try:
+                            out = subprocess.run(
+                                ["otool", "-l", binp],
+                                capture_output=True, text=True, check=False,
+                            ).stdout
+                        except Exception:
+                            return {}
+                        deps, cmd = {}, ""
+                        for line in out.splitlines():
+                            s = line.strip()
+                            if s.startswith("cmd "):
+                                cmd = s[4:].strip()
+                            elif s.startswith("name ") and cmd == "LC_LOAD_DYLIB":
+                                name = s[5:].split(" (offset")[0].strip()
+                                if m := _fw_abs_re.match(name):
+                                    deps[m.group(1)] = m.group(2)
+                        return deps
+
+                    _rewritten_fw: list = []
+                    for _round in range(3):
+                        _changed = False
+                        for binp in _bundle_machos(app_path):
+                            for old, mod in _otool_abs_qt_deps(binp).items():
+                                new = f"@rpath/{mod}.framework/Versions/A/{mod}"
+                                _rr = subprocess.run(
+                                    ["install_name_tool", "-change", old, new, binp],
+                                    check=False, capture_output=True)
+                                if _rr.returncode != 0:
+                                    # 少数从只读位置拷来的文件需要先放开写权限
+                                    os.chmod(binp, 0o755)
+                                    subprocess.run(
+                                        ["install_name_tool", "-change", old, new, binp],
+                                        check=False, capture_output=True)
+                                _changed = True
+                                _rewritten_fw.append(mod)
+                        if not _changed:
+                            break
+                    if _rewritten_fw:
+                        info(f"已把 {len(set(_rewritten_fw))} 个 Qt framework 的构建机"
+                             f"绝对路径改写为 @rpath: {sorted(set(_rewritten_fw))}")
 
                     # 完整性校验（现在已含补漏后的结果）：核心 framework 必须齐全
                     required_fw = ["QtCore.framework", "QtGui.framework",
@@ -929,6 +1332,10 @@ def post_build(target: str, qt_dir: str, deploy_qt: bool = False):
                         warn("macdeployqt 退出码非零，但核心 framework 已齐全；"
                              "请检查上方 stderr 是否有陌生错误。")
                     success("macdeployqt 完成（Qt 已内嵌到 .app）")
+
+                    # 最低系统版本校正：必须在 ad-hoc 签名之前，
+                    # 因为改写 Info.plist 会让已有签名失效。
+                    verify_macos_min_system(app_path)
 
                     # 清理刚刚临时补上的 brew Qt rpath，避免把构建机路径带进分发包。
                     if added_rpath and os.path.isfile(exe_inside):
@@ -1289,8 +1696,13 @@ def package_macos(version: str) -> dict:
         sys.exit(1)
 
     arch = "arm64" if platform.machine() == "arm64" else "x64"
+    # 通道名决定 latest.json 的 key 和产品文件名：
+    #   mac-x64        → PlayerX-3.1.13-x64-mac.zip
+    #   mac-x64-legacy → PlayerX-3.1.13-x64-legacy-mac.zip
+    chan = CHANNEL or f"mac-{arch}"
+    tag  = chan[4:] if chan.startswith("mac-") else chan
     dist = _ensure_dist_dir()
-    zip_path = os.path.join(dist, f"PlayerX-{version}-{arch}-mac.zip")
+    zip_path = os.path.join(dist, f"PlayerX-{version}-{tag}-mac.zip")
     if os.path.exists(zip_path):
         os.remove(zip_path)
     info(f"打包 .app → {zip_path}")
@@ -1308,6 +1720,9 @@ def package_macos(version: str) -> dict:
             warn(f"删除 {dev_conf} 失败（可能被锁定，请手动清理）: {e}")
     # 1) 补全 owner 写权限：ditto 不会改权限，只读文件会让用户端二次操作（rm/mv）失败
     run(["chmod", "-R", "u+w", app], check=False)
+    # 1.5) --package-only 不会经过 post_build，这里补一次最低系统版本校正
+    #      （必须在下面的 codesign 之前：改 Info.plist 会让已有签名失效）
+    verify_macos_min_system(app)
     # 2) 清掉所有扩展属性（quarantine / provenance / 资源派生属性等）
     run(["xattr", "-rc", app], check=False)
     # 3) xattr 改动会让原 ad-hoc 签名失效，重签一次保证用户端启动不被 Gatekeeper 拦
@@ -1317,7 +1732,8 @@ def package_macos(version: str) -> dict:
     run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, zip_path])
     sha = _sha256_file(zip_path)
     success(f"macOS zip: {zip_path}  sha256={sha[:16]}…")
-    return {f"mac-{arch}": {"path": zip_path, "sha256": sha}}
+    info(f"更新通道: {chan}")
+    return {chan: {"path": zip_path, "sha256": sha}}
 
 
 def package_windows(version: str) -> dict:
@@ -1526,6 +1942,13 @@ def package(target: str):
         dl.update(package_macos(version))
     else:
         dl.update(package_windows(version))
+    if NO_LATEST_JSON:
+        warn("--no-latest-json：已跳过写 release/latest.json（仅出 dist 产物）")
+        return
+    # 同版本号时 write_latest_json 是**合并** downloads，不会清掉别的通道。
+    # 所以"主线 x64"和"legacy x64"两次打包可以各自写入自己的 key 而不冲突：
+    #   downloads: { mac-x64: {...}, mac-x64-legacy: {...} }
+    # 前提是两次都用**同一个版本号**（latest.json 只有一个 version 字段）。
     write_latest_json(version, dl)
 
 
@@ -1556,10 +1979,87 @@ def main():
     # --package/--package-only：自动跳过，不会往分发包里写这个文件。
     parser.add_argument("--no-dev-upload", action="store_true",
                         help="本地编译时不写入开发者上传直连配置（用于本地复现正式 URL 行为）")
+    parser.add_argument("--legacy-mac", action="store_true",
+                        help="一键构建 macOS x64 legacy 包（给 macOS 13 用户用）：自动选用"
+                             "官方二进制 Qt（minos 13.0，brew 那份是 14.0）、隔离到 "
+                             "build/*legacy 目录、写入 mac-x64-legacy 更新通道，并注入 "
+                             "PLAYERX_MAC_X64_LEGACY 宏。等价于 --qt-dir <官方Qt> "
+                             "--suffix legacy --channel mac-x64-legacy。"
+                             "可用 --qt-dir / --suffix / --channel 覆盖其中任意一项；"
+                             "也可用 PLAYERX_LEGACY_QT_DIR 写死官方 Qt 路径")
+    parser.add_argument("--qt-dir", default="",
+                        help="显式指定目标 Qt6 安装目录（等价于 QT6_DIR 环境变量），"
+                             "用于在同一台机器上切换不同来源的 Qt。"
+                             "例：--qt-dir ~/Qt/6.11.2/macos 用官方二进制 Qt（minos 13.0，"
+                             "最低 macOS 13），不指定则默认用 brew Qt（minos 14.0）")
+    parser.add_argument("--suffix", default="",
+                        help="构建/安装目录后缀（默认空）。用于同一台机器用不同 Qt 出"
+                             "多份产物而不互相覆盖，如 --suffix legacy；"
+                             "也可用环境变量 PLAYERX_BUILD_SUFFIX 设置")
+    parser.add_argument("--channel", default="",
+                        help="覆写本次产物写入 latest.json 的更新通道名（默认按架构推导 "
+                             "mac-x64 / mac-arm64）。同一架构出两份包时用，如 "
+                             "--channel mac-x64-legacy（需与客户端 Updater::platformKey() "
+                             "的返回值一致；两条通道必须同版本号）")
+    parser.add_argument("--no-latest-json", action="store_true",
+                        help="只出 dist 产物，不写/不改 release/latest.json")
     args = parser.parse_args()
+
+    # ── --legacy-mac 一键展开 ──────────────────────────────────────────────
+    # 把"官方 Qt + legacy 构建目录 + legacy 通道 + LEGACY 宏"这四件套收成一个开关。
+    # 用户仍可用 --qt-dir / --suffix / --channel 覆盖其中任意一项。
+    global LEGACY_MAC
+    LEGACY_MAC = bool(args.legacy_mac)
+    if LEGACY_MAC:
+        if args.platform != "macos":
+            error("--legacy-mac 只能用于 macOS 目标（不要和 -p windows 一起用）")
+            sys.exit(1)
+        if not args.qt_dir:
+            args.qt_dir = _find_official_qt_macos()
+            if not args.qt_dir:
+                error("--legacy-mac 未找到官方二进制 Qt"
+                      "（brew 的 Qt 是 minos 14.0，编出来的包在 macOS 13 上照样闪退）")
+                error("安装：aqt install-qt mac desktop 6.11.2 clang_64 --outputdir ~/Qt "
+                      "-b https://mirrors.cloud.tencent.com/qt/")
+                error("或写死路径：export PLAYERX_LEGACY_QT_DIR=$HOME/Qt/6.11.2/macos")
+                sys.exit(1)
+        if not args.suffix:
+            args.suffix = "legacy"
+        if not args.channel:
+            args.channel = "mac-x64-legacy"
+        info(f"legacy 构建: Qt={args.qt_dir}")
+        info(f"             suffix={args.suffix}  channel={args.channel}")
+        _m = _qt_minos(args.qt_dir)
+        if _m and _ver_tuple(_m) > (13, 0, 0):
+            warn(f"该 Qt 的 minos={_m}（高于 13.0），legacy 包仍无法支持 macOS 13")
+        elif _m:
+            info(f"Qt minos={_m} —— 可支持 macOS 13")
+
+    if args.qt_dir:
+        # 统一走 QT6_DIR，_find_qt6_macos() 会优先读它（跳过 brew 探测）
+        qt = os.path.abspath(os.path.expanduser(args.qt_dir))
+        if not os.path.isdir(qt):
+            error(f"--qt-dir 目录不存在: {qt}")
+            sys.exit(1)
+        os.environ["QT6_DIR"] = qt
+        info(f"使用指定 Qt6: {qt}")
+
+    global BUILD_SUFFIX, CHANNEL, NO_LATEST_JSON
+    BUILD_SUFFIX    = args.suffix or os.environ.get("PLAYERX_BUILD_SUFFIX", "").strip()
+    CHANNEL         = (args.channel or "").strip()
+    NO_LATEST_JSON  = bool(args.no_latest_json)
+    if BUILD_SUFFIX and not re.fullmatch(r"[A-Za-z0-9_-]+", BUILD_SUFFIX):
+        error(f"--suffix 只能包含字母/数字/下划线/连字符: {BUILD_SUFFIX}")
+        sys.exit(1)
+    if CHANNEL and not re.fullmatch(r"mac-[A-Za-z0-9_-]+", CHANNEL):
+        error(f"--channel 必须以 mac- 开头且只含字母/数字/下划线/连字符: {CHANNEL}")
+        sys.exit(1)
 
     target     = args.platform
     build_type = "Debug" if args.debug else "Release"
+    if BUILD_SUFFIX:
+        info(f"构建目录后缀: '{BUILD_SUFFIX}' → {build_dir_for(target)} / "
+             f"{install_dir_for(target)}")
 
     if not IS_MACOS_HOST:
         warn(f"当前主机 {platform.system()}，本脚本目前仅在 macOS 上验证；将尽量继续。")

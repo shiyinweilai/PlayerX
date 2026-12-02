@@ -304,6 +304,11 @@ if(APPLE)
     find_library(FOUNDATION_LIB           Foundation           REQUIRED)
     # AppKit：ScreenProbe.mm 用 NSScreen / NSNotificationCenter
     find_library(APPKIT_LIB               AppKit               REQUIRED)
+    # liblzma：libavcodec 的 tiff 解码器需要（_lzma_code / _lzma_stream_decoder）。
+    # brew 编译的 Qt 会通过自己的依赖链顺带把 brew 的 liblzma 带进链接，换用官方
+    # 二进制 Qt 后没人提供，必须显式链接，否则链接期 "Undefined symbols: _lzma_code"。
+    # 不用 REQUIRED：没装 xz 的机器上静默跳过，缺符号时再由链接器报错提示。
+    find_library(LZMA_LIB                 lzma)
 
     set(APPLE_FFMPEG_FRAMEWORKS
         ${COREFOUNDATION_LIB} ${COREGRAPHICS_LIB} ${COREVIDEO_LIB}
@@ -344,6 +349,9 @@ if(APPLE)
         # 协议目标文件被静态链入，必须显式补上系统 libcurl
         -lcurl
     )
+    if(LZMA_LIB)
+        target_link_libraries(PlayerX PRIVATE ${LZMA_LIB})
+    endif()
 elseif(WIN32)
     # 注意：MinGW 的 GUI 子系统下，libmingw32 必须排在 Qt6EntryPoint 之前。
     # 通过 LINK_OPTIONS 注入 -lmingw32 -lQt6EntryPoint 确保链接顺序，
@@ -369,6 +377,16 @@ target_compile_definitions(PlayerX PRIVATE
     # （Updater 与关于对话框共用同一份版本字符串，单点维护）
     APP_VERSION_STR="${PROJECT_VERSION}"
 )
+
+# ─── macOS x64 legacy 更新通道（默认关闭）─────────────────────────────────────
+# 仅由 build.py --legacy-mac 传入 -DPLAYERX_MAC_X64_LEGACY=ON 开启。
+# 开启后 Updater::platformKey() 在 macOS 13 及以下返回 "mac-x64-legacy"，
+# 让老系统用户拿到用低部署目标 Qt（minos 13.0）构建的那份包。
+# 主线 x64 与 arm64 构建**不定义**该宏，产物里不含这段分支，行为与引入前一致。
+if(PLAYERX_MAC_X64_LEGACY)
+    target_compile_definitions(PlayerX PRIVATE PLAYERX_MAC_X64_LEGACY)
+    message(STATUS "[PlayerX] macOS x64 legacy 更新通道: ON")
+endif()
 
 # ─── macOS bundle 元数据 ─────────────────────────────────────────────────────
 # MACOSX_BUNDLE_ICON_FILE：Finder/Dock 识别 .app 图标的关键键，值为 Resources

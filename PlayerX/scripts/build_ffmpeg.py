@@ -118,6 +118,18 @@ def build_ffmpeg(target: str, mode: str, log_file: str):
     else:
         cfg_args += ["--enable-shared", "--enable-static"]
 
+    if target == "macos":
+        # 与 PlayerX 的最低系统版本对齐（见 build.py 的 MACOS_MIN_FALLBACK，
+        # macOS 13 是 legacy 通道包的目标）。
+        # 不显式指定时，FFmpeg 会采用构建机 SDK 的默认部署目标（本机 macOS 26 →
+        # minos 26.0），链接进 13.0 的主程序会产生
+        #   "object file was built for newer macOS version (26.0) than being linked (13.0)"
+        # 并存在引用老系统上不存在的符号、运行期崩溃的风险。
+        cfg_args += [
+            "--extra-cflags=-mmacosx-version-min=13.0",
+            "--extra-ldflags=-mmacosx-version-min=13.0",
+        ]
+
     if target == "windows":
         cfg_args += [
             "--enable-cross-compile",

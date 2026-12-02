@@ -31,6 +31,11 @@
 #include <QCryptographicHash>
 #include <QProcess>
 #include <QSysInfo>
+// 仅 legacy 构建（build.py --legacy-mac → -DPLAYERX_MAC_X64_LEGACY）需要：
+// 主线和 arm64 构建不定义该宏，因此不会引入 QOperatingSystemVersion 依赖。
+#ifdef PLAYERX_MAC_X64_LEGACY
+#include <QOperatingSystemVersion>
+#endif
 #include <QDateTime>
 #include <QDebug>
 
@@ -42,6 +47,16 @@ namespace rbqt {
 //    就能切换，无需重新打包。
 static const char* kDefaultManifestUrl =
     "https://tvp-76917.gzc.vod.tencent-cloud.com/rbyang/PlayerX/latest.json";
+
+#ifdef PLAYERX_MAC_X64_LEGACY
+// macOS 主线 x64 包的最低系统版本（= 内嵌 Qt 的 minos，brew Qt 6.11 为 14.0）。
+// 低于这个大版本的客户端改用 mac-x64-legacy 通道。
+// 改这里时必须同步改 build.py 的 MACOS_MIN_FALLBACK / 主线包的 Qt 来源。
+//
+// 该宏只由 build.py --legacy-mac 注入：主线 x64 与 arm64 构建都**不定义**，
+// 编译产物里不会有这段分支，行为与引入 legacy 通道前完全一致。
+static constexpr int kLegacyMacOSMajorThreshold = 14;
+#endif
 
 // 编译期注入的版本号（CMake project(... VERSION x.y.z) → APP_VERSION_STR）
 #ifndef APP_VERSION_STR
@@ -589,8 +604,22 @@ QString Updater::platformKey() const {
     // 区分 arm64 / x86_64
     const QString arch = QSysInfo::currentCpuArchitecture();
     if (arch.contains(QLatin1String("arm")))   return QStringLiteral("mac-arm64");
-    if (arch.contains(QLatin1String("x86_64")) || arch.contains(QLatin1String("x86")))
+    if (arch.contains(QLatin1String("x86_64")) || arch.contains(QLatin1String("x86"))) {
+#ifdef PLAYERX_MAC_X64_LEGACY
+        // macOS 13 及更低走 legacy 通道：
+        // 主线 x64 包内嵌的是 brew 编译的 Qt（minos 14.0），它引用了 macOS 14 才
+        // 导出的 libc++ 符号（如 std::pmr::memory_resource），在 macOS 13 上 dyld
+        // 启动期就会 "Symbol not found" 崩溃，用户表现为打开即闪退、连更新逻辑
+        // 都跑不到。为此单独维护一条 mac-x64-legacy 通道，用低部署目标的 Qt 构建。
+        //
+        // 阈值 14 必须与主线包的 LSMinimumSystemVersion 保持一致；
+        // 将来主线 Qt 降到 minos 13 后，把 legacy 通道的 url 指向同一份包即可。
+        const int major = QOperatingSystemVersion::current().majorVersion();
+        if (major > 0 && major < kLegacyMacOSMajorThreshold)
+            return QStringLiteral("mac-x64-legacy");
+#endif
         return QStringLiteral("mac-x64");
+    }
     return QStringLiteral("mac-arm64");
 #elif defined(Q_OS_WIN)
     // Windows 区分两种形态，选择与当前运行一致的升级通道：
