@@ -34,20 +34,20 @@ def warn(msg):    print(_c("33", f"[FFMPEG]  {msg}"))
 def error(msg):   print(_c("31", f"[FFMPEG]  {msg}"), file=sys.stderr)
 
 
-def run(cmd, cwd=None, log_file=None):
+def run(cmd, cwd=None, log_file=None, env=None):
     """运行命令，可选地把过程记录到 log_file。失败直接 sys.exit(1)。"""
     info("$ " + (" ".join(cmd) if isinstance(cmd, list) else cmd))
 
     if log_file:
         with open(log_file, "a", encoding="utf-8") as f:
-            f.write(f"=== {datetime.datetime.now():%Y-%m-%d %H:%M:%S} ===\n")
+            f.write(f"=== {datetime.datetime.now():%Y%m%d %H:%M:%S} ===\n")
             f.write(f"Command: {' '.join(cmd) if isinstance(cmd, list) else cmd}\n")
             f.write(f"Working directory: {cwd or os.getcwd()}\n")
             f.write("-" * 80 + "\n")
 
     result = subprocess.run(
         cmd, cwd=cwd, capture_output=bool(log_file),
-        text=True, encoding="utf-8", errors="replace",
+        text=True, encoding="utf-8", errors="replace", env=env,
     )
 
     if log_file and result.stdout is not None:
@@ -136,6 +136,10 @@ def build_ffmpeg(target: str, mode: str, log_file: str):
             "--target-os=mingw32",
             "--arch=x86_64",
             "--cross-prefix=x86_64-w64-mingw32-",
+            # configure 默认找 ${cross_prefix}pkg-config（mingw 专用），
+            # 本机不存在会退化为 false，导致 libdav1d 检测必挂；
+            # 显式用宿主 pkg-config（.pc 里写的是交叉库绝对路径）。
+            "--pkg-config=pkg-config",
             # 避免链接 video-compare/PlayerX 时的额外 Win32 系统库依赖
             "--disable-mediafoundation",
             "--enable-schannel",
@@ -151,8 +155,60 @@ def build_ffmpeg(target: str, mode: str, log_file: str):
                 "--pkg-config-flags=--static",
                 "--extra-ldflags=-static -static-libgcc -static-libstdc++",
             ]
+        # Windows：启用 libdav1d（AV1 软件解码）。
+        # Windows 构建禁用了 d3d11va/dxva2/mediafoundation 三条硬解路径，
+        # 内置 av1dec 仅有 hwaccel 包装，无 dav1d 时 AV1 完全无法出画面
+        # （表现为黑屏 + 刷屏 "Your platform doesn't support hardware
+        #   accelerated AV1 decoding"）。
+        # 静态库来自 macOS 上 mingw-w64 交叉编译（build-static-win），
+        # 随 ffmpeg 静态链接，不引入 DLL 依赖。
+        dav1d_win_lib = os.path.join(PROJECT_ROOT, "build", "deps", "dav1d",
+                                     "build-static-win", "src", "libdav1d.a")
+        dav1d_win_pc = os.path.join(PROJECT_ROOT, "build", "deps", "dav1d",
+                                    "pkgconfig-win")
+        if os.path.isfile(dav1d_win_lib) and os.path.isfile(os.path.join(dav1d_win_pc, "dav1d.pc")):
+            cfg_args += ["--enable-libdav1d"]
+        else:
+            warn("未找到 build/deps/dav1d Windows 静态库，跳过 --enable-libdav1d（AV1 无法软解）")
+            warn("构建方法：build/deps/dav1d 源码目录内执行")
+            warn("  meson setup build-static-win --cross-file meson-cross-win64.txt "
+                 "--default-library=static --buildtype=release "
+                 "-Denable_tools=false -Denable_tests=false && ninja -C build-static-win")
+    else:
+        # macOS：启用 libdav1d（AV1 软件解码）。
+        # Apple Silicon（M1~M3）VideoToolbox 不支持 AV1 硬解，内置 av1dec
+        # 仅有 hwaccel 包装，无 dav1d 时 AV1 完全无法出画面。
+        # 静态库来自 build/deps/dav1d（源码 1.5.1，meson build-static 产物），
+        # 静态链接进 ffmpeg，不引入 brew 动态库依赖。
+        # pkg-config 路径在下方 run(cfg_args, env=...) 里经 PKG_CONFIG_PATH 传入。
+        dav1d_root = os.path.join(PROJECT_ROOT, "build", "deps", "dav1d")
+        dav1d_build = os.path.join(dav1d_root, "build-static")
+        if os.path.isfile(os.path.join(dav1d_build, "src", "libdav1d.a")):
+            cfg_args += ["--enable-libdav1d"]
+        else:
+            warn("未找到 build/deps/dav1d 静态库，跳过 --enable-libdav1d（AV1 无法软解）")
+            warn("构建方法：build/deps/dav1d 源码目录内执行")
+            warn("  meson setup build-static --default-library=static "
+                 "--buildtype=release -Denable_tools=false -Denable_tests=false && ninja -C build-static")
 
-    run(cfg_args, cwd=build_dir, log_file=log_file)
+    # 执行 configure + make + make install
+    run_env = None
+    # 各平台 dav1d 静态库的 pkg-config 目录（存在才注入 PKG_CONFIG_PATH）：
+    #   macOS    → build-static/meson-private（meson 生成，mac 交叉不需要）
+    #   Windows  → pkgconfig-win（手写 .pc，meson 生成的 prefix 指向宿主不可用）
+    dav1d_dep = os.path.join(PROJECT_ROOT, "build", "deps", "dav1d")
+    pkg_candidates = {
+        "macos": os.path.join(dav1d_dep, "build-static", "meson-private"),
+        "windows": os.path.join(dav1d_dep, "pkgconfig-win"),
+    }
+    pkg_dir = pkg_candidates.get(target)
+    if pkg_dir and os.path.isfile(os.path.join(pkg_dir, "dav1d.pc")):
+        run_env = dict(os.environ)
+        existing = run_env.get("PKG_CONFIG_PATH", "")
+        run_env["PKG_CONFIG_PATH"] = (pkg_dir + (os.pathsep + existing
+                                                 if existing else ""))
+
+    run(cfg_args, cwd=build_dir, log_file=log_file, env=run_env)
     run(["make", "-j", str(os.cpu_count() or 1)], cwd=build_dir, log_file=log_file)
     run(["make", "install"], cwd=build_dir, log_file=log_file)
 

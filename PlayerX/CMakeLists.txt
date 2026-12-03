@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 # 应用版本号：单点维护处。会通过 APP_VERSION_STR 注入到 C++（Updater 用作
 # currentVersion）和 QML（关于对话框 / 更新弹窗显示）。
 # 发新版本时只改这一行，不要在源码里另写硬编码版本。
-project(PlayerX VERSION 3.1.19 LANGUAGES CXX C)
+project(PlayerX VERSION 3.1.20 LANGUAGES CXX C)
 
 # 在 macOS 上启用 Objective-C++（用于 ScreenProbe 直接调用 NSScreen / 注册
 # NSApplicationDidChangeScreenParametersNotification —— 绕开 Qt screen 子系统
@@ -348,6 +348,9 @@ if(APPLE)
         # 新版 FFmpeg（7.x）默认启用 libcurl，avformat 的 http/https/tls
         # 协议目标文件被静态链入，必须显式补上系统 libcurl
         -lcurl
+        # libavcodec 的 libdav1d_decoder（AV1 软解）依赖 dav1d，
+        # 静态库需显式链接（build/deps/dav1d 的构建产物）
+        ${CMAKE_SOURCE_DIR}/build/deps/dav1d/build-static/src/libdav1d.a
     )
     if(LZMA_LIB)
         target_link_libraries(PlayerX PRIVATE ${LZMA_LIB})
@@ -357,7 +360,20 @@ elseif(WIN32)
     # 通过 LINK_OPTIONS 注入 -lmingw32 -lQt6EntryPoint 确保链接顺序，
     # 同时显式列出 FFmpeg 静态库需要的 Win32 系统库。
     target_link_options(PlayerX PRIVATE "-lmingw32")
+    # libavcodec 的 libdav1d_decoder（AV1 软解）依赖 dav1d，
+    # 静态库需显式链接（mingw-w64 交叉构建产物 build-static-win）。
+    if(NOT EXISTS "${CMAKE_SOURCE_DIR}/build/deps/dav1d/build-static-win/src/libdav1d.a")
+        message(FATAL_ERROR
+            "Windows 构建缺少 dav1d 静态库: "
+            "${CMAKE_SOURCE_DIR}/build/deps/dav1d/build-static-win/src/libdav1d.a\n"
+            "AV1 视频将无法软解（黑屏）。构建方法：\n"
+            "  cd build/deps/dav1d && meson setup build-static-win "
+            "--cross-file meson-cross-win64.txt --default-library=static "
+            "--buildtype=release -Denable_tools=false -Denable_tests=false "
+            "&& ninja -C build-static-win")
+    endif()
     target_link_libraries(PlayerX PRIVATE
+        ${CMAKE_SOURCE_DIR}/build/deps/dav1d/build-static-win/src/libdav1d.a
         ws2_32 bcrypt secur32 crypt32 ncrypt winmm
         # DwmSetWindowAttribute（WinTitleBar.cpp 深色标题栏）
         dwmapi

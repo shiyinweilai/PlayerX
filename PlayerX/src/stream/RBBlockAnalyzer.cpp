@@ -14,6 +14,8 @@
 
 #include "RBBlockAnalyzer.h"
 
+#include <QDebug>
+
 #include <algorithm>
 #include <cmath>
 
@@ -128,6 +130,14 @@ bool RBBlockAnalyzer::openDecoder() {
         // 精度同 H.264 补丁，为块级（非降级）。
         m_blockSupport = true;
         m_granularity  = "块级 (CU 真实划分)";
+        break;
+    case AV_CODEC_ID_AV1:
+        // AV1：已给内嵌 dav1d 打块导出补丁（decode.c 单线程也写块网格，
+        // 帧收尾遍历网格生成 Dav1dBlockInfo 挂 picture），libdav1d.c 转成
+        // AV_FRAME_DATA_CODEC_BLOCK_INFO side data，与 HEVC/VVC 同通道。
+        // 划分为 superblock 递归叶子块（128×128 SB 起），含预测/MV/QP。
+        m_blockSupport = true;
+        m_granularity  = "块级 (SB 真实划分)";
         break;
     default:
         // VVC / AV1 等：FFmpeg 侧暂无对应导出，暂不支持
@@ -513,6 +523,11 @@ bool RBBlockAnalyzer::extractBlocks(AVFrame* frame, RBFrameBlocks& out) {
         ok = extractHevcCtu(frame, out);
     else if (m_codecId == AV_CODEC_ID_VVC)
         ok = extractVvc(frame, out);
+    else if (m_codecId == AV_CODEC_ID_AV1)
+        // AV1：dav1d 块导出补丁产出同构 CODEC_BLOCK_INFO（划分/预测/MV/
+        // QINDEX），复用 VVC 的提取路径。QP 字段为 AV1 QINDEX（0-255），
+        // extractVvc 内部会 clamp 到 UI 口径。
+        ok = extractVvc(frame, out);
 
     if (!ok) return false;
 
@@ -527,7 +542,11 @@ bool RBBlockAnalyzer::extractBlocks(AVFrame* frame, RBFrameBlocks& out) {
 }
 
 const RBFrameBlocks& RBBlockAnalyzer::rbBlockInfoAt(int frameIndex) {
-    if (!m_opened || !m_blockSupport || frameIndex < 0) {
+    // ★ 不检查 m_blockSupport：帧画面（等待命中 → YUV 按需转 RGB）只依赖
+    //   解码器输出，与块级分析能力无关。AV1 等块级不支持的格式同样要经此
+    //   取帧；若提前返回空结果，provider 拿不到画面 → 黑屏（blocks 为空
+    //   只意味着不叠 CU 网格，不代表无画面）。
+    if (!m_opened || frameIndex < 0) {
         m_emptyResult = RBFrameBlocks{};
         m_emptyResult.frameIndex = frameIndex;
         return m_emptyResult;
@@ -718,14 +737,11 @@ void RBBlockAnalyzer::startPrefetch() {
         m_decodedUpTo  = -1;
         m_prefetchDone = false;
     }
-    if (m_blockSupport)
-        m_prefetchThread = std::thread([this]{ prefetchLoop(); });
-    else {
-        // 不支持块级：直接标记完成，rbBlockInfoAt 会立即返回空结果。
-        std::lock_guard<std::mutex> lk(m_storeMutex);
-        m_prefetchDone = true;
-        m_cv.notify_all();
-    }
+    // ★ 预解码线程无条件启动：帧画面（YUV 入库 → 命中时按需转 RGB）只依赖
+    //   解码器输出，与块级分析能力无关。AV1 等暂无块级数据的格式同样要
+    //   正常出画面（仅 fb->blocks 为空、不叠 CU 网格）。若按 m_blockSupport
+    //   跳过，m_store 永远为空 → 画面黑屏。
+    m_prefetchThread = std::thread([this]{ prefetchLoop(); });
 }
 
 void RBBlockAnalyzer::stopPrefetch() {
@@ -844,6 +860,11 @@ void RBBlockAnalyzer::prefetchLoop() {
         // 用真实解码出的帧数校正总帧数（估算值常有偏差）。
         if (outIndex > 0) m_frameCount = outIndex;
         m_prefetchDone = true;
+        // 诊断日志：后台解码结束时的产出帧数与解码器信息（排查黑屏用）。
+        qWarning() << "[RBBlockAnalyzer] prefetch done:" << m_filePath.c_str()
+                   << "decoder=" << (m_codecCtx && m_codecCtx->codec ? m_codecCtx->codec->name : "none")
+                   << "frames=" << outIndex
+                   << "wantFrameImage=" << m_wantFrameImage;
     }
     m_cv.notify_all();
 }

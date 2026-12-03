@@ -41,7 +41,7 @@ namespace rb {
 
 // 一条语法元素记录（名值对 + 所属参数集 + 组名前缀）
 struct RBSyntaxEntry {
-    QString set;    // 所属参数集："SPS" / "PPS" / "VPS" / "SLICE"
+    QString set;    // 所属参数集："SPS" / "PPS" / "VPS" / "SLICE"；AV1 术语独立："SEQUENCE_HEADER" / "METADATA" / "FRAME"
     QString name;   // 标准字段名，如 "sps_log2_ctu_size_minus5"
     QString value;  // 十进制值（SE golomb 已还原为有符号数）
 };

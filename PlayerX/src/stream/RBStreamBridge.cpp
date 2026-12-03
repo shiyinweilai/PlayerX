@@ -184,6 +184,7 @@ int syntaxFieldInt(const QVariantList& cache, const QString& name, bool* found) 
 // 按编解码语法取 CtbSizeY / 宏块边长：
 //   VVC  : CtbSizeY = 1 << (sps_log2_ctu_size_minus5 + 5)   ∈ {32,64,128}
 //   HEVC : CtbSizeY = 1 << (log2_min_luma_cb + 3 + log2_diff_max_min) ∈ {16,32,64}
+//   AV1  : superblock 大小 = use_128x128_superblock ? 128 : 64
 //   H.264: 宏块固定 16
 int ctuSizeFromSyntax(const QString& codec, const QVariantList& syntax) {
     bool found = false;
@@ -206,6 +207,15 @@ int ctuSizeFromSyntax(const QString& codec, const QVariantList& syntax) {
             if (log2 >= 4 && log2 <= 6) return 1 << log2;
         }
         return 64;
+    }
+    if (codec == QLatin1String("av1")) {
+        // AV1 SEQUENCE_HEADER：use_128x128_superblock ∈ {0,1}
+        const int v = syntaxFieldInt(syntax,
+            QStringLiteral("use_128x128_superblock"), &found);
+        if (found) return v == 1 ? 128 : 64;
+        // 语法缓存尚未就绪（悬停可能早于异步解析完成）：返回 0 未知，
+        // 由调用方从当前帧块数据推断（存在 ≥128 边长块 → SB 128）。
+        return 0;
     }
     return 16;   // H.264 宏块
 }
@@ -905,11 +915,19 @@ QVariantList syntaxEntriesOfSet(const QVariantList& all, const QString& set)
     return out;
 }
 
-QVariantList mergeSyntaxSlice(const QVariantList& all, const QVariantList& slice)
+// 帧级语法组名：AV1 无 slice 概念，一帧是一个 FRAME OBU。
+QString frameSetName(const QString& codec)
+{
+    return (codec == QLatin1String("av1"))
+        ? QStringLiteral("FRAME") : QStringLiteral("SLICE");
+}
+
+QVariantList mergeSyntaxSlice(const QVariantList& all, const QVariantList& slice,
+                              const QString& frameSet)
 {
     QVariantList out;
     for (const auto& v : all) {
-        if (v.toMap().value(QStringLiteral("set")).toString() != QLatin1String("SLICE"))
+        if (v.toMap().value(QStringLiteral("set")).toString() != frameSet)
             out.append(v);
     }
     for (const auto& v : slice)
@@ -928,17 +946,18 @@ void RBStreamBridge::onSyntaxBuilt(int slot) {
     }
     s.syntaxWatcher = nullptr;
     s.syntaxReadyFlag = true;
+    const QString frameSet = frameSetName(s.codecName);
     s.syntaxParamCache = QVariantList();
     for (const auto& v : s.syntaxCache) {
-        if (v.toMap().value(QStringLiteral("set")).toString() != QLatin1String("SLICE"))
+        if (v.toMap().value(QStringLiteral("set")).toString() != frameSet)
             s.syntaxParamCache.append(v);
     }
-    const QVariantList firstSlice = syntaxEntriesOfSet(s.syntaxCache, QStringLiteral("SLICE"));
+    const QVariantList firstSlice = syntaxEntriesOfSet(s.syntaxCache, frameSet);
     if (!firstSlice.isEmpty()) {
         s.sliceSyntaxByPic.insert(0, firstSlice);
         s.syntaxSlicePic = 0;
     }
-    s.syntaxCache = mergeSyntaxSlice(s.syntaxParamCache, firstSlice);
+    s.syntaxCache = mergeSyntaxSlice(s.syntaxParamCache, firstSlice, frameSet);
     emit syntaxReadyChanged(slot);
     requestSliceSyntax(slot);
 }
@@ -964,7 +983,8 @@ void RBStreamBridge::requestSliceSyntax(int slot) {
 
     if (s.sliceSyntaxByPic.contains(pic)) {
         if (s.syntaxSlicePic != pic) {
-            s.syntaxCache = mergeSyntaxSlice(s.syntaxParamCache, s.sliceSyntaxByPic.value(pic));
+            s.syntaxCache = mergeSyntaxSlice(s.syntaxParamCache,
+                s.sliceSyntaxByPic.value(pic), frameSetName(s.codecName));
             s.syntaxSlicePic = pic;
             emit syntaxReadyChanged(slot);
         }
@@ -1018,7 +1038,8 @@ void RBStreamBridge::onSliceSyntaxBuilt(int slot) {
     s.sliceBuildingPic = -1;
 
     if (!slice.isEmpty() && donePic >= 0) {
-        const QVariantList only = syntaxEntriesOfSet(slice, QStringLiteral("SLICE"));
+        const QString frameSet = frameSetName(s.codecName);
+        const QVariantList only = syntaxEntriesOfSet(slice, frameSet);
         const QVariantList use = only.isEmpty() ? slice : only;
         s.sliceSyntaxByPic.insert(donePic, use);
 
@@ -1031,7 +1052,7 @@ void RBStreamBridge::onSliceSyntaxBuilt(int slot) {
         if (s.pendingSlicePic >= 0)
             wantPic = s.pendingSlicePic;
         if (wantPic == donePic) {
-            s.syntaxCache = mergeSyntaxSlice(s.syntaxParamCache, use);
+            s.syntaxCache = mergeSyntaxSlice(s.syntaxParamCache, use, frameSet);
             s.syntaxSlicePic = donePic;
             emit syntaxReadyChanged(slot);
         }
@@ -1054,8 +1075,13 @@ void RBStreamBridge::startRefStructBuild(int slot) {
     // 非这两种编码会在解析内返回 ok=false，UI 自动回退启发式。
     // 完成回调 onRefStructBuilt 还会用其逐帧 POC 快速合成编码序映射
     // （hevc/vvc 的映射首选路径，免整流解码）。
+    // AV1：解析器内置 OBU/IVF 分支（order hint 口径），同样接入；
+    // POC 快速合成对 AV1 不适用（order hint 含 B 帧重排信息，显示序
+    // 映射由 RBFrameOrderMapper 整流解码兜底），onRefStructBuilt 里
+    // 合成失败会自动回退。
     if (s.codecName != "hevc" && s.codecName != "h265" &&
-        s.codecName != "vvc"  && s.codecName != "h266") return;
+        s.codecName != "vvc"  && s.codecName != "h266" &&
+        s.codecName != "av1") return;
 
     const QString path = s.path;
     QFuture<rb::RBRefStructureParser::Result> future =
@@ -1364,7 +1390,12 @@ QString RBStreamBridge::blockGranularity(int slot) const {
 QVariantList RBStreamBridge::blockInfoAt(int slot, int frameIndex) const {
     QVariantList out;
     auto* ba = blockAnalyzerFor(slot);
-    if (!ba || !ba->rbBlockSupport() || frameIndex < 0) return out;
+    // ★ 不检查 rbBlockSupport：下方画面同步段（lastFrameImage / 版本号 /
+    //   frameImageChanged 信号）是 UI 刷新画面的主路径，只依赖解码出的 RGB，
+    //   与块级分析能力无关。AV1 等块级不支持的格式同样要经此刷新画面；
+    //   若在此提前返回，frameImageVersion 永不递增 → QML Image URL 不变，
+    //   首帧取图失败的结果被永久缓存 → 黑屏。
+    if (!ba || frameIndex < 0) return out;
 
     const rb::RBFrameBlocks& fb = ba->rbBlockInfoAt(frameIndex);
 
@@ -1387,7 +1418,15 @@ QVariantList RBStreamBridge::blockInfoAt(int slot, int frameIndex) const {
     // 块信息列表：无有效块时返回空（画面已在上方独立同步，不受影响）
     if (!fb.valid) return out;
 
-    const int ctu = ctuSizeFromSyntax(s.codecName, s.syntaxCache);
+    int ctu = ctuSizeFromSyntax(s.codecName, s.syntaxCache);
+    if (ctu <= 0) {
+        // AV1：语法缓存未就绪时从当前帧块数据推断（存在 ≥128 边长块
+        // → SB 128，否则 64），保证悬停深度/CTU 口径稳定。
+        int maxSide = 0;
+        for (const auto& bi : fb.blocks)
+            maxSide = std::max(maxSide, std::max(bi.w, bi.h));
+        ctu = (maxSide >= 128) ? 128 : (maxSide > 64 ? 128 : 64);
+    }
     out.reserve(static_cast<int>(fb.blocks.size()));
     for (const auto& bi : fb.blocks) {
         QVariantMap m = blockInfoToMap(bi);
@@ -1410,7 +1449,11 @@ QImage RBStreamBridge::FrameImageProvider::requestImage(const QString& id,
     const int uiFrame = id.section('_', 1, 1).toInt();
     if (m_bridge && slot >= 0 && slot < MaxSlots) {
         auto* ba = m_bridge->blockAnalyzerFor(slot);
-        if (ba && ba->rbBlockSupport() && uiFrame >= 0) {
+        // ★ 注意：这里不检查 rbBlockSupport()——帧画面只依赖解码器输出
+        //   （后台 prefetch 解码存 YUV，命中时按需转 RGB），与块级分析
+        //   能力无关。AV1 等暂无块级数据的格式同样要正常显示画面，
+        //   只是上方不叠加 CU 网格（QML 侧 blockSupported 已控制）。
+        if (ba && uiFrame >= 0) {
             // UI 帧号（编码序模式下）→ 解码器输出序。
             const int outIdx = m_bridge->decodeIndexOf(slot, uiFrame);
             const rb::RBFrameBlocks& fb = ba->rbBlockInfoAt(outIdx);
@@ -1420,6 +1463,10 @@ QImage RBStreamBridge::FrameImageProvider::requestImage(const QString& id,
                 if (size) *size = img.size();
                 return img.copy();   // 深拷贝，脱离 fb 内存
             }
+            // 诊断日志：取图失败时的关键状态（排查黑屏用）。
+            qWarning() << "[StreamFrameProvider] no image: slot=" << slot
+                       << "uiFrame=" << uiFrame << "outIdx=" << outIdx
+                       << "hasYuv=" << fb.hasYuv << "hasRgb=" << fb.hasRgb;
         }
         // 回退：analyzer 尚未就绪时用最后一帧兜底，避免全黑。
         const Slot& s = m_bridge->m_slots[slot];
@@ -2837,7 +2884,7 @@ QVariantMap RBStreamBridge::exportBlockInfoCsv(const QString& path, const QStrin
         return r;
     }
     if (!ba.rbBlockSupport()) {
-        r["error"] = "该编码格式暂不支持块级分析（支持 H.264 / HEVC / VVC）";
+        r["error"] = "该编码格式暂不支持块级分析（支持 H.264 / HEVC / VVC；AV1 仅支持语法分析）";
         return r;
     }
 
@@ -3521,6 +3568,15 @@ QString RBStreamBridge::profileIdToString(AVCodecID id, int profileId) {
         switch (profileId) {
             case 1:  return "Main 10";
             case 33: return "Main 10 4:4:4";
+            default: return QString::number(profileId);
+        }
+    }
+    if (id == AV_CODEC_ID_AV1) {
+        // AV1 spec 3.1 seq_profile：0=Main 1=High 2=Professional
+        switch (profileId) {
+            case 0:  return "Main";
+            case 1:  return "High";
+            case 2:  return "Professional";
             default: return QString::number(profileId);
         }
     }

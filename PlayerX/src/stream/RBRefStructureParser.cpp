@@ -601,6 +601,528 @@ bool parseVvcSlice(const std::vector<uint8_t>& rbsp, VvcState& st,
     return true;
 }
 
+// ═══════════════════════ AV1 / OBU 流解析 ═══════════════════════
+// AV1 与 Annex-B 码流完全不同：长度前缀 OBU、无起始码。位序严格对照
+// dav1d src/obu.c 的 parse_sequence_hdr / parse_frame_hdr。
+namespace av1 {
+
+// leb128 解码：返回字节数，-1 表示畸形。
+int64_t readLeb128(const uint8_t* p, int64_t avail, uint64_t* outVal) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8 && i < avail; ++i) {
+        const uint8_t b = p[i];
+        v |= uint64_t(b & 0x7F) << (7 * i);
+        if (!(b & 0x80)) { if (outVal) *outVal = v; return i + 1; }
+    }
+    return -1;
+}
+
+struct ObuRef {
+    int      type = 0;      // obu_type
+    int64_t  startOff = 0;  // 含头的起点
+    int64_t  totalLen = 0;  // 头 + payload 总长
+    int64_t  payloadOff = 0;// payload 起点（头之后）
+    int64_t  payloadLen = 0;
+};
+
+// 裸 OBU 流逐 OBU 扫描（无起始码）。
+std::vector<ObuRef> scanObus(const uint8_t* data, int64_t size) {
+    std::vector<ObuRef> out;
+    int64_t pos = 0;
+    while (pos < size) {
+        const uint8_t h = data[pos];
+        const int type = (h >> 3) & 0x1F;
+        const bool hasSize = (h & 0x02) != 0;      // bit1（cbs_av1 位序）
+        int64_t hdr = 1;
+        if (h & 0x04) ++hdr;                       // bit2: obu_extension_flag
+        if (hasSize) {
+            uint64_t sz = 0;
+            const int64_t l = readLeb128(data + pos + hdr, size - pos - hdr, &sz);
+            if (l < 0 || int64_t(sz) > size - pos - hdr - l) break;
+            ObuRef o;
+            o.type = type;
+            o.startOff = pos;
+            o.payloadOff = pos + hdr + l;
+            o.payloadLen = int64_t(sz);
+            o.totalLen = hdr + l + int64_t(sz);
+            out.push_back(o);
+            pos += o.totalLen;
+        } else {
+            // has_size_field=0：仅 TEMPORAL_DELIMITER（1 字节，整个 OBU 即头）。
+            ObuRef o;
+            o.type = type;
+            o.startOff = pos;
+            o.payloadOff = pos + hdr;
+            o.payloadLen = 0;
+            o.totalLen = hdr;
+            out.push_back(o);
+            pos += hdr;
+        }
+    }
+    return out;
+}
+
+// IVF 容器：32 字节头 + 12 字节帧头（frame_size u32 LE）逐帧取 OBU 载荷。
+std::vector<ObuRef> scanIvf(const uint8_t* data, int64_t size) {
+    std::vector<ObuRef> out;
+    if (size < 32) return out;
+    if (data[0] != 'D' || data[1] != 'K' || data[2] != 'I' || data[3] != 'F') return out;
+    int64_t pos = 32;
+    while (pos + 12 <= size) {
+        const uint32_t fsz = uint32_t(data[pos]) | (uint32_t(data[pos+1]) << 8)
+                           | (uint32_t(data[pos+2]) << 16) | (uint32_t(data[pos+3]) << 24);
+        pos += 12;
+        if (fsz == 0 || pos + int64_t(fsz) > size) break;
+        // 帧载荷本身就是 OBU 序列，内嵌扫描
+        for (const ObuRef& o : scanObus(data + pos, fsz)) {
+            ObuRef r = o;
+            r.startOff += pos;
+            r.payloadOff += pos;
+            out.push_back(r);
+        }
+        pos += fsz;
+    }
+    return out;
+}
+
+// 序列头状态（仅取层级解析所需字段）
+struct SeqState {
+    bool  ok = false;
+    bool  reducedStill = false;
+    bool  frameIdPresent = false;
+    int   frameIdBits = 0;
+    int   deltaFrameIdBits = 0;
+    bool  orderHint = false;
+    int   orderHintBits = 0;
+    bool  screenToolsAdaptive = false;   // 2=ADAPTIVE(帧内可变) 1/0=固定
+    int   screenTools = 0;               // 上面的值语义：见 dav1d seq_choose_*
+    bool  forceIntegerMvAdaptive = false;
+    int   forceIntegerMv = 2;
+    int   maxW = 0, maxH = 0;
+};
+
+// 解析 SEQUENCE_HEADER payload（obu_type=1）。位序对照 dav1d parse_sequence_hdr。
+bool parseSeqHdr(const uint8_t* p, int64_t n, SeqState& st) {
+    BitReader br(p, size_t(n));
+    const int profile = int(br.u(3));
+    if (profile > 2) return false;
+    const bool stillPicture = br.u(1) != 0;
+    const bool reduced = br.u(1) != 0;
+    if (reduced && !stillPicture) return false;
+    st.reducedStill = reduced;
+
+    bool timingInfoPresent = false, decoderModelPresent = false, equalInterval = false;
+    int framePresDelayLen = 0;
+    if (reduced) {
+        br.u(3); br.u(2);                       // major/minor level
+    } else {
+        timingInfoPresent = br.u(1) != 0;
+        if (timingInfoPresent) {
+            br.skip(32); br.skip(32);           // num_units_in_tick / time_scale
+            equalInterval = br.u(1) != 0;
+            if (equalInterval) {                // num_ticks_per_picture: su(vlc) 近似跳过
+                // dav1d_get_vlc：leb128 风格变长（非标准 leb128 前缀）
+                int lead = 0;
+                while (br.u(1) == 0 && lead < 32) ++lead;
+                if (lead >= 32) return false;
+                if (lead > 0) br.skip(lead);
+            }
+            decoderModelPresent = br.u(1) != 0;
+            if (decoderModelPresent) {
+                br.skip(5); br.skip(32); br.skip(5);
+                framePresDelayLen = int(br.u(5)) + 1;
+            }
+        }
+        const bool dispModelPresent = br.u(1) != 0;
+        const int numOp = int(br.u(5)) + 1;
+        for (int i = 0; i < numOp; ++i) {
+            const int idc = int(br.u(12));
+            (void)idc;
+            const int majorLevel = 2 + int(br.u(3));
+            br.u(2);                            // minor
+            if (majorLevel > 3) br.u(1);        // tier
+            if (decoderModelPresent) {
+                const bool dmParam = br.u(1) != 0;
+                if (dmParam) { br.skip(5 + framePresDelayLen + 1); }
+            }
+            if (dispModelPresent) {
+                const bool dm = br.u(1) != 0;
+                if (dm) br.skip(4);             // initial_display_delay_minus_1
+            }
+        }
+    }
+
+    const int wBits = int(br.u(4)) + 1;
+    const int hBits = int(br.u(4)) + 1;
+    st.maxW = int(br.u(wBits)) + 1;
+    st.maxH = int(br.u(hBits)) + 1;
+    if (!reduced) {
+        st.frameIdPresent = br.u(1) != 0;
+        if (st.frameIdPresent) {
+            st.deltaFrameIdBits = int(br.u(4)) + 2;
+            st.frameIdBits = int(br.u(3)) + st.deltaFrameIdBits + 1;
+        }
+    }
+    br.u(1);                                    // use_128x128_superblock
+    br.u(1);                                    // enable_filter_intra
+    br.u(1);                                    // enable_intra_edge_filter
+    if (reduced) {
+        st.screenToolsAdaptive = true;
+        st.screenTools = 2;
+        st.forceIntegerMv = 2;
+    } else {
+        br.u(1);                                // enable_interintra_compound
+        br.u(1);                                // enable_masked_compound
+        br.u(1);                                // enable_warped_motion
+        br.u(1);                                // enable_dual_filter
+        st.orderHint = br.u(1) != 0;
+        if (st.orderHint) {
+            br.u(1);                            // enable_jnt_comp
+            br.u(1);                            // enable_ref_frame_mvs
+        }
+        // seq_choose_screen_content_tools：1→ADAPTIVE(2)；0→读 1 位
+        if (br.u(1)) { st.screenToolsAdaptive = true; st.screenTools = 2; }
+        else { st.screenToolsAdaptive = false; st.screenTools = int(br.u(1)); }
+        if (st.screenTools == 2 || st.screenTools == 1) {
+            // seq_choose_integer_mv：仅当 screen content tools 可用时出现
+            if (br.u(1)) st.forceIntegerMv = 2;  // ADAPTIVE
+            else st.forceIntegerMv = int(br.u(1));
+        }
+        if (st.orderHint) st.orderHintBits = int(br.u(3)) + 1;
+    }
+    if (br.overrun()) return false;
+    st.ok = true;
+    return true;
+}
+
+// 单帧 frame header 状态（层级/参考所需）
+struct FrameState {
+    bool ok = false;
+    int  frameType = 0;         // 0=KEY 1=INTER 2=INTRA_ONLY 3=SWITCH
+    bool showFrame = true;
+    bool errorResilient = false;
+    int  refreshFrameFlags = 0;
+    int  frameOffset = 0;       // order hint
+    int  primaryRefFrame = 7;   // 7=NONE
+    bool refShortSignaling = false;
+    int  refIdx[7] = {0,0,0,0,0,0,0};
+    int  width = 0, height = 0;
+    bool frameSizeOverride = false;
+};
+
+int pocDiff(int bits, int a, int b) {
+    const int diff = a - b;
+    const int m = 1 << bits;
+    const int half = m >> 1;
+    if (diff <= -half) return diff + m;
+    if (diff >=  half) return diff - m;
+    return diff;
+}
+
+// 解析 FRAME / FRAME_HEADER payload 的 uncompressed header。
+// 位序对照 dav1d parse_frame_hdr（obu.c 430-660）。
+bool parseFrameHdr(const uint8_t* p, int64_t n, const SeqState& st, FrameState& fs) {
+    BitReader br(p, size_t(n));
+    // show_existing_frame：帧头第一字段（CBS trace 已验证）。=1 时本 OBU
+    // 只是「重显 DPB 里 existing_frame_idx 帧的副本」，无完整帧头，跳过。
+    if (st.reducedStill) {
+        // reduced_still_picture_header 下 show_existing 不出现
+    } else {
+        const bool showExisting = br.u(1) != 0;
+        if (showExisting) {
+            // 后面只有 existing_frame_idx(3) [+ frame_id]，无帧数据
+            fs.ok = false;                       // 调用方按「非新帧」跳过
+            return true;
+        }
+    }
+    if (st.reducedStill) {
+        fs.frameType = 0;
+        fs.showFrame = true;
+        fs.errorResilient = true;
+    } else {
+        fs.frameType = int(br.u(2));
+        fs.showFrame = br.u(1) != 0;
+        if (fs.showFrame) {
+            // frame_presentation_delay：仅 decoder_model 且 !equal_interval
+            //（本解析器不展开 decoder_model 参数，绝大多数码流无此位；
+            //  若有会错位——以 level/operator 无 decoder_model 的主流形态为准）
+            fs.errorResilient =
+                (fs.frameType == 0) ? true : (br.u(1) != 0);
+        } else {
+            br.u(1);                             // showable_frame
+            fs.errorResilient =
+                (fs.frameType == 3) ? true : (br.u(1) != 0);
+        }
+    }
+    br.u(1);                                    // disable_cdf_update
+    bool allowScreenTools = st.screenTools == 2 ? (br.u(1) != 0)
+                                                   : (st.screenTools != 0);
+    if (allowScreenTools) {
+        if (st.forceIntegerMv == 2) br.u(1);    // force_integer_mv
+    }
+    if (st.frameIdPresent) br.skip(st.frameIdBits);
+    fs.frameSizeOverride = st.reducedStill ? false
+        : fs.frameType == 3 ? true : (br.u(1) != 0);
+    if (st.orderHint) fs.frameOffset = int(br.u(st.orderHintBits));
+    fs.primaryRefFrame = (!fs.errorResilient && (fs.frameType == 1 || fs.frameType == 3))
+                       ? int(br.u(3)) : 7;
+
+    const bool isIntra = (fs.frameType == 0 || fs.frameType == 2);
+    if (isIntra) {
+        fs.refreshFrameFlags = (fs.frameType == 0 && fs.showFrame)
+                             ? 0xFF : int(br.u(8));
+        //（error_resilient + 非 0xFF 时 8×order_hint 参考槽 hint 全读，层级解析不
+        //  需要这些值，仅消费位）
+        if (fs.refreshFrameFlags != 0xFF && fs.errorResilient && st.orderHint)
+            for (int i = 0; i < 8; ++i) br.skip(st.orderHintBits);
+        // read_frame_size(0)：width/height（override 时读帧内值，否则用 max）
+        if (fs.frameSizeOverride) {
+            const int wb = int(br.u(4)) + 1;
+            fs.width  = int(br.u(wb)) + 1;
+            const int hb = int(br.u(4)) + 1;
+            fs.height = int(br.u(hb)) + 1;
+        } else {
+            fs.width = st.maxW;
+            fs.height = st.maxH;
+        }
+        // super_res（简化：uniform=0 时 read 1 位 allow_intrabc 条件等）
+        // is_scaled 判定较繁琐，此处 super_res.enabled 按 0 处理（主流码流禁用）。
+        // allow_intrabc：allow_screen_content_tools && !super_res
+        if (allowScreenTools) br.u(1);
+    } else {
+        fs.refreshFrameFlags = fs.frameType == 3 ? 0xFF : int(br.u(8));
+        if (fs.errorResilient && st.orderHint)
+            for (int i = 0; i < 8; ++i) br.skip(st.orderHintBits);
+        fs.refShortSignaling = st.orderHint && (br.u(1) != 0);
+        if (fs.refShortSignaling) {
+            fs.refIdx[0] = int(br.u(3));
+            fs.refIdx[3] = int(br.u(3));
+            // 7.8 重建算法依赖各槽 order hint，此处先读两个显式槽，
+            // 其余槽位在 DPB 侧按 shifted hint 推导（见 parseAv1Stream）。
+        }
+        for (int i = 0; i < 7; ++i) {
+            if (!fs.refShortSignaling)
+                fs.refIdx[i] = int(br.u(3));
+            if (st.frameIdPresent)
+                br.skip(st.deltaFrameIdBits);
+        }
+        // read_frame_size(use_ref)：层级解析不需要精确尺寸，跳到统一路径
+        if (fs.frameSizeOverride) {
+            const int wb = int(br.u(4)) + 1;
+            fs.width  = int(br.u(wb)) + 1;
+            const int hb = int(br.u(4)) + 1;
+            fs.height = int(br.u(hb)) + 1;
+        } else {
+            fs.width = st.maxW;
+            fs.height = st.maxH;
+        }
+    }
+    if (br.overrun()) return false;
+    fs.ok = true;
+    return true;
+}
+
+// AV1 整流解析：seq header + 逐 FRAME OBU 模拟 DPB（8 槽），按 order hint
+// 还原参考关系 → 层级 / GOP。输出与 HEVC 分支同口径（解码序）。
+RBRefStructureParser::Result parseAv1(const std::vector<uint8_t>& data,
+                                      const std::atomic_bool* cancel) {
+    RBRefStructureParser::Result res;
+    std::vector<ObuRef> obus;
+    if (data.size() >= 32 && data[0]=='D' && data[1]=='K' && data[2]=='I' && data[3]=='F')
+        obus = scanIvf(data.data(), int64_t(data.size()));
+    else
+        obus = scanObus(data.data(), int64_t(data.size()));
+    if (obus.empty()) return res;
+
+    // 第一个 SEQUENCE_HEADER
+    SeqState st;
+    bool seqSeen = false;
+    for (const auto& o : obus) {
+        if (o.type == 1 && o.payloadLen > 0) {
+            if (parseSeqHdr(data.data() + o.payloadOff, o.payloadLen, st)) {
+                seqSeen = true;
+                break;
+            }
+        }
+    }
+    if (!seqSeen) return res;
+
+    // DPB 模拟：slot → (frameIndex, orderHint)
+    struct SlotInfo { int idx = -1; int hint = 0; };
+    SlotInfo slots[8];
+
+    // dyadic 层级推导状态：当前 GOP 的 KEY hint 与右锚点跨度
+    int keyHintCur = 0;
+    int miniSpanCur = 0;        // 0 = 尚未确定（等 GOP 内第一个非 KEY 帧）
+
+    std::vector<RBRefStructureParser::FrameRef> frames;
+    int idrStart = 0;
+
+    for (const auto& o : obus) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) { res.ok = false; return res; }
+        if (o.type != 6 && o.type != 3) continue;   // FRAME / FRAME_HEADER
+        if (o.payloadLen <= 0) continue;
+
+        FrameState fs;
+        if (!parseFrameHdr(data.data() + o.payloadOff, o.payloadLen, st, fs)) continue;
+        if (!fs.ok) continue;                    // show_existing：重显帧，无新数据
+
+        RBRefStructureParser::FrameRef fr;
+        fr.bytes = int(o.totalLen);
+        const bool isIntra = (fs.frameType == 0 || fs.frameType == 2);
+        fr.isIdr = (fs.frameType == 0);              // KEY：清空语义等效 IDR
+        fr.isCra = false;                           // AV1 无 CRA，INTRA_ONLY 不清 DPB
+        // AV1 帧类型映射：KEY/INTRA_ONLY→I(2)，INTER→B(0)，SWITCH→P(1)
+        fr.type = isIntra ? 2 : (fs.frameType == 1 ? 0 : 1);
+
+        // 参考还原：refIdx → DPB 槽 → 解码序下标
+        if (!isIntra && st.orderHint) {
+            for (int i = 0; i < 7; ++i) {
+                const int slot = fs.refIdx[i];
+                if (slot < 0 || slot > 7) continue;
+                const int target = slots[slot].idx;
+                if (target < 0) continue;
+                bool dup = false;
+                for (int r : fr.refs) if (r == target) { dup = true; break; }
+                if (!dup) fr.refs.push_back(target);
+            }
+            // short signaling：refidx[0]/[3] 已显式给出，其余槽由 7.8 算法推导。
+            // 该算法要当前帧 hint 与全部槽 hint，此处实现同 dav1d 7.8 节。
+            if (fs.refShortSignaling) {
+                // shifted hint：hint ∈ [cur-2^(n-1), cur+2^(n-1)) 视作「过去」
+                const int curShift = 1 << (st.orderHintBits - 1);
+                int shifted[8] = {0,0,0,0,0,0,0,0};
+                bool used[8] = {false,false,false,false,false,false,false,false};
+                for (int i = 0; i < 8; ++i)
+                    shifted[i] = curShift + pocDiff(st.orderHintBits, slots[i].hint, fs.frameOffset);
+                if (fs.refIdx[0] >= 0 && fs.refIdx[0] < 8) used[fs.refIdx[0]] = true;
+                if (fs.refIdx[3] >= 0 && fs.refIdx[3] < 8) used[fs.refIdx[3]] = true;
+                fs.refIdx[1] = fs.refIdx[2] = -1;
+                fs.refIdx[4] = fs.refIdx[5] = fs.refIdx[6] = -1;
+                // LAST2..ALTREF 槽按 hint 新旧推导
+                int latest = -1;
+                for (int i = 0; i < 8; ++i) {
+                    if (!used[i] && shifted[i] >= curShift && (latest == -1 || shifted[i] >= shifted[latest]))
+                        { fs.refIdx[6] = i; latest = i; }
+                }
+                if (latest != -1) used[latest] = true;
+                int earliest = -1;
+                for (int i = 0; i < 8; ++i) {
+                    if (!used[i] && shifted[i] >= curShift && (earliest == -1 || shifted[i] < shifted[earliest]))
+                        { fs.refIdx[4] = i; earliest = i; }
+                }
+                if (earliest != -1) used[earliest] = true;
+                earliest = -1;
+                for (int i = 0; i < 8; ++i) {
+                    if (!used[i] && shifted[i] >= curShift && (earliest == -1 || shifted[i] < shifted[earliest]))
+                        { fs.refIdx[5] = i; earliest = i; }
+                }
+                if (earliest != -1) used[earliest] = true;
+                for (int i = 1; i < 7; ++i) {
+                    if (fs.refIdx[i] >= 0) continue;
+                    latest = -1;
+                    for (int j = 0; j < 8; ++j) {
+                        if (!used[j] && shifted[j] < curShift && (latest == -1 || shifted[j] >= shifted[latest]))
+                            { fs.refIdx[i] = j; latest = j; }
+                    }
+                    if (latest != -1) used[latest] = true;
+                }
+                int minSlot = 0;
+                for (int i = 1; i < 8; ++i) if (shifted[i] < shifted[minSlot]) minSlot = i;
+                for (int i = 0; i < 7; ++i)
+                    if (fs.refIdx[i] < 0) fs.refIdx[i] = minSlot;
+                // 按推导后的槽位重建 refs
+                fr.refs.clear();
+                for (int i = 0; i < 7; ++i) {
+                    const int slot = fs.refIdx[i];
+                    if (slot < 0 || slot > 7) continue;
+                    const int target = slots[slot].idx;
+                    if (target < 0) continue;
+                    bool dup = false;
+                    for (int r : fr.refs) if (r == target) { dup = true; break; }
+                    if (!dup) fr.refs.push_back(target);
+                }
+            }
+        } else {
+            fr.refs.clear();
+        }
+
+        // 层级推导：dyadic 网格法（同 VVC 分支策略）。
+        // 参考层级递推在 AV1 上不可靠（refidx 含 LAST2/GOLDEN/ALTREF 多槽，
+        // 参考集杂，递推会放大个别错位）。AV1 的层级金字塔由 order hint
+        // 在 dyadic 网格中的位置唯一决定：
+        //   GOP 内：KEY(layer0) → 右锚点 hint 距 KEY = miniSpan(layer1)
+        //   其余帧：半宽 s = 使 (hint-keyHint) % (2s) != 0 的最小 s，
+        //           layer = log2(miniSpan) - log2(2s) + 2
+        if (fr.isIdr) {
+            keyHintCur = fs.frameOffset;
+            miniSpanCur = 0;
+            fr.layer = 0;
+        } else if (fr.type == 2) {
+            fr.layer = 0;
+        } else {
+            const int rel = ((fs.frameOffset - keyHintCur)
+                             & ((1 << st.orderHintBits) - 1));   // 环绕差
+            if (miniSpanCur == 0) {
+                // GOP 内第一个非 KEY 帧：即金字塔右锚点，其 rel 就是 miniSpan
+                miniSpanCur = (rel > 0) ? rel : 16;
+                fr.layer = 1;
+            } else if (rel <= 0 || rel >= miniSpanCur) {
+                // 异常（跨 GOP 未刷新等）：按 layer1 兜底
+                fr.layer = 1;
+            } else {
+                int w = 2;
+                while (rel % w == 0 && w < miniSpanCur) w *= 2;
+                int logW = 0; for (int v = w; v > 1; v >>= 1) ++logW;
+                int logM = 0; for (int v = miniSpanCur; v > 1; v >>= 1) ++logM;
+                const int L = logM - logW + 2;
+                fr.layer = (L < 1) ? 1 : L;
+            }
+        }
+
+        // POC 口径：AV1 无 POC 概念，用 frame_offset（order hint）充当显示序标记。
+        // KEY 帧后 hint 复位（编码器常规行为），显示序重建交给 orderMap（整流解码）。
+        fr.poc = fs.frameOffset;
+        fr.hint = fs.frameOffset;
+
+        // push 前记录自身下标，DPB 刷新
+        const int selfIdx = int(frames.size());
+        frames.push_back(fr);
+        if (fs.refreshFrameFlags == 0xFF) {
+            for (int i = 0; i < 8; ++i) { slots[i].idx = selfIdx; slots[i].hint = fs.frameOffset; }
+            idrStart = selfIdx;
+        } else {
+            for (int i = 0; i < 8; ++i) {
+                if (fs.refreshFrameFlags & (1 << i)) {
+                    slots[i].idx = selfIdx;
+                    slots[i].hint = fs.frameOffset;
+                }
+            }
+        }
+    }
+
+    if (frames.empty()) return res;
+
+    // GOP 统计（与 HEVC 分支同逻辑：以 KEY 帧为边界）
+    for (size_t k = 0; k < frames.size(); ++k) {
+        if (frames[k].isIdr) { res.hasIdr = true; res.gopStarts.push_back(int(k)); res.gopSizes.push_back(0); }
+    }
+    if (res.gopStarts.empty()) { res.gopStarts.push_back(0); res.gopSizes.push_back(0); }
+    for (size_t g = 0; g < res.gopStarts.size(); ++g) {
+        const int st0 = res.gopStarts[g];
+        const int en = (g + 1 < res.gopStarts.size()) ? res.gopStarts[g+1] : int(frames.size());
+        res.gopSizes[g] = en - st0;
+    }
+    (void)idrStart;
+
+    res.ok = true;
+    res.frames = frames;
+    res.frameCount = int(frames.size());
+    return res;
+}
+
+} // namespace av1
+
 } // namespace
 
 RBRefStructureParser::Result RBRefStructureParser::parse(const std::string& filePath,
@@ -622,6 +1144,22 @@ RBRefStructureParser::Result RBRefStructureParser::parse(const std::string& file
     std::fclose(f);
     if (got < 8) return res;
     data.resize(got);
+
+    // ── AV1 分流：非 Annex-B（无起始码）时尝试 AV1（裸 OBU / IVF）──
+    // AV1 码流没有 00 00 01 起始码；若文件头不是起始码形态，交给 AV1
+    // 解析器（其内部自行探测 OBU / IVF，失败返回 ok=false）。
+    {
+        bool hasStartCode = false;
+        for (size_t k = 0; k + 3 < data.size(); ++k) {
+            if (data[k] == 0 && data[k+1] == 0 && data[k+2] == 1) { hasStartCode = true; break; }
+            if (k > 4096) break;                   // 只探头部即可
+        }
+        if (!hasStartCode) {
+            Result av1Res = av1::parseAv1(data, cancel);
+            if (av1Res.ok) return av1Res;
+            return res;                            // AV1 也解不出 → 保持 ok=false
+        }
+    }
 
     // ── SPS / PPS 状态 ──
     int log2MaxPoc = 8;

@@ -12,6 +12,7 @@
  *   4. 逐 NAL 解析，解析前按 NAL 类型设置组标签（两遍法，见下）。
  *   5. 参数集进同一 CBS 上下文后，再读指定图像的 PH + 首个 VCL header
  *      → set="SLICE"（H.266 常把 picture_header 嵌在 slice 头里）。
+ *      AV1 术语独立：SEQUENCE_HEADER / METADATA / FRAME（无 SPS/SEI/slice）。
  *
  * 标签正确性（两遍解析法）：
  *   实测发现单遍解析时 hvcC 中 VPS/SPS/PPS 全被标成 SPS。根因：
@@ -59,6 +60,53 @@ int64_t annexbStartCodeLen(const uint8_t* p, int64_t remaining) {
     return -1;
 }
 
+// ── AV1 OBU 扫描（长度前缀码流，无起始码）────────────────────────
+// 对照 cbs_av1_read_obu_header（big-endian bit 序）：
+//   forbidden(1) | type(4) | extension_flag(1) | has_size_field(1) | reserved(1)
+// → type = (b >> 3) & 0x1F，extension_flag = b & 0x04，has_size_field = b & 0x02。
+// 之后 extension_flag=1 时再 1 字节 extension header → leb128 obu_size →
+// obu_length = 头长 + leb128 长度 + obu_size；has_size_field=0 的 OBU
+// （仅 TEMPORAL_DELIMITER 允许）长度 = 头长。
+int obuTypeOf(const uint8_t* p) { return (p[0] >> 3) & 0x1F; }
+
+bool obuHasSizeField(const uint8_t* p) { return (p[0] & 0x02) != 0; }
+
+// leb128：每字节低 7bit 有效，最高 bit=1 表示继续；上限 8 字节。
+// 返回读取的字节数，-1 表示非法（超过 8 字节仍未终止 / 越界）。
+int64_t readLeb128(const uint8_t* p, int64_t remaining, uint64_t* value) {
+    int64_t len = 0;
+    uint64_t v = 0;
+    while (len < remaining && len < 8) {
+        const uint8_t b = p[len];
+        v |= uint64_t(b & 0x7F) << (7 * len);
+        ++len;
+        if ((b & 0x80) == 0) {
+            if (value) *value = v;
+            return len;
+        }
+    }
+    return -1;
+}
+
+// 指定位置的完整 OBU 跨度；失败返回 -1。
+int64_t obuSpanAt(const uint8_t* data, int64_t size, int64_t pos,
+                  int* headerLen = nullptr) {
+    if (pos < 0 || pos >= size) return -1;
+    int hdr = 1 + (((data[pos] & 0x04) != 0) ? 1 : 0);   // extension_flag=bit2
+    if (obuHasSizeField(data + pos)) {
+        uint64_t obuSize = 0;
+        const int64_t lebLen = readLeb128(data + pos + hdr, size - pos - hdr, &obuSize);
+        if (lebLen < 0 || obuSize > uint64_t(size - pos - hdr - lebLen))
+            return -1;
+        hdr += int(lebLen);
+        if (headerLen) *headerLen = hdr;
+        return hdr + int64_t(obuSize);
+    }
+    // has_size_field=0：仅 TEMPORAL_DELIMITER，无长度字段即整个 OBU。
+    if (headerLen) *headerLen = hdr;
+    return hdr;
+}
+
 // NAL 类型提取（起始码后首字节起）：
 //   h264: byte0 & 0x1F
 //   hevc: (byte0 & 0x7E) >> 1
@@ -70,6 +118,7 @@ int nalTypeVvc (const uint8_t* p) { return (p[1] >> 3) & 0x1F; }
 int nalTypeOf(int codec, const uint8_t* p) {
     if (codec == 0) return nalTypeH264(p);
     if (codec == 1) return nalTypeHevc(p);
+    if (codec == 3) return obuTypeOf(p);   // AV1 OBU header
     return nalTypeVvc(p);
 }
 
@@ -79,26 +128,33 @@ bool isVclNal(int codec, int nalType) {
     if (codec == 0) return nalType >= 1 && nalType <= 5;
     if (codec == 1) return (nalType >= 0 && nalType <= 9)
                         || (nalType >= 16 && nalType <= 21);
+    if (codec == 3) return nalType == 6 || nalType == 4;   // AV1 FRAME / TILE_GROUP
     return nalType <= 3 || (nalType >= 7 && nalType <= 10);
 }
 
 bool isPhNal(int codec, int nalType) {
-    return codec == 2 && nalType == 19;   // VVC PH_NUT
+    if (codec == 2) return nalType == 19;   // VVC PH_NUT
+    if (codec == 3) return nalType == 3;    // AV1 FRAME_HEADER
+    return false;
 }
 
 bool isPpsNal(int codec, int nalType) {
     if (codec == 0) return nalType == 8;
     if (codec == 1) return nalType == 34;
+    if (codec == 3) return false;           // AV1 无独立 PPS OBU
     return nalType == 16;
 }
 
 bool isApsNal(int codec, int nalType) {
-    return codec == 2 && (nalType == 17 || nalType == 18);
+    if (codec == 2) return nalType == 17 || nalType == 18;
+    if (codec == 3) return false;           // AV1 无独立 APS OBU
+    return false;
 }
 
 bool isSeiNal(int codec, int nalType) {
     if (codec == 0) return nalType == 6;
     if (codec == 1) return nalType == 39 || nalType == 40;   // PREFIX/SUFFIX_SEI
+    if (codec == 3) return nalType == 5;                     // AV1 METADATA
     return nalType == 23 || nalType == 24;                   // VVC PREFIX/SUFFIX_SEI
 }
 
@@ -132,7 +188,10 @@ std::vector<RBSyntaxEntry> takeSet(const std::vector<RBSyntaxEntry>& v, const QS
 // VVC: sh_picture_header_in_slice_header_flag
 // HEVC: first_slice_segment_in_pic_flag
 // H.264: first_mb_in_slice==0 当且仅当 ue 的首比特为 1
+// AV1: 不适用——一帧就是一个 FRAME OBU（frame_header+tile_group 合体），
+//      OBU 边界天然是图边界。
 bool vclStartsPicture(int codec, const uint8_t* nal, int64_t nalLen) {
+    if (codec == 3) return true;
     const int hdr = nalHeaderBytes(codec);
     if (nalLen <= hdr) return false;
     return (nal[hdr] & 0x80) != 0;
@@ -148,6 +207,23 @@ std::vector<NalSpan> scanNals(const uint8_t* data, int64_t size, int codec)
 {
     std::vector<NalSpan> out;
     if (!data || size <= 0) return out;
+    if (codec == 3) {
+        // AV1：长度前缀码流，无起始码。逐 OBU 前进：头 + leb128 + payload。
+        int64_t pos = 0;
+        while (pos < size) {
+            int hdr = 0;
+            const int64_t span = obuSpanAt(data, size, pos, &hdr);
+            if (span < 0) break;   // 非法 leb128 / 长度越界：停止扫描
+            NalSpan n;
+            n.startOff = pos;
+            n.totalLen = span;
+            n.nalType  = obuTypeOf(data + pos);
+            out.push_back(n);
+            pos += span;
+            if (span <= 0) break;
+        }
+        return out;
+    }
     int64_t pos = 0;
     int64_t prevDataStart = -1;
     int64_t prevStartCodeOff = -1;
@@ -177,11 +253,45 @@ std::vector<NalSpan> scanNals(const uint8_t* data, int64_t size, int codec)
 }
 
 // 解码序第 pictureIndex 幅图的 PH（若有）+ 首个 VCL，AnnexB 含起始码。
+// AV1：packet 为原始 OBU 字节（无起始码包装），CBS 直接吃 OBU 流；
+//      一帧即一个 FRAME OBU（或 FRAME_HEADER + TILE_GROUP 组合），
+//      按 OBU 边界数图即可。
 std::vector<std::pair<int, QByteArray>> findPicturePackets(
     const uint8_t* data, int64_t size, int codec, int pictureIndex)
 {
     std::vector<std::pair<int, QByteArray>> out;
     if (!data || size <= 0 || pictureIndex < 0) return out;
+
+    if (codec == 3) {
+        int currentPic = -1;
+        std::vector<std::pair<int, QByteArray>> current;
+        bool sawFrame = false;
+        const auto obus = scanNals(data, size, codec);
+        for (const auto& obu : obus) {
+            const bool isFrame  = obu.nalType == 6;   // OBU_FRAME
+            const bool isFh     = obu.nalType == 3;   // OBU_FRAME_HEADER
+            const bool isTg     = obu.nalType == 4;   // OBU_TILE_GROUP
+            if (!isFrame && !isFh && !isTg) continue;
+            if (isFrame || isFh) {
+                if (currentPic == pictureIndex && (sawFrame || !current.empty()))
+                    return current;
+                current.clear();
+                sawFrame = false;
+                ++currentPic;
+            }
+            if (currentPic != pictureIndex) continue;
+            current.push_back({obu.nalType, QByteArray(
+                reinterpret_cast<const char*>(data + obu.startOff),
+                int(obu.totalLen))});
+            if (isFrame) {
+                sawFrame = true;
+                return current;
+            }
+        }
+        if (currentPic == pictureIndex && !current.empty())
+            return current;
+        return {};
+    }
 
     int currentPic = -1;
     bool currentHasSlice = false;
@@ -223,6 +333,112 @@ std::vector<std::pair<int, QByteArray>> findPicturePackets(
     return {};
 }
 
+// ── AV1：经 avformat demux 取第 pictureIndex 幅图 ─────────────────
+// AV1 文件可能是裸 OBU 流（.obu/.av1，OBU demuxer 探测）或 IVF/MP4 等
+// 容器；直接按字节扫文件在容器形态下会错位。统一走 avformat（AV1/IVF/OBU
+// demuxer 均按 temporal unit 输出 OBU 序列 packet），packet 内再按 OBU
+// 长度前缀找 FRAME / FRAME_HEADER+TILE_GROUP。返回原始 OBU 字节。
+std::vector<std::pair<int, QByteArray>> findAv1PicturePacketsViaFormat(
+    const QString& path, int pictureIndex)
+{
+    std::vector<std::pair<int, QByteArray>> out;
+    if (path.isEmpty() || pictureIndex < 0) return out;
+    AVFormatContext* fmt = nullptr;
+    if (avformat_open_input(&fmt, path.toUtf8().constData(), nullptr, nullptr) < 0)
+        return out;
+    avformat_find_stream_info(fmt, nullptr);
+    const int vIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (vIdx < 0) { avformat_close_input(&fmt); return out; }
+
+    AVPacket* pkt = av_packet_alloc();
+    int currentPic = -1;
+    std::vector<std::pair<int, QByteArray>> current;
+    bool sawFrame = false;
+    bool done = false;
+    // TEMPORAL_DELIMITER：1 字节 OBU 头（type=2, has_size_field=0）。
+    // 前缀到目标图 packet 前，确保 CBS 的 seen_frame_header 状态干净
+    //（上一 packet 若残留未完成帧头会污染解析）。
+    const QByteArray tdPrefix = QByteArray("\x12", 1);
+    while (!done && av_read_frame(fmt, pkt) >= 0) {
+        if (pkt->stream_index == vIdx && pkt->data && pkt->size > 0) {
+            const auto obus = scanNals(pkt->data, pkt->size, 3);
+            for (const auto& obu : obus) {
+                const bool isTd    = obu.nalType == 2;   // OBU_TEMPORAL_DELIMITER
+                const bool isFrame = obu.nalType == 6;   // OBU_FRAME
+                const bool isFh    = obu.nalType == 3;   // OBU_FRAME_HEADER
+                const bool isTg    = obu.nalType == 4;   // OBU_TILE_GROUP
+                if (!isTd && !isFrame && !isFh && !isTg) continue;
+                if (isFrame || isFh) {
+                    if (currentPic == pictureIndex && (sawFrame || !current.empty())) {
+                        done = true;   // 目标图已收集完整（遇到下一图开头）
+                        break;
+                    }
+                    current.clear();
+                    sawFrame = false;
+                    ++currentPic;
+                }
+                if (currentPic != pictureIndex) continue;
+                if (current.empty())
+                    current.push_back({2, tdPrefix});   // 图前先垫 TD
+                current.push_back({obu.nalType, QByteArray(
+                    reinterpret_cast<const char*>(pkt->data + obu.startOff),
+                    int(obu.totalLen))});
+                if (isFrame) {
+                    sawFrame = true;
+                    done = true;   // FRAME = frame_header+tile_group 合体，一图齐了
+                    break;
+                }
+            }
+        }
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    avformat_close_input(&fmt);
+    if (currentPic == pictureIndex && !current.empty())
+        return current;
+    return {};
+}
+
+// AV1：经 avformat 从码流前若干 packet 收集 SEQUENCE_HEADER / METADATA OBU
+// （av1C extradata 缺失或不含序列头时的参数集兜底）。
+std::vector<std::pair<int, QByteArray>> collectAv1ParamPacketsViaFormat(const QString& path)
+{
+    std::vector<std::pair<int, QByteArray>> out;
+    if (path.isEmpty()) return out;
+    AVFormatContext* fmt = nullptr;
+    if (avformat_open_input(&fmt, path.toUtf8().constData(), nullptr, nullptr) < 0)
+        return out;
+    avformat_find_stream_info(fmt, nullptr);
+    const int vIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (vIdx < 0) { avformat_close_input(&fmt); return out; }
+
+    AVPacket* pkt = av_packet_alloc();
+    int nPkt = 0, metaCount = 0;
+    bool seqSeen = false;
+    while (nPkt < 40 && av_read_frame(fmt, pkt) >= 0) {
+        if (pkt->stream_index == vIdx && pkt->data && pkt->size > 0) {
+            ++nPkt;
+            for (const auto& obu : scanNals(pkt->data, pkt->size, 3)) {
+                if (obu.nalType == 1 && !seqSeen) {          // SEQUENCE_HEADER
+                    seqSeen = true;
+                    out.push_back({obu.nalType, QByteArray(
+                        reinterpret_cast<const char*>(pkt->data + obu.startOff),
+                        int(obu.totalLen))});
+                } else if (obu.nalType == 5 && metaCount < 8) {  // METADATA
+                    ++metaCount;
+                    out.push_back({obu.nalType, QByteArray(
+                        reinterpret_cast<const char*>(pkt->data + obu.startOff),
+                        int(obu.totalLen))});
+                }
+            }
+        }
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    avformat_close_input(&fmt);
+    return out;
+}
+
 // ── 参数集 NAL 类型判定 + 组标签 ─────────────────────────────────
 // 与 FFmpeg vvc.h / hevc.h NUT 枚举一致；H.264 无 VPS。
 bool isParameterSetNal(int codec, int nalType) {
@@ -232,6 +448,9 @@ bool isParameterSetNal(int codec, int nalType) {
     if (codec == 1) {           // hevc: 32=VPS 33=SPS 34=PPS 39/40=SEI
         return nalType == 32 || nalType == 33 || nalType == 34
             || nalType == 39 || nalType == 40;
+    }
+    if (codec == 3) {           // av1: 1=SEQUENCE_HEADER 5=METADATA
+        return nalType == 1 || nalType == 5;
     }
     // vvc: 13=DCI 14=VPS 15=SPS 16=PPS 17/18=APS 23/24=SEI
     return nalType == 13 || nalType == 14 || nalType == 15
@@ -249,6 +468,11 @@ QString parameterSetLabel(int codec, int nalType) {
         if (nalType == 33) return QStringLiteral("SPS");
         if (nalType == 34) return QStringLiteral("PPS");
         if (nalType == 39 || nalType == 40) return QStringLiteral("SEI");
+    } else if (codec == 3) {
+        // AV1 无 SPS/PPS/VPS/APS 概念：obu_type=1 是 SEQUENCE_HEADER
+        //（序列头，功能上对应 SPS 但术语用 AV1 自己的），5 是 METADATA。
+        if (nalType == 1) return QStringLiteral("SEQUENCE_HEADER");
+        if (nalType == 5) return QStringLiteral("METADATA");
     } else {
         if (nalType == 13) return QStringLiteral("DCI");
         if (nalType == 14) return QStringLiteral("VPS");
@@ -261,6 +485,8 @@ QString parameterSetLabel(int codec, int nalType) {
 }
 
 // VPS → SPS → PPS，CBS 解析 PPS 必须先有同 id 的 SPS（H.266 7.3.2.5）。
+// AV1：SEQUENCE_HEADER 必须最先（FRAME_HEADER 解析依赖 seen_frame_header
+// 与 sequence_header），METADATA 无依赖排后。
 int paramSetRank(int codec, int nalType)
 {
     if (codec == 0) {
@@ -270,6 +496,9 @@ int paramSetRank(int codec, int nalType)
         if (nalType == 32) return 0;
         if (nalType == 33) return 1;
         if (nalType == 34) return 2;
+    } else if (codec == 3) {
+        if (nalType == 1) return 0;   // SEQUENCE_HEADER
+        if (nalType == 5) return 1;   // METADATA
     } else {
         if (nalType == 13) return 0;
         if (nalType == 14) return 1;
@@ -555,13 +784,15 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyze(const QString& codecName,
     std::vector<RBSyntaxEntry> entries;
 
     enum AVCodecID codecId = AV_CODEC_ID_NONE;
-    int codecIdx = -1;   // 0=h264 1=hevc 2=vvc（内部 NAL 刳定用）
+    int codecIdx = -1;   // 0=h264 1=hevc 2=vvc 3=av1（内部 NAL 刳定用）
     if (codecName == QStringLiteral("h264")) {
         codecId = AV_CODEC_ID_H264; codecIdx = 0;
     } else if (codecName == QStringLiteral("hevc")) {
         codecId = AV_CODEC_ID_HEVC;  codecIdx = 1;
     } else if (codecName == QStringLiteral("vvc")) {
         codecId = AV_CODEC_ID_VVC;   codecIdx = 2;
+    } else if (codecName == QStringLiteral("av1")) {
+        codecId = AV_CODEC_ID_AV1;   codecIdx = 3;
     } else {
         return entries;   // 其它编码不支持语法面板（UI 降级）
     }
@@ -648,8 +879,15 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyze(const QString& codecName,
                     const int t = int(frag.units[u].type);
                     if (!isParameterSetNal(codecIdx, t) || !frag.units[u].data)
                         continue;
-                    packets.push_back({t, wrapAnnexb(frag.units[u].data,
-                                                     int(frag.units[u].data_size))});
+                    if (codecIdx == 3) {
+                        // AV1：OBU 直接透传（CBS av1 吃 OBU 流，无起始码）。
+                        packets.push_back({t, QByteArray(
+                            reinterpret_cast<const char*>(frag.units[u].data),
+                            int(frag.units[u].data_size))});
+                    } else {
+                        packets.push_back({t, wrapAnnexb(frag.units[u].data,
+                                                         int(frag.units[u].data_size))});
+                    }
                 }
                 ff_cbs_fragment_free(&frag);
             }
@@ -684,7 +922,9 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyze(const QString& codecName,
     auto parsePictureSlice = [&](CodedBitstreamContext* c,
                                  const std::vector<std::pair<int, QByteArray>>& pic) {
         if (!c || pic.empty()) return;
-        collector.beginSet(QStringLiteral("SLICE"));
+        // AV1 无 slice 概念，一帧是一个 FRAME OBU（含 frame_header+tile 数据）
+        collector.beginSet(codecIdx == 3
+            ? QStringLiteral("FRAME") : QStringLiteral("SLICE"));
         for (const auto& ps : pic)
             parseOneAnnexb(c, ps.second);
     };
@@ -715,13 +955,20 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyze(const QString& codecName,
                     const int t = int(frag1.units[u].type);
                     if (!isParameterSetNal(codecIdx, t)) continue;
                     QByteArray annexb;
-                    annexb.reserve(int(frag1.units[u].data_size) + 4);
-                    annexb.append('\x00');
-                    annexb.append('\x00');
-                    annexb.append('\x00');
-                    annexb.append('\x01');
-                    annexb.append(reinterpret_cast<const char*>(frag1.units[u].data),
-                                  int(frag1.units[u].data_size));
+                    if (codecIdx == 3) {
+                        // AV1：unit->data 已是完整 OBU（头+leb128+payload），
+                        // CBS av1 直接吃 OBU 流，绝不能加 AnnexB 起始码。
+                        annexb.append(reinterpret_cast<const char*>(frag1.units[u].data),
+                                      int(frag1.units[u].data_size));
+                    } else {
+                        annexb.reserve(int(frag1.units[u].data_size) + 4);
+                        annexb.append('\x00');
+                        annexb.append('\x00');
+                        annexb.append('\x00');
+                        annexb.append('\x01');
+                        annexb.append(reinterpret_cast<const char*>(frag1.units[u].data),
+                                      int(frag1.units[u].data_size));
+                    }
                     paramSets.push_back({t, annexb});
                 }
             }
@@ -750,28 +997,36 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyze(const QString& codecName,
     // 3) 码流里的参数集。vvcC 经常只有完整 SPS + 截断 PPS（47×7），
     //    APS 更不会进 extradata。按 set 合并：SPS/VPS 可留 extra，
     //    PPS 必须换成带 init_qp 的整包，APS 从图前 NAL 追加。
+    //    AV1：无 PPS 概念，此段兜底对 AV1 的效果是当 av1C 里拿不到
+    //    SEQUENCE_HEADER 时经 avformat 从码流补采，无害且有益。
     QByteArray annexbBlob;
     std::vector<std::pair<int, QByteArray>> inbandPackets;
     if (!annexbPath.isEmpty()) {
-        QFile f(annexbPath);
-        if (f.open(QIODevice::ReadOnly)) {
-            static constexpr int64_t kMaxScan = 16LL * 1024 * 1024;
-            annexbBlob = f.read(kMaxScan);
-            f.close();
-            inbandPackets = collectAnnexbPackets(
-                reinterpret_cast<const uint8_t*>(annexbBlob.constData()),
-                annexbBlob.size());
-        }
-        bool inbandHasFatPps = false;
-        for (const auto& p : inbandPackets) {
-            if (isPpsNal(codecIdx, p.first) && p.second.size() >= 12) {
-                inbandHasFatPps = true;
-                break;
+        if (codecIdx == 3) {
+            // AV1：经 avformat 收 SEQUENCE_HEADER/METADATA（容器/裸流通吃，
+            // 字节直扫对 IVF/MP4 会错位）。
+            inbandPackets = collectAv1ParamPacketsViaFormat(annexbPath);
+        } else {
+            QFile f(annexbPath);
+            if (f.open(QIODevice::ReadOnly)) {
+                static constexpr int64_t kMaxScan = 16LL * 1024 * 1024;
+                annexbBlob = f.read(kMaxScan);
+                f.close();
+                inbandPackets = collectAnnexbPackets(
+                    reinterpret_cast<const uint8_t*>(annexbBlob.constData()),
+                    annexbBlob.size());
             }
-        }
-        if (!ppsLooksComplete(paramEntries) && !inbandHasFatPps) {
-            auto fromFmt = collectAvformatPackets(annexbPath);
-            inbandPackets.insert(inbandPackets.end(), fromFmt.begin(), fromFmt.end());
+            bool inbandHasFatPps = false;
+            for (const auto& p : inbandPackets) {
+                if (isPpsNal(codecIdx, p.first) && p.second.size() >= 12) {
+                    inbandHasFatPps = true;
+                    break;
+                }
+            }
+            if (!ppsLooksComplete(paramEntries) && !inbandHasFatPps) {
+                auto fromFmt = collectAvformatPackets(annexbPath);
+                inbandPackets.insert(inbandPackets.end(), fromFmt.begin(), fromFmt.end());
+            }
         }
     }
 
@@ -811,8 +1066,11 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyze(const QString& codecName,
             else otherPkts.push_back(p);
         }
         bool haveSps = false;
+        // AV1 无 SPS：其等价物是 SEQUENCE_HEADER。
+        const QString spsLabel = (codecIdx == 3)
+            ? QStringLiteral("SEQUENCE_HEADER") : QStringLiteral("SPS");
         for (const auto& p : paramPackets) {
-            if (parameterSetLabel(codecIdx, p.first) == QLatin1String("SPS")) {
+            if (parameterSetLabel(codecIdx, p.first) == spsLabel) {
                 haveSps = true;
                 break;
             }
@@ -866,8 +1124,11 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyze(const QString& codecName,
         if (!seiPkts.empty()) {
             std::vector<RBSyntaxEntry> seiEntries;
             parseWithSps(seiPkts, &seiEntries);
-            eraseSet(paramEntries, QStringLiteral("SEI"));
-            auto onlySei = takeSet(seiEntries, QStringLiteral("SEI"));
+            // AV1 的等价物是 METADATA OBU，组名用 AV1 术语。
+            const QString seiLabel = (codecIdx == 3)
+                ? QStringLiteral("METADATA") : QStringLiteral("SEI");
+            eraseSet(paramEntries, seiLabel);
+            auto onlySei = takeSet(seiEntries, seiLabel);
             paramEntries.insert(paramEntries.end(), onlySei.begin(), onlySei.end());
         }
     }
@@ -881,14 +1142,17 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyze(const QString& codecName,
             return false;
         };
         const bool missVps = !hasSet(QStringLiteral("VPS"));
-        const bool missSps = !hasSet(QStringLiteral("SPS"));
+        // AV1 无 VPS/SPS：其等价物是 SEQUENCE_HEADER，缺它才需要补采。
+        const QString spsSetName = (codecIdx == 3)
+            ? QStringLiteral("SEQUENCE_HEADER") : QStringLiteral("SPS");
+        const bool missSps = !hasSet(spsSetName);
         if (missVps || missSps) {
             std::vector<std::pair<int, QByteArray>> need;
             auto takeNeed = [&](const std::vector<std::pair<int, QByteArray>>& src) {
                 for (const auto& p : src) {
                     const QString lab = parameterSetLabel(codecIdx, p.first);
                     if ((missVps && lab == QLatin1String("VPS"))
-                        || (missSps && lab == QLatin1String("SPS")))
+                        || (missSps && lab == spsSetName))
                         need.push_back(p);
                 }
             };
@@ -914,7 +1178,7 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyze(const QString& codecName,
                                             only.begin(), only.end());
                     }
                     if (missSps) {
-                        auto only = takeSet(filled, QStringLiteral("SPS"));
+                        auto only = takeSet(filled, spsSetName);
                         size_t ins = 0;
                         for (size_t i = 0; i < paramEntries.size(); ++i)
                             if (paramEntries[i].set == QLatin1String("VPS"))
@@ -928,8 +1192,24 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyze(const QString& codecName,
     }
 
     // 4) 第一幅图的 PH + 首 slice header。写入独立列表，绝不覆盖参数集。
+    //    AV1：文件可能是 IVF/MP4 容器，字节直扫会错位，统一经 avformat
+    //    demux 取第 0 幅图的 FRAME OBU（temporal unit 内已含依赖顺序）。
     std::vector<RBSyntaxEntry> sliceEntries;
-    if (!annexbBlob.isEmpty() && !paramPackets.empty()) {
+    if (codecIdx == 3) {
+        auto pic = findAv1PicturePacketsViaFormat(annexbPath, 0);
+        if (!pic.empty()) {
+            CodedBitstreamContext* ctxSlice = nullptr;
+            if (ff_cbs_init(&ctxSlice, codecId, nullptr) >= 0 && ctxSlice) {
+                ctxSlice->trace_enable = 1;
+                ctxSlice->trace_read_callback = &RBSyntaxAnalyzer::collectReadCb;
+                ctxSlice->trace_context = &collector;
+                collector.out = &sliceEntries;
+                loadParamSetsQuiet(ctxSlice, paramPackets);
+                parsePictureSlice(ctxSlice, pic);
+                ff_cbs_close(&ctxSlice);
+            }
+        }
+    } else if (!annexbBlob.isEmpty() && !paramPackets.empty()) {
         auto pic = findPicturePackets(
             reinterpret_cast<const uint8_t*>(annexbBlob.constData()),
             annexbBlob.size(), codecIdx, 0);
@@ -972,6 +1252,8 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyzePicture(const QString& codec
         codecId = AV_CODEC_ID_HEVC;  codecIdx = 1;
     } else if (codecName == QStringLiteral("vvc")) {
         codecId = AV_CODEC_ID_VVC;   codecIdx = 2;
+    } else if (codecName == QStringLiteral("av1")) {
+        codecId = AV_CODEC_ID_AV1;   codecIdx = 3;
     } else {
         return entries;
     }
@@ -1020,13 +1302,19 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyzePicture(const QString& codec
                     const int t = int(frag1.units[u].type);
                     if (!isParameterSetNal(codecIdx, t)) continue;
                     QByteArray annexb;
-                    annexb.reserve(int(frag1.units[u].data_size) + 4);
-                    annexb.append('\x00');
-                    annexb.append('\x00');
-                    annexb.append('\x00');
-                    annexb.append('\x01');
-                    annexb.append(reinterpret_cast<const char*>(frag1.units[u].data),
-                                  int(frag1.units[u].data_size));
+                    if (codecIdx == 3) {
+                        // AV1：OBU 直接透传，无 AnnexB 起始码。
+                        annexb.append(reinterpret_cast<const char*>(frag1.units[u].data),
+                                      int(frag1.units[u].data_size));
+                    } else {
+                        annexb.reserve(int(frag1.units[u].data_size) + 4);
+                        annexb.append('\x00');
+                        annexb.append('\x00');
+                        annexb.append('\x00');
+                        annexb.append('\x01');
+                        annexb.append(reinterpret_cast<const char*>(frag1.units[u].data),
+                                      int(frag1.units[u].data_size));
+                    }
                     paramPackets.push_back({t, annexb});
                 }
             }
@@ -1039,50 +1327,60 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyzePicture(const QString& codec
     }
 
     QFile f(annexbPath);
-    if (!f.open(QIODevice::ReadOnly))
-        return entries;
+    std::vector<std::pair<int, QByteArray>> pic;
+    if (codecIdx == 3) {
+        // AV1：容器/裸流统一经 avformat demux 取第 N 幅图 OBU。
+        pic = findAv1PicturePacketsViaFormat(annexbPath, pictureIndex);
+        if (paramPackets.empty())
+            paramPackets = collectAv1ParamPacketsViaFormat(annexbPath);
+        if (pic.empty() || paramPackets.empty())
+            return entries;
+    } else {
+        if (!f.open(QIODevice::ReadOnly))
+            return entries;
 
-    static constexpr int64_t kChunk = 16LL * 1024 * 1024;
-    static constexpr int64_t kMaxScan = 64LL * 1024 * 1024;
-    QByteArray blob = f.read(kChunk);
-    auto pic = findPicturePackets(
-        reinterpret_cast<const uint8_t*>(blob.constData()),
-        blob.size(), codecIdx, pictureIndex);
-    while (pic.empty() && !f.atEnd() && blob.size() < kMaxScan) {
-        blob += f.read(kChunk);
+        static constexpr int64_t kChunk = 16LL * 1024 * 1024;
+        static constexpr int64_t kMaxScan = 64LL * 1024 * 1024;
+        QByteArray blob = f.read(kChunk);
         pic = findPicturePackets(
             reinterpret_cast<const uint8_t*>(blob.constData()),
             blob.size(), codecIdx, pictureIndex);
-    }
-    f.close();
-
-    {
-        std::pair<int, QByteArray> bestPps{-1, {}};
-        bool typeSeen[32] = { false };
-        for (const auto& nal : scanNals(
-                 reinterpret_cast<const uint8_t*>(blob.constData()),
-                 blob.size(), codecIdx)) {
-            if (parameterSetLabel(codecIdx, nal.nalType).isEmpty()) continue;
-            QByteArray raw(reinterpret_cast<const char*>(blob.constData() + nal.startOff),
-                           int(nal.totalLen));
-            if (isPpsNal(codecIdx, nal.nalType)) {
-                if (raw.size() > bestPps.second.size())
-                    bestPps = {nal.nalType, raw};
-                continue;
-            }
-            if (nal.nalType >= 0 && nal.nalType < 32) {
-                if (typeSeen[nal.nalType]) continue;
-                typeSeen[nal.nalType] = true;
-            }
-            if (paramPackets.empty() || isApsNal(codecIdx, nal.nalType))
-                paramPackets.push_back({nal.nalType, raw});
+        while (pic.empty() && !f.atEnd() && blob.size() < kMaxScan) {
+            blob += f.read(kChunk);
+            pic = findPicturePackets(
+                reinterpret_cast<const uint8_t*>(blob.constData()),
+                blob.size(), codecIdx, pictureIndex);
         }
-        if (bestPps.first >= 0 && bestPps.second.size() >= 12) {
-            paramPackets.erase(std::remove_if(paramPackets.begin(), paramPackets.end(),
-                [codecIdx](const std::pair<int, QByteArray>& p) {
-                    return isPpsNal(codecIdx, p.first);
-                }), paramPackets.end());
-            paramPackets.push_back(std::move(bestPps));
+        f.close();
+
+        {
+            std::pair<int, QByteArray> bestPps{-1, {}};
+            bool typeSeen[32] = { false };
+            for (const auto& nal : scanNals(
+                     reinterpret_cast<const uint8_t*>(blob.constData()),
+                     blob.size(), codecIdx)) {
+                if (parameterSetLabel(codecIdx, nal.nalType).isEmpty()) continue;
+                QByteArray raw(reinterpret_cast<const char*>(blob.constData() + nal.startOff),
+                               int(nal.totalLen));
+                if (isPpsNal(codecIdx, nal.nalType)) {
+                    if (raw.size() > bestPps.second.size())
+                        bestPps = {nal.nalType, raw};
+                    continue;
+                }
+                if (nal.nalType >= 0 && nal.nalType < 32) {
+                    if (typeSeen[nal.nalType]) continue;
+                    typeSeen[nal.nalType] = true;
+                }
+                if (paramPackets.empty() || isApsNal(codecIdx, nal.nalType))
+                    paramPackets.push_back({nal.nalType, raw});
+            }
+            if (bestPps.first >= 0 && bestPps.second.size() >= 12) {
+                paramPackets.erase(std::remove_if(paramPackets.begin(), paramPackets.end(),
+                    [codecIdx](const std::pair<int, QByteArray>& p) {
+                        return isPpsNal(codecIdx, p.first);
+                    }), paramPackets.end());
+                paramPackets.push_back(std::move(bestPps));
+            }
         }
     }
 
@@ -1098,7 +1396,9 @@ std::vector<RBSyntaxEntry> RBSyntaxAnalyzer::analyzePicture(const QString& codec
     collector.emitEntries = false;
     parsePackets(ctx, paramPackets);
     collector.emitEntries = true;
-    collector.beginSet(QStringLiteral("SLICE"));
+    // AV1：无 slice 概念，整帧是一个 FRAME OBU，组名用 AV1 术语。
+    collector.beginSet(codecIdx == 3
+        ? QStringLiteral("FRAME") : QStringLiteral("SLICE"));
     for (const auto& ps : pic) {
         AVPacket* pkt = av_packet_alloc();
         pkt->data = reinterpret_cast<uint8_t*>(

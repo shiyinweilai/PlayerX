@@ -1911,7 +1911,7 @@ property real panelSplitRatio: 0.5
                 Text { Layout.alignment: Qt.AlignHCenter
                     text: streamView.blockGranularityText.length > 0
                           ? "当前帧块级数据暂不可用（" + streamView.blockGranularityText + "）"
-                          : "当前编码格式暂不支持块级分析（H.264 / HEVC / VVC）"
+                          : "当前编码格式暂不支持块级分析（H.264 / HEVC / VVC；AV1 仅支持语法分析）"
                     color: "#9aa0a6"; font.pixelSize: 12 }
             }
 

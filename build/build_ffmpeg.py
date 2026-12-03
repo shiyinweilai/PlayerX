@@ -85,6 +85,10 @@ def build(source_dir, build_dir, install_dir, platform, mode, log_file):
             '--target-os=mingw32',
             '--arch=x86_64',
             '--cross-prefix=x86_64-w64-mingw32-',
+            # configure 默认找 ${cross_prefix}pkg-config（mingw 专用），
+            # 本机不存在会退化为 false，导致 dav1d 等 pkg-config 检测必挂；
+            # 显式用宿主 pkg-config（.pc 里已写死交叉库的绝对路径）。
+            '--pkg-config=pkg-config',
             '--disable-mediafoundation',
             '--enable-schannel',
             '--enable-protocol=tls',
@@ -99,6 +103,55 @@ def build(source_dir, build_dir, install_dir, platform, mode, log_file):
                 '--pkg-config-flags=--static',
                 '--extra-ldflags=-static -static-libgcc -static-libstdc++',
             ]
+        # Windows：启用 libdav1d（AV1 软件解码）。
+        # Windows 构建禁用了 d3d11va/dxva2/mediafoundation 三条硬解路径，
+        # 内置 av1dec 仅有 hwaccel 包装，无 dav1d 时 AV1 完全无法出画面
+        # （表现为黑屏 + 刷屏 "Your platform doesn't support hardware
+        #   accelerated AV1 decoding"）。
+        # 用 macOS 上 mingw-w64 交叉编译的静态库（build-static-win），
+        # 随 ffmpeg 静态链接，不引入 DLL 依赖。
+        # 注意：pkgconfig-win/dav1d.pc 为手写文件（meson 生成的 .pc
+        # prefix 指向宿主 /opt/homebrew，不可用）。
+        dav1d_root = os.path.join(os.path.dirname(SCRIPT_DIR), 'PlayerX',
+                                  'build', 'deps', 'dav1d')
+        dav1d_a = os.path.join(dav1d_root, 'build-static-win', 'src', 'libdav1d.a')
+        dav1d_pc = os.path.join(dav1d_root, 'pkgconfig-win')
+        if os.path.isfile(dav1d_a) and os.path.isfile(os.path.join(dav1d_pc, 'dav1d.pc')):
+            cfg += ['--enable-libdav1d']
+            os.environ['PKG_CONFIG_PATH'] = dav1d_pc
+            print(f"[INFO] 启用 libdav1d（Windows AV1 软解）: {dav1d_a}")
+        else:
+            print("[WARN] 未找到 deps/dav1d Windows 静态库，跳过 --enable-libdav1d"
+                  "（AV1 将无法软解）")
+            print("[WARN] 构建方法：deps/dav1d 目录内执行")
+            print("[WARN]   meson setup build-static-win --cross-file "
+                  "meson-cross-win64.txt --default-library=static \\")
+            print("[WARN]     --buildtype=release -Denable_tools=false "
+                  "-Denable_tests=false && ninja -C build-static-win")
+    else:
+        # macOS：启用 libdav1d（AV1 软件解码）。
+        # Apple Silicon（M1~M3）的 VideoToolbox 不支持 AV1 硬解，
+        # 内置 av1dec 仅有 hwaccel 包装，无 dav1d 时 AV1 完全无法出画面。
+        # 用 deps 下 meson 构建的静态库，产物随 ffmpeg 静态链接，
+        # 不引入 brew 动态库依赖。兼容两种目录名：
+        #   deps/dav1d-1.5.1（历史）与 deps/dav1d（当前，含块导出补丁）。
+        dav1d_candidates = [
+            os.path.join(SCRIPT_DIR, 'deps', 'dav1d', 'build-static'),
+            os.path.join(SCRIPT_DIR, 'deps', 'dav1d-1.5.1', 'build-static'),
+            # 另一种仓库布局：deps 在 PlayerX/PlayerX/build/deps（当前）
+            os.path.join(os.path.dirname(SCRIPT_DIR), 'PlayerX', 'build',
+                         'deps', 'dav1d', 'build-static'),
+        ]
+        dav1d_dir = next((d for d in dav1d_candidates
+                          if os.path.isfile(os.path.join(d, 'src', 'libdav1d.a'))),
+                         None)
+        if dav1d_dir:
+            cfg += ['--enable-libdav1d']
+            # PKG_CONFIG_PATH 用环境变量传（configure 无 --pkg-config-path 选项）
+            os.environ['PKG_CONFIG_PATH'] = os.path.join(dav1d_dir, 'meson-private')
+        else:
+            print("[WARN] 未找到 deps/dav1d 静态库，跳过 --enable-libdav1d"
+                  "（AV1 将无法软解）")
 
     # 执行 configure + make + make install
     run(cfg, cwd=build_dir, log_file=log_file)
