@@ -170,7 +170,10 @@ void RBVideoPlayer::rbTogglePause() {
 }
 
 void RBVideoPlayer::rbSeekTo(double seconds) {
-    seconds = std::max(0.0, std::min(seconds, m_duration));
+    // 裸码流（OBU / AnnexB）无容器时长，m_duration=0；此时不能把目标时间
+    // clamp 到 0，否则逐帧后退 / 慢路径 seek 会被压回开头。FFmpeg 的 raw
+    // demuxer 仍可按时间 av_seek_frame（按帧率生成 PTS），放行即可。
+    seconds = std::max(0.0, m_duration > 0.0 ? std::min(seconds, m_duration) : seconds);
 
     // ── 严格复现 video-compare 的 seek 流程 ──────────────────────────────
     //
@@ -476,7 +479,10 @@ void RBVideoPlayer::rbStepFrame(int n) {
     // 后退（n<0）放宽超时：HEVC / 大 GOP（16/32/64）场景下，BACKWARD seek 落到
     // GOP 起始 IDR，要从 IDR 一路解码到 target（可能 30+ 帧），500ms 在硬解失败/
     // 软解时容易超时。
-    const double target = std::max(0.0, std::min(cur + n * fd, m_duration));
+    // 裸流 m_duration=0 时不按 duration 裁 target（否则恒为 0）。
+    double t = cur + n * fd;
+    if (m_duration > 0.0) t = std::min(t, m_duration);
+    const double target = std::max(0.0, t);
     rbSeekTo(target);
     rbRefreshPausedFrameExact(target, fd, n < 0 ? 1500 : 500);
 }

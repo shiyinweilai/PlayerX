@@ -28,6 +28,19 @@ Item {
     property var multiGroupDialog: null
     property var ratingsDialog: null
     property Item leftNavBar: null
+    // 拖拽散文件识别（播放期间 liveDropZone 使用）：与 FileDialogs.qml 的
+    // nameFilters、FsUtils.cpp 的 kVideoExts 保持一致，含裸码流后缀
+    // （h264/hevc/vvc/av1/obu/stream/bin）。集中一处，避免多处清单分叉。
+    readonly property var videoExts: ["mp4","mov","m4v","mkv","avi","webm","flv","ts","wmv",
+        "mpg","mpeg","m2ts","mts","vob","ogv","3gp","asf",
+        "h264","hevc","h265","265","264","266","h266","vvc",
+        "av1","ivf","obu","avc","m2v","mpv","m1v","y4m","yuv","stream","bin"]
+    function hasVideoExt(p) {
+        var s = String(p).toLowerCase()
+        var dot = s.lastIndexOf(".")
+        if (dot < 0) return false
+        return videoExts.indexOf(s.substring(dot + 1)) >= 0
+    }
     // 顶部公告条（NoticeBar）引用：用于把视频网格顶部让出公告条高度。
     // 由 Main.qml 传入；未传入（null）时让位高度按 0 处理，不影响其它 tab。
     property Item noticeBarRef: null
@@ -655,15 +668,15 @@ Item {
         }
     }
 
-    // ─── 播放期间拖拽落区：仅"加入历史"，不打断当前播放 ─────────
-    //   场景：用户在视频已经播放时把若干文件夹从 Finder/Explorer 拖进来，
-    //         期望"打开文件夹/多组对比"对话框里能看到这些新文件夹。
+    // ─── 播放期间拖拽落区：追加路数，不打断当前播放 ───────────────
+    //   场景：视频已经播放时，从 Finder/Explorer 再拖若干文件/文件夹进来。
     //   设计：
     //     · 仅在 Engine.fileCount > 0（即播放中）启用，与 emptyHero/dropZone 互斥；
-    //     · 仅识别"文件夹"，散视频文件不进历史（与产品需求一致）；
-    //     · 不调用 Engine.openFiles 也不切换正在播放的视频，仅追加到 MultiGroupDialog
-    //       的 lanes 历史并持久化（addFoldersToHistory 内部去重）；
-    //     · 完成后用 _showRatingWarn 给一个轻量 toast 反馈（复用现有 toast 通道）。
+    //     · 文件夹 → 进 MultiGroupDialog 的 lanes 历史（addFoldersAndShow），
+    //       由用户在 Dialog 里决定是否启动新的多组对比，不打断当前播放；
+    //     · 散文件（含裸码流）→ 与「添加视频文件」对话框一致，逐个
+    //       Engine.addFile 追加为独立路（最多 9 路），支持一次拖入多个对比；
+    //     · 文件夹与散文件混拖时，散文件作为匿名 lane 一并进 MultiGroupDialog。
     //   注意：DropArea 默认对鼠标事件透明，覆盖整个 videoArea 不会影响点击/滚动。
     DropArea {
         id: liveDropZone
@@ -680,24 +693,37 @@ Item {
         onDropped: function(drop) {
             if (!drop.hasUrls) return
 
-            // 仅采集"能扫出视频"的文件夹；散文件忽略（不入历史也不打断当前播放）
+            // 第一遍：分流文件夹与散文件（与空态 dropZone 的分流口径一致）
             var folderUrls = []
+            var standaloneFiles = []
             for (var i = 0; i < drop.urls.length; ++i) {
                 var u = drop.urls[i]
+                var s = String(u)
                 var scanned = []
                 try { scanned = Fs.scanVideoFolder(u, true) } catch (e) { scanned = [] }
-                if (scanned && scanned.length > 0) folderUrls.push(u)
+                if (scanned && scanned.length > 0) {
+                    folderUrls.push(u)
+                } else if (videoArea.hasVideoExt(s)) {
+                    standaloneFiles.push(s)
+                }
             }
 
-            if (folderUrls.length === 0) {
-                // 拖进来的全是散文件 / 空文件夹 / 无视频 → 静默忽略
-                return
+            if (folderUrls.length === 0 && standaloneFiles.length === 0) return
+
+            // 文件夹 → 保持原行为：进 MultiGroupDialog 历史，不打断当前播放
+            if (folderUrls.length > 0) {
+                try { multiGroupDialog.addFoldersAndShow(folderUrls, standaloneFiles) } catch (e) {}
             }
 
-            // 拖入文件夹 → 直接打开 MultiGroupDialog（等同点击"打开文件夹"）：
-            //   · 拖入的文件夹默认勾选；历史文件夹默认不勾选；
-            //   · 不打断当前正在播放的视频，由用户在 Dialog 里确认后再启动新播放。
-            try { multiGroupDialog.addFoldersAndShow(folderUrls) } catch (e) {}
+            // 散文件 → 与「添加视频文件」对话框一致：在已有视频时逐个
+            // Engine.addFile 追加（脱离主时钟、独立起播），不打断当前播放。
+            // 支持一次拖入多个裸码流（.stream/.h264/.av1 等）做多路对比。
+            if (standaloneFiles.length > 0 && folderUrls.length === 0) {
+                for (var m = 0; m < standaloneFiles.length; ++m) {
+                    if (Engine.fileCount >= 9) break
+                    try { Engine.addFile(standaloneFiles[m]) } catch (e2) {}
+                }
+            }
         }
     }
 

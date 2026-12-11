@@ -1312,7 +1312,8 @@ ToolBar {
             text: "<"
             visible: Engine.fileCount > 0
             Layout.preferredWidth: visible ? implicitWidth : 0
-            enabled: Engine.duration > 0
+            // 逐帧不依赖容器时长；裸码流（OBU/AnnexB）duration=0 仍可按帧步进
+            enabled: Engine.fileCount > 0
             // 首帧短路：外观保持一致，但阻止内核在 pts=0 附近反复尝试回退造成卡顿
             onClicked: {
                 if (Logic._isAtFirstFrameNow()) return
@@ -1345,7 +1346,8 @@ ToolBar {
             text: ">"
             visible: Engine.fileCount > 0
             Layout.preferredWidth: visible ? implicitWidth : 0
-            enabled: Engine.duration > 0
+            // 逐帧不依赖容器时长；裸码流（OBU/AnnexB）duration=0 仍可按帧步进
+            enabled: Engine.fileCount > 0
             // 末帧短路（核心场景）：不改变按钮视觉，仅阻断点击流水线——避免
             // 用户在最后一帧继续点"下一帧"让解码器被反复驱动去请求超出末端
             // 的帧，累积后出现明显卡顿。
