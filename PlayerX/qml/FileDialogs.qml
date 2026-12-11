@@ -27,7 +27,7 @@ Item {
         title: "添加视频文件（可多选）"
         fileMode: FileDialog.OpenFiles
         nameFilters: [
-            "视频文件 (*.mp4 *.mov *.mkv *.avi *.webm *.flv *.ts *.m4v *.wmv *.y4m *.yuv *.h264 *.h265 *.hevc)",
+            "视频文件 (*.mp4 *.mov *.m4v *.mkv *.avi *.webm *.flv *.ts *.wmv *.mpg *.mpeg *.m2ts *.mts *.vob *.ogv *.3gp *.asf *.h264 *.hevc *.h265 *.265 *.264 *.266 *.h266 *.vvc *.av1 *.ivf *.obu *.avc *.m2v *.mpv *.m1v *.y4m *.yuv *.stream *.bin)",
             "所有文件 (*)"
         ]
         onAccepted: {
@@ -61,7 +61,7 @@ Item {
         title: "替换本路视频文件"
         fileMode: FileDialog.OpenFile
         nameFilters: [
-            "视频文件 (*.mp4 *.mov *.mkv *.avi *.webm *.flv *.ts *.m4v *.wmv *.y4m *.yuv *.h264 *.h265 *.hevc)",
+            "视频文件 (*.mp4 *.mov *.m4v *.mkv *.avi *.webm *.flv *.ts *.wmv *.mpg *.mpeg *.m2ts *.mts *.vob *.ogv *.3gp *.asf *.h264 *.hevc *.h265 *.265 *.264 *.266 *.h266 *.vvc *.av1 *.ivf *.obu *.avc *.m2v *.mpv *.m1v *.y4m *.yuv *.stream *.bin)",
             "所有文件 (*)"
         ]
         onAccepted: {

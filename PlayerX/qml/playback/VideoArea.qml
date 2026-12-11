@@ -575,8 +575,13 @@ Item {
             onDropped: function(drop) {
                 if (!drop.hasUrls) return
 
-                // 视频扩展名白名单（与 FileDialog 保持一致）
-                var exts = ["mp4","mov","mkv","avi","webm","flv","ts","m4v","wmv"]
+                // 视频扩展名白名单（与 FileDialog.nameFilters / FsUtils.kVideoExts
+                // 保持一致，含裸码流：h264/hevc/vvc/av1 等，与码流分析链路对齐）
+                var exts = ["mp4","mov","m4v","mkv","avi","webm","flv","ts","wmv",
+                            "mpg","mpeg","m2ts","mts","vob","ogv","3gp","asf",
+                            "h264","hevc","h265","265","264","266","h266","vvc",
+                            "av1","ivf","obu","avc","m2v","mpv","m1v","y4m","yuv",
+                            "stream","bin"]
                 function hasVideoExt(p) {
                     var s = String(p).toLowerCase()
                     var dot = s.lastIndexOf(".")
