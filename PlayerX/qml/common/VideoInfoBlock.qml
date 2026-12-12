@@ -26,9 +26,11 @@ Item {
 
     // 实时刷新：positionChanged 时刷新（与 VideoCellDelegate.infoPanel 行为一致）
     property var info: ({})
+    property var audio: ({})
     function refreshInfo() {
-        if (playerIdx < 0) { info = ({}); return }
+        if (playerIdx < 0) { info = ({}); audio = ({}); return }
         try { info = Engine.videoInfoAt(playerIdx) } catch (e) { info = ({}) }
+        try { audio = Engine.audioInfoAt(playerIdx) } catch (e) { audio = ({}) }
     }
     Connections {
         target: Engine
@@ -149,6 +151,17 @@ Item {
                     value: root.info.hwAccel === undefined
                            ? "—"
                            : (root.info.hwAccel ? "是 (VideoToolbox)" : "否")
+                }
+                InfoRow {
+                    label: qsTr("音频")
+                    value: {
+                        if (!root.audio.hasAudio) return "无"
+                        var c = (root.audio.codec || "").toUpperCase()
+                        var sr = root.audio.sampleRate || 0
+                        var ch = root.audio.channels || 0
+                        var chName = ch === 1 ? "单声道" : (ch === 2 ? "立体声" : (ch + "声道"))
+                        return c + " · " + (sr / 1000).toFixed(1) + "kHz · " + chName
+                    }
                 }
             }
         }

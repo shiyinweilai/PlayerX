@@ -45,6 +45,12 @@ class EngineBridge : public QObject {
     // 默认 true（自动重播）。详见 RBPlayerEngine::rbSetLoopEnabled。
     Q_PROPERTY(bool       loopEnabled READ loopEnabled WRITE setLoopEnabled NOTIFY loopEnabledChanged)
 
+    // ─── 音频（最小可用版本）──────────────────────────────────────────
+    // 只放"当前激活路"的声音，避免多路对比混音；muted 为全局静音开关。
+    Q_PROPERTY(bool       audioMuted  READ audioMuted  WRITE setAudioMuted  NOTIFY audioMutedChanged)
+    Q_PROPERTY(double     audioVolume READ audioVolume WRITE setAudioVolume NOTIFY audioVolumeChanged)
+    Q_PROPERTY(bool       audioAvailable READ audioAvailable NOTIFY filesChanged)
+
     // ─── 全局视图变换（窗口内缩放 / 平移）─────────────────────────────────
     // 设计要点：
     //   ① 全局共享一份 zoom/panX/panY，所有 VideoFrameProvider 与 SliderCompareItem
@@ -106,6 +112,13 @@ public:
     void setActiveIndex(int v);
     void setLayoutMode(int v);
     void setLoopEnabled(bool on);
+
+    bool   audioMuted()  const { return m_audioMuted; }
+    double audioVolume() const { return m_audioVolume; }
+    void   setAudioMuted(bool on);
+    void   setAudioVolume(double v);
+    // 当前激活路是否有音频（供底部按钮灰化判断）
+    bool   audioAvailable() const;
 
 public slots:
     // 文件管理
@@ -173,6 +186,8 @@ public slots:
     //   codec(string), width(int), height(int), fps(double),
     //   frameNum(int), frameType(string), pts(double)
     Q_INVOKABLE QVariantMap videoInfoAt(int idx) const;
+    // 音频信息（供信息面板）：codec / sampleRate / channels / hasAudio
+    Q_INVOKABLE QVariantMap audioInfoAt(int idx) const;
 
     // 写文本文件（供 QML 侧持久化配置文件，如 dimensions.json）
     // path 为绝对路径；返回 true 表示写入成功。
@@ -188,6 +203,8 @@ signals:
     void durationChanged();
     void speedChanged();
     void loopEnabledChanged();
+    void audioMutedChanged();
+    void audioVolumeChanged();
     void viewTransformChanged();
     void requestRepaint(); // 通知所有 VideoFrameProvider 刷新
 
@@ -211,6 +228,10 @@ private:
     double  m_lastDuration{-1.0};
     int     m_lastFileCount{0};
     double  m_lastSpeed{1.0};
+
+    // 音频（最小可用版本）
+    bool    m_audioMuted{false};
+    double  m_audioVolume{1.0};
 
     // 全局视图变换（缩放 / 平移），所有路同步生效
     double  m_viewZoom{1.0};

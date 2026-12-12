@@ -24,6 +24,7 @@ namespace rb {
 
 class RBDemuxer;
 class RBDecoder;
+class RBAudioPlayer;
 struct RBFrameQueue;
 
 // 播放状态
@@ -114,6 +115,21 @@ public:
     // 后者来自容器声明的 codec_id，前者来自 AVCodecContext->codec->name
     std::string   rbDecoderName()      const;
 
+    // ─── 音频（最小可用版本）──────────────────────────────────────────
+    // 是否有音频流 / 音频编解码名 / 采样率 / 声道数（供信息面板）
+    bool          rbHasAudio()         const;
+    std::string   rbAudioCodecName()   const;
+    int           rbAudioSampleRate()  const;
+    int           rbAudioChannels()    const;
+    // 本路是否输出声音（多路下只允许激活路出声，避免混音）
+    void          rbSetAudioEnabled(bool on);
+    bool          rbAudioEnabled()     const;
+    void          rbSetAudioVolume(double v);
+    // 音画同步：每帧下发视频主时钟；静音与 seek-flush 转发给音频播放器
+    void          rbSetAudioClock(double t);
+    void          rbSetAudioMuted(bool on);
+    void          rbFlushAudio();
+
     // ─── 时钟同步（多路同步时由 RBPlayerUI 调用）──────────────
     // 设置外部主时钟（秒），播放器将以此为基准对齐
     void rbSetMasterClock(double masterTime);
@@ -153,6 +169,7 @@ private:
 
     std::unique_ptr<RBDemuxer>    m_demuxer;
     std::unique_ptr<RBDecoder>    m_decoder;
+    std::unique_ptr<RBAudioPlayer> m_audioPlayer;
     std::unique_ptr<RBFrameQueue> m_frameQueue;
 
     std::string                   m_filePath;
@@ -188,6 +205,10 @@ private:
     // 不动 PTS 本身，只动 “wall 隔 → PTS 增量” 的换算。不影响帧步进、seek、
     // 解码任何路径、渲染任何路径。
     std::atomic<double>           m_speed{1.0};
+
+    // 音频授权标志：由引擎按"播放中 + 激活路"设置。rbSetAudioEnabled 写此值，
+    // 实际输出还需叠加 m_state==Playing 与未静音（引擎在 onTick 统一计算）。
+    std::atomic<bool>             m_audioAllowed{false};
 };
 
 } // namespace rb

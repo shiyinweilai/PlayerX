@@ -81,6 +81,28 @@ void EngineBridge::setLoopEnabled(bool on) {
     emit loopEnabledChanged();
 }
 
+// ─── 音频（最小可用版本）──────────────────────────────────────────
+void EngineBridge::setAudioMuted(bool on) {
+    if (m_audioMuted == on) return;
+    m_audioMuted = on;
+    emit audioMutedChanged();
+    // 只切输出静音；音频解码仍跟随主时钟（授权不变），取消静音后不滞后。
+    if (m_engine) m_engine->rbSetAudioMuted(on);
+}
+
+void EngineBridge::setAudioVolume(double v) {
+    double nv = std::clamp(v, 0.0, 1.0);
+    if (std::abs(nv - m_audioVolume) < 1e-6) return;
+    m_audioVolume = nv;
+    if (m_engine) m_engine->rbSetAudioVolume(nv);
+    emit audioVolumeChanged();
+}
+
+bool EngineBridge::audioAvailable() const {
+    if (auto sp = playerAtShared(m_activeIndex)) return sp->rbHasAudio();
+    return false;
+}
+
 // ════════════════════════════════════════════════════════════════════════
 // 文件管理
 // ════════════════════════════════════════════════════════════════════════
@@ -466,6 +488,23 @@ QVariantMap EngineBridge::videoInfoAt(int idx) const {
     return info;
 }
 
+QVariantMap EngineBridge::audioInfoAt(int idx) const {
+    QVariantMap info;
+    if (auto sp = playerAtShared(idx)) {
+        rb::RBVideoPlayer* p = sp.get();
+        info["hasAudio"]   = p->rbHasAudio();
+        info["codec"]      = QString::fromStdString(p->rbAudioCodecName());
+        info["sampleRate"] = p->rbAudioSampleRate();
+        info["channels"]   = p->rbAudioChannels();
+    } else {
+        info["hasAudio"]   = false;
+        info["codec"]      = QString();
+        info["sampleRate"] = 0;
+        info["channels"]   = 0;
+    }
+    return info;
+}
+
 // ════════════════════════════════════════════════════════════════════════
 // Tick
 // ════════════════════════════════════════════════════════════════════════
@@ -479,6 +518,21 @@ void EngineBridge::onTick() {
     bool   pl  = m_engine->rbIsPlaying();
     double pos = m_engine->rbPosition();
     double dur = m_engine->rbDuration();
+
+    // ── 音频授权：只放"激活路 + 播放中"的那一路 ──────────────────────
+    // 静音不在这里断开授权：静音期间音频解码仍需跟随主时钟（只关输出），
+    // 否则取消静音后会滞后一大截。用本地静态缓存避免每帧重复下发。
+    {
+        static int s_lastAudioIdx = -2;   // -2 表示尚未计算过
+        int want = (pl && audioAvailable()) ? m_activeIndex : -1;
+        if (want != s_lastAudioIdx) {
+            s_lastAudioIdx = want;
+            m_engine->rbSetAudioActiveIndex(want);
+        }
+    }
+    // 每帧把视频主时钟下发给音频解码线程，音频按 packet PTS 做节流/丢弃，
+    // 使音画偏差稳定在百毫秒量级（不引入任何阻塞视频的重计算）。
+    if (pl) m_engine->rbSetAudioClock(pos);
 
     if (cnt != m_lastFileCount) {
         m_lastFileCount = cnt;

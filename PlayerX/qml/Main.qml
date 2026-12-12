@@ -596,7 +596,7 @@ ApplicationWindow {
     property int lastMultiLayout: 1
 
     // 全局"显示所有视频信息"开关（设置菜单 / 快捷键 V 控制）。
-    // cell 自身仍保留右键的局部开关（localInfoVisible），二者取或。
+    // V 快捷键、右键、设置菜单共用这一个开关，行为完全一致。
     property bool globalInfoVisible: false
 
     // 全局"通道信息"开关（设置菜单 / 快捷键 C 控制）。

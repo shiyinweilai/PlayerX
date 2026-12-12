@@ -1,6 +1,7 @@
 #include "rb_video_player.h"
 #include "../core/rb_demuxer.h"
 #include "../core/rb_decoder.h"
+#include "../core/rb_audio_player.h"
 #include "../core/rb_frame_queue.h"
 #include <iostream>
 #include <chrono>
@@ -28,6 +29,7 @@ static double rbWallTime() {
 RBVideoPlayer::RBVideoPlayer()
     : m_demuxer(std::make_unique<RBDemuxer>())
     , m_decoder(std::make_unique<RBDecoder>())
+    , m_audioPlayer(std::make_unique<RBAudioPlayer>())
     , m_frameQueue(std::make_unique<RBFrameQueue>())
 {}
 
@@ -69,6 +71,10 @@ bool RBVideoPlayer::rbOpen(const std::string& filePath) {
     m_demuxer->rbStartReading();
     m_decoder->rbStartDecoding(&m_demuxer->rbVideoQueue(), m_frameQueue.get());
 
+    // 音频：有音频流则初始化解码 + 输出；默认不输出，由引擎按"播放中且
+    // 为激活路"统一启用（rbSetAudioEnabled），避免多路混音。
+    m_audioPlayer->rbInit(m_demuxer.get());
+
     return true;
 }
 
@@ -95,7 +101,11 @@ void RBVideoPlayer::rbClose() {
     // 数据流：demuxer → pktQueue → decoder → frameQueue → renderer
     // 顺序必须从上游到下游逐级“断气”，且下游要在 join 上游之前先唤醒。
 
-    // 1. 唤醒 frameQueue（永久）：避免解码线程阻塞在 rbPush
+    // 1. 先关音频播放器（其内部会 join 解码线程并 stop 音频队列）
+    if (m_audioPlayer) m_audioPlayer->rbClose();
+    fprintf(stderr, "[RBVP-CLOSE] audio closed\n");
+
+    // 2. 唤醒 frameQueue（永久）：避免解码线程阻塞在 rbPush
     if (m_frameQueue) m_frameQueue->rbAbort();
     fprintf(stderr, "[RBVP-CLOSE] frameQueue aborted\n");
 
@@ -150,17 +160,20 @@ void RBVideoPlayer::rbPlay() {
     // Paused → Playing：直接从当前时间继续，不需要 seekPending
 
     m_state.store(RBPlayerState::Playing);
+    if (m_audioPlayer) m_audioPlayer->rbSetOutputEnabled(m_audioAllowed && m_audioPlayer->rbHasAudio());
 }
 
 void RBVideoPlayer::rbPause() {
     if (m_state.load() == RBPlayerState::Playing) {
         m_state.store(RBPlayerState::Paused);
+        if (m_audioPlayer) m_audioPlayer->rbSetOutputEnabled(false);
     }
 }
 
 void RBVideoPlayer::rbStop() {
     m_state.store(RBPlayerState::Ready);
     m_currentTime.store(0.0);
+    if (m_audioPlayer) m_audioPlayer->rbSetOutputEnabled(false);
 }
 
 void RBVideoPlayer::rbTogglePause() {
@@ -214,6 +227,8 @@ void RBVideoPlayer::rbSeekTo(double seconds) {
     m_currentTime.store(seconds);
     m_playStartWallTime.store(rbWallTime());
     m_playStartPts.store(seconds);
+    // 音频：清空解码器缓冲与 PCM 缓冲，跟随新位置（否则会残留 seek 前的旧声音）
+    if (m_audioPlayer) m_audioPlayer->rbFlush();
 
     // ── 状态语义：rbSeekTo 不擅自升级为 Playing；Ended 必须降为 Paused ──
     // 历史上这里有一段「Ended → Playing」自动恢复，目的是让 Ended 态空格键
@@ -906,6 +921,50 @@ bool RBVideoPlayer::rbHwAccelActive() const {
 std::string RBVideoPlayer::rbDecoderName() const {
     if (!m_decoder) return "";
     return m_decoder->rbDecoderName();
+}
+
+// ─── 音频（最小可用版本）────────────────────────────────────────────
+bool RBVideoPlayer::rbHasAudio() const {
+    return m_audioPlayer && m_audioPlayer->rbHasAudio();
+}
+
+std::string RBVideoPlayer::rbAudioCodecName() const {
+    return m_audioPlayer ? m_audioPlayer->rbCodecName() : std::string();
+}
+
+int RBVideoPlayer::rbAudioSampleRate() const {
+    return m_audioPlayer ? m_audioPlayer->rbSampleRate() : 0;
+}
+
+int RBVideoPlayer::rbAudioChannels() const {
+    return m_audioPlayer ? m_audioPlayer->rbChannels() : 0;
+}
+
+void RBVideoPlayer::rbSetAudioEnabled(bool on) {
+    m_audioAllowed.store(on);
+    if (!m_audioPlayer) return;
+    bool out = on && rbIsPlaying() && m_audioPlayer->rbHasAudio();
+    m_audioPlayer->rbSetOutputEnabled(out);
+}
+
+bool RBVideoPlayer::rbAudioEnabled() const {
+    return m_audioPlayer && m_audioPlayer->rbOutputEnabled();
+}
+
+void RBVideoPlayer::rbSetAudioVolume(double v) {
+    if (m_audioPlayer) m_audioPlayer->rbSetVolume(v);
+}
+
+void RBVideoPlayer::rbSetAudioClock(double t) {
+    if (m_audioPlayer) m_audioPlayer->rbSetAudioClock(t);
+}
+
+void RBVideoPlayer::rbSetAudioMuted(bool on) {
+    if (m_audioPlayer) m_audioPlayer->rbSetMuted(on);
+}
+
+void RBVideoPlayer::rbFlushAudio() {
+    if (m_audioPlayer) m_audioPlayer->rbFlush();
 }
 
 } // namespace rb

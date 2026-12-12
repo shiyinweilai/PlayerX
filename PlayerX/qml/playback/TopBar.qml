@@ -1110,6 +1110,172 @@ ToolBar {
             Layout.bottomMargin: 6
             visible: Engine.fileCount > 0
         }
+        // ── 音频（简约）：静音切换 + 音量滑条 ────────────────────────────
+        // 只放当前激活路的声音，避免多路对比混音；无音轨时按钮置灰。
+        // 图标自绘：不用系统 emoji（不同平台观感不一），喇叭 + 静音斜杠用 Canvas 画。
+        Rectangle {
+            id: audioToolbarBtn
+            visible: Engine.fileCount > 0
+            Layout.preferredWidth: visible ? 36 : 0
+            Layout.preferredHeight: 28
+            Layout.alignment: Qt.AlignVCenter
+            enabled: Engine.audioAvailable
+            radius: 4
+            color: !enabled ? "#1a1a1d"
+                 : audioBtnMouse.pressed ? "#804a4a55"
+                 : audioBtnHover.hovered ? "#803a3a3d" : "#80252528"
+            opacity: enabled ? 1.0 : 0.5
+            HoverHandler { id: audioBtnHover; cursorShape: audioToolbarBtn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
+            MouseArea {
+                id: audioBtnMouse
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onClicked: function(mouse) {
+                    if (mouse.button === Qt.RightButton) audioVolumePopup.openAt(audioToolbarBtn)
+                    else Engine.audioMuted = !Engine.audioMuted
+                }
+            }
+            // 简约自绘喇叭：梯形箱体 + 喇叭口；静音时叠一条斜杠
+            Canvas {
+                id: audioIcon
+                anchors.centerIn: parent
+                width: 18
+                height: 18
+                antialiasing: true
+                renderTarget: Canvas.Image
+                onPaint: {
+                    // 必须用 getContext("2d") 取 context：onPaint 的信号参数在
+                    // qmlcachegen AOT 编译下不可靠，用 function(ctx) 形式会拿到
+                    // 无效 context 导致 ctx.* 抛异常 → 整个图标空白。
+                    var ctx = getContext("2d")
+                    if (!ctx) return
+                    ctx.reset()
+                    ctx.clearRect(0, 0, width, height)
+                    ctx.lineWidth = 1.6
+                    ctx.lineJoin = "round"
+                    ctx.lineCap = "round"
+                    ctx.strokeStyle = Engine.audioMuted ? "#e07070" : "#e8e8ec"
+                    ctx.fillStyle = Engine.audioMuted ? "#e07070" : "#e8e8ec"
+                    // 箱体（梯形）
+                    ctx.beginPath()
+                    ctx.moveTo(3, 7)
+                    ctx.lineTo(6, 7)
+                    ctx.lineTo(10, 3.5)
+                    ctx.lineTo(10, 14.5)
+                    ctx.lineTo(6, 11)
+                    ctx.lineTo(3, 11)
+                    ctx.closePath()
+                    ctx.fill()
+                    if (!Engine.audioMuted) {
+                        ctx.beginPath()
+                        ctx.arc(10, 9, 3.2, -0.9, 0.9)
+                        ctx.stroke()
+                        ctx.beginPath()
+                        ctx.arc(10, 9, 5.3, -0.85, 0.85)
+                        ctx.stroke()
+                    } else {
+                        ctx.beginPath()
+                        ctx.moveTo(2.5, 15.5)
+                        ctx.lineTo(15.5, 2.5)
+                        ctx.stroke()
+                    }
+                }
+                onWidthChanged: Qt.callLater(audioIcon.requestPaint)
+                onHeightChanged: Qt.callLater(audioIcon.requestPaint)
+                Connections {
+                    target: Engine
+                    function onAudioMutedChanged() { Qt.callLater(audioIcon.requestPaint) }
+                }
+                Component.onCompleted: Qt.callLater(audioIcon.requestPaint)
+            }
+            ToolTip.visible: audioBtnHover.hovered
+            ToolTip.delay: 400
+            ToolTip.text: Engine.audioMuted ? qsTr("取消静音（点击；右键调音量）")
+                                            : qsTr("静音（点击；右键调音量）")
+        }
+        Popup {
+            id: audioVolumePopup
+            implicitWidth: 180
+            implicitHeight: 52
+            padding: 8
+            modal: false
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+            function openAt(anchorBtn) {
+                var p = anchorBtn.mapToItem(parent, 0, 0)
+                x = p.x
+                y = p.y - implicitHeight - 2
+                open()
+            }
+            background: Rectangle {
+                color: "#cc1a1a1f"
+                border.color: "#33ffffff"
+                border.width: 1
+                radius: 6
+            }
+            contentItem: RowLayout {
+                spacing: 8
+                Text {
+                    text: "音量"
+                    color: "#e8e8ec"
+                    font.pixelSize: 12
+                }
+                // 自绘滑条：亮白色 = 实际开启的音量大小（左侧已填充段），
+                // 暗色 = 未开启的余量；不用 Qt 默认 Slider（其配色正好相反）。
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 24
+                    property real vol: Engine.audioVolume
+                    Rectangle {
+                        id: volTrack
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: 4
+                        radius: 2
+                        color: "#4a4a52"
+                    }
+                    Rectangle {
+                        anchors.left: volTrack.left
+                        anchors.verticalCenter: volTrack.verticalCenter
+                        height: 4
+                        radius: 2
+                        width: volTrack.width * parent.vol
+                        color: "#ffffff"
+                    }
+                    Rectangle {
+                        id: volKnob
+                        x: volTrack.width * parent.vol - width / 2
+                        anchors.verticalCenter: volTrack.verticalCenter
+                        width: 12
+                        height: 12
+                        radius: 6
+                        color: "#ffffff"
+                        border.color: "#33ffffff"
+                        border.width: 1
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.leftMargin: -6
+                        anchors.rightMargin: -6
+                        property bool dragging: false
+                        function applyAt(mx) {
+                            var t = Math.max(0, Math.min(1, (mx - volTrack.x) / volTrack.width))
+                            Engine.audioVolume = t
+                        }
+                        onPressed: function(mouse) { dragging = true; applyAt(mouse.x) }
+                        onReleased: dragging = false
+                        onPositionChanged: function(mouse) { if (dragging) applyAt(mouse.x) }
+                    }
+                }
+                Text {
+                    text: Math.round(Engine.audioVolume * 100) + "%"
+                    color: "#9a9aa8"
+                    font.pixelSize: 11
+                    font.family: "Menlo, Monaco, Courier New, monospace"
+                }
+            }
+        }
         // ── 常驻"播放速度"按钮（放在 << 快退左侧）─────────────────────────
         // 设计要点：
         //  1) 与顶部菜单栏【设置】▸【播放速度】语义完全一致，底层都调

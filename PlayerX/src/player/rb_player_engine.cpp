@@ -1167,5 +1167,33 @@ void RBPlayerEngine::rbResetSpeed() {
     rbSetSpeed(1.0);
 }
 
+void RBPlayerEngine::rbSetAudioActiveIndex(int idx) {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    for (int i = 0; i < static_cast<int>(m_players.size()); ++i) {
+        if (m_players[i]) m_players[i]->rbSetAudioEnabled(i == idx);
+    }
+}
+
+void RBPlayerEngine::rbSetAudioVolume(double v) {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    for (auto& p : m_players) {
+        if (p) p->rbSetAudioVolume(v);
+    }
+}
+
+void RBPlayerEngine::rbSetAudioClock(double t) {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    for (auto& p : m_players) {
+        if (p) p->rbSetAudioClock(t);
+    }
+}
+
+void RBPlayerEngine::rbSetAudioMuted(bool on) {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    for (auto& p : m_players) {
+        if (p) p->rbSetAudioMuted(on);
+    }
+}
+
 } // namespace rb
 

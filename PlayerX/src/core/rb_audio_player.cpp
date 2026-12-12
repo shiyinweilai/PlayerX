@@ -1,0 +1,324 @@
+#include "rb_audio_player.h"
+#include "rb_demuxer.h"
+
+#include <QAudioSink>
+#include <QMediaDevices>
+#include <QAudioDevice>
+#include <QTimer>
+#include <QIODevice>
+
+#include <iostream>
+#include <cstring>
+#include <algorithm>
+
+extern "C" {
+#include <libavutil/channel_layout.h>
+#include <libavutil/opt.h>
+}
+
+namespace rb {
+
+// ── 环形缓冲容量：约 1 秒 44100×2×2 = 176400B，取 4 倍余量 ──────────
+static constexpr size_t kPcmCapacity = 1 << 19;   // 512 KiB ≈ 3 秒
+
+RBAudioPlayer::RBAudioPlayer(QObject* parent)
+    : QObject(parent), m_pcmBuf(kPcmCapacity) {}
+
+RBAudioPlayer::~RBAudioPlayer() { rbClose(); }
+
+bool RBAudioPlayer::rbInit(RBDemuxer* demuxer) {
+    rbClose();
+    if (!demuxer) return false;
+    m_userVolume.store(1.0);
+    m_muted.store(false);
+    m_outputEnabled.store(false);
+    m_flushReq.store(false);
+
+    AVCodecParameters* par = demuxer->rbAudioCodecPar();
+    if (!par) return false;   // 无音频流：静默跳过，视频照常播放
+
+    const AVCodec* codec = avcodec_find_decoder(par->codec_id);
+    if (!codec) return false;
+
+    m_codecCtx = avcodec_alloc_context3(codec);
+    if (!m_codecCtx) return false;
+    if (avcodec_parameters_to_context(m_codecCtx, par) < 0) {
+        avcodec_free_context(&m_codecCtx);
+        return false;
+    }
+    if (avcodec_open2(m_codecCtx, codec, nullptr) < 0) {
+        avcodec_free_context(&m_codecCtx);
+        return false;
+    }
+
+    // 源参数以解码器上下文为准：HE-AACv2 等含 SBR/PS 的流，解码器输出
+    // 采样率/格式可能与容器声明不同，用 codecCtx 实际值建 swr 才不会变调。
+    int srcRate = m_codecCtx->sample_rate > 0 ? m_codecCtx->sample_rate : par->sample_rate;
+    AVSampleFormat srcFmt = (m_codecCtx->sample_fmt != AV_SAMPLE_FMT_NONE)
+                          ? m_codecCtx->sample_fmt
+                          : static_cast<AVSampleFormat>(par->format);
+    AVChannelLayout srcLayout = m_codecCtx->ch_layout;
+    if (srcLayout.nb_channels <= 0) srcLayout = par->ch_layout;
+    m_srcSampleRate = srcRate;
+    m_srcChannels = srcLayout.nb_channels > 0 ? srcLayout.nb_channels : 2;
+
+    // swr：源格式/声道/采样率 → 44100Hz stereo S16 交错
+    AVChannelLayout outLayout = AV_CHANNEL_LAYOUT_STEREO;
+    if (swr_alloc_set_opts2(&m_swr,
+                            &outLayout, AV_SAMPLE_FMT_S16, kOutSampleRate,
+                            &srcLayout, srcFmt, srcRate, 0, nullptr) < 0 || !m_swr) {
+        avcodec_free_context(&m_codecCtx);
+        return false;
+    }
+    if (swr_init(m_swr) < 0) {
+        swr_free(&m_swr);
+        avcodec_free_context(&m_codecCtx);
+        return false;
+    }
+
+    QAudioFormat fmt;
+    fmt.setSampleRate(kOutSampleRate);
+    fmt.setChannelCount(kOutChannels);
+    fmt.setSampleFormat(QAudioFormat::Int16);
+    QAudioDevice dev = QMediaDevices::defaultAudioOutput();
+    if (!dev.isFormatSupported(fmt)) {
+        // 极少数设备不支持 44100/stereo/S16 时，退到设备 preferred 格式
+        fmt = dev.preferredFormat();
+        fmt.setSampleFormat(QAudioFormat::Int16);
+    }
+    m_sink = new QAudioSink(dev, fmt, this);
+    m_sink->setBufferSize(64 * 1024);
+    m_sink->setVolume(1.0);
+    m_io = m_sink->start();
+    if (!m_io) {
+        std::cerr << "[RBAudio] QAudioSink start 失败" << std::endl;
+        delete m_sink; m_sink = nullptr;
+        swr_free(&m_swr);
+        avcodec_free_context(&m_codecCtx);
+        return false;
+    }
+
+    // 定时把环形缓冲喂给 QAudioSink（push 模式）。QAudioSink 的 QIODevice
+    // 内部自带缓冲，20ms 一次足够平滑，且不阻塞解码线程。
+    QTimer* pump = new QTimer(this);
+    pump->setTimerType(Qt::PreciseTimer);
+    // 帧字节数：S16 × 2ch = 4B；任何写入 QAudioSink 的字节数都必须是
+    // 它的整数倍，否则 L/R 声道与 16bit 采样会错位 → 解出随机白噪声。
+    static constexpr int kFrameBytes = kOutChannels * 2;
+    QObject::connect(pump, &QTimer::timeout, this, [this]() {
+        if (!m_io || !m_sink) return;
+        const int freeBytes = ((int)m_sink->bytesFree() / kFrameBytes) * kFrameBytes;
+        if (freeBytes <= 0) return;
+        // 禁用/静音时写少量静音帧：保持 QAudioSink 处于 Active 态即够。
+        // 绝不能调 reset()/stop() —— reset 会把设备打到 StoppedState，
+        // 此时 bytesFree() 恒为 0，pump 再也无法写数据让设备回到 Active，
+        // 表现就是「静音一次后声音再也打不开」。
+        // 也不能把 bytesFree() 全部填满（4096B/次 → 64KB 设备缓冲全是静音），
+        // 否则取消静音后要先播完约 0.36s 静音才出声，听感是一记顿声。
+        // 只补 20ms 对应的量（44100×4B×0.02 ≈ 3528B 向下对齐），刚好跟上
+        // pump 节拍、不堆积。
+        if (!m_outputEnabled.load() || m_muted.load()) {
+            static const QByteArray sSilence(4096, '\0');
+            constexpr int kSilenceChunk = 3528;  // 20ms @44.1kHz stereo S16
+            int budget = std::min(freeBytes, kSilenceChunk);
+            if (budget > 0) m_io->write(sSilence.constData(), budget);
+            return;
+        }
+        int budget = (std::min(freeBytes, 64 * 1024) / kFrameBytes) * kFrameBytes;
+        {
+            std::lock_guard<std::mutex> lk(m_pcmMtx);
+            int w = m_pcmW.load(), r = m_pcmR.load();
+            int avail = (w >= r) ? (w - r) : ((int)kPcmCapacity - r + w);
+            int n = (std::min(avail, budget) / kFrameBytes) * kFrameBytes;
+            // 环形缓冲最多两段（r→end、0→w），直接 write，不做逐字节拷贝
+            int first = std::min(n, (int)kPcmCapacity - r);
+            first = (first / kFrameBytes) * kFrameBytes;
+            qint64 got = 0;
+            if (first > 0) {
+                got = m_io->write((const char*)&m_pcmBuf[r], first);
+                if (got > 0) r += (int)got;
+            }
+            // 第一段写满、且数据跨环回绕时才写第二段
+            if (got == first && n > first) {
+                int second = ((n - first) / kFrameBytes) * kFrameBytes;
+                if (second > 0) {
+                    qint64 got2 = m_io->write((const char*)&m_pcmBuf[0], second);
+                    if (got2 > 0) r += (int)got2;
+                }
+            }
+            if (r >= (int)kPcmCapacity) r -= (int)kPcmCapacity;
+            m_pcmR.store(r);
+        }
+    });
+    pump->start(20);
+
+    m_frame = av_frame_alloc();
+    m_demuxer = demuxer;
+    m_hasAudio = true;
+    m_codecName = codec->name ? codec->name : "";
+    m_running.store(true);
+    m_decodeThread = std::thread(&RBAudioPlayer::decodeLoop, this);
+    return true;
+}
+
+void RBAudioPlayer::rbClose() {
+    m_running.store(false);
+    m_decodeCv.notify_all();
+    if (m_demuxer) {
+        // 唤醒可能阻塞在 rbPop 的解码线程
+        m_demuxer->rbAudioQueue().stop();
+    }
+    if (m_decodeThread.joinable()) m_decodeThread.join();
+
+    if (m_sink) { m_sink->stop(); delete m_sink; m_sink = nullptr; }
+    m_io = nullptr;
+    if (m_frame) { av_frame_free(&m_frame); m_frame = nullptr; }
+    if (m_swr) { swr_free(&m_swr); m_swr = nullptr; }
+    if (m_codecCtx) { avcodec_free_context(&m_codecCtx); m_codecCtx = nullptr; }
+    m_demuxer = nullptr;
+    m_hasAudio = false;
+    m_codecName.clear();
+    m_srcSampleRate = m_srcChannels = 0;
+    m_pcmW.store(0); m_pcmR.store(0);
+}
+
+void RBAudioPlayer::clearPcm() {
+    std::lock_guard<std::mutex> lk(m_pcmMtx);
+    m_pcmW.store(0); m_pcmR.store(0);
+}
+
+void RBAudioPlayer::applyVolume() {
+    if (!m_sink) return;
+    // 静音/禁用时设备音量置 0，但绝不 reset()/stop() 设备状态机。
+    double v = (m_muted.load() || !m_outputEnabled.load()) ? 0.0 : m_userVolume.load();
+    m_sink->setVolume(std::clamp(v, qreal(0.0), qreal(1.0)));
+}
+
+void RBAudioPlayer::rbSetOutputEnabled(bool on) {
+    if (m_outputEnabled.load() == on) return;
+    m_outputEnabled.store(on);
+    m_decodeCv.notify_all();
+    clearPcm();   // 切态即清空残留 PCM，避免恢复时冒出旧声音
+    applyVolume();
+}
+
+void RBAudioPlayer::rbSetMuted(bool on) {
+    if (m_muted.load() == on) return;
+    m_muted.store(on);
+    m_decodeCv.notify_all();
+    // 只在「进入静音」时清残留。静音期间 writePcm 已丢弃全部 PCM，
+    // 缓冲本就是空的；取消静音时无需再清，否则会打断刚到的首个 PCM，
+    // 让 pump 瞬间无数据可写 → underrun 顿一下。
+    if (on) clearPcm();
+    applyVolume();         // 只改音量，设备持续 Active
+}
+
+void RBAudioPlayer::rbSetVolume(qreal v) {
+    m_userVolume.store(std::clamp(v, qreal(0.0), qreal(1.0)));
+    applyVolume();
+}
+
+qreal RBAudioPlayer::rbVolume() const {
+    return m_userVolume.load();
+}
+
+void RBAudioPlayer::writePcm(const uint8_t* data, int bytes) {
+    // 静音时解码仍跟随主时钟，但 PCM 不写入环形缓冲：否则静音期间 pump
+    // 只写静音帧不消费，512KB 缓冲会被几秒前的陈旧 PCM 填满并截断，
+    // 取消静音瞬间一股脑泄出 → 听感是「突然冒出噪声/杂音」。
+    if (bytes <= 0 || !m_outputEnabled.load() || m_muted.load()) return;
+    std::lock_guard<std::mutex> lk(m_pcmMtx);
+    int w = m_pcmW.load(), r = m_pcmR.load();
+    int used = (w >= r) ? (w - r) : (static_cast<int>(kPcmCapacity) - r + w);
+    int freeSpace = static_cast<int>(kPcmCapacity) - used - 1;
+    int n = std::min(bytes, freeSpace);
+    for (int i = 0; i < n; ++i)
+        m_pcmBuf[(w + i) % kPcmCapacity] = data[i];
+    m_pcmW.store((w + n) % static_cast<int>(kPcmCapacity));
+}
+
+void RBAudioPlayer::decodeLoop() {
+    constexpr int kOutChunkSamples = 2048;
+    uint8_t* outBuf = nullptr;
+    av_samples_alloc(&outBuf, nullptr, kOutChannels, kOutChunkSamples,
+                     AV_SAMPLE_FMT_S16, 0);
+    const double audioTb = av_q2d(m_demuxer->rbAudioTimeBase());
+
+    while (m_running.load()) {
+        // 输出禁用（暂停 / 非激活路）→ 挂起，不消耗音频包，保持当前位置；
+        // 音频队列满时由 demuxer 的闸门丢弃，不会阻塞视频。
+        {
+            std::unique_lock<std::mutex> lk(m_decodeMtx);
+            m_decodeCv.wait(lk, [this]{
+                return !m_running.load() || m_outputEnabled.load();
+            });
+        }
+        if (!m_running.load()) break;
+
+        // seek 后清空：flush 解码器内部缓存 + PCM 缓冲 + 重置时钟基准
+        if (m_flushReq.exchange(false)) {
+            avcodec_flush_buffers(m_codecCtx);
+            swr_init(m_swr);
+            { std::lock_guard<std::mutex> lk(m_pcmMtx);
+              m_pcmW.store(0); m_pcmR.store(0); }
+        }
+
+        AVPacket* pkt = m_demuxer->rbAudioQueue().rbPop();
+        if (!pkt) {
+            if (!m_running.load()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+        // ── 音画同步：packt PTS 不能超过视频主时钟太多 ──────────────
+        // 音频解码原本全速自由跑，会把 512KB 环形缓冲 + QAudioSink 设备
+        // 缓冲填满，导致音频固定领先视频 2~3 秒；缓冲满后还静默丢弃尾部
+        // PCM。这里让音频跟随视频主时钟：领先超过 kLead 就挂起等待，
+        // 落后超过 kLag 的旧包直接丢弃（seek / 卡顿追赶），从而把音画偏差
+        // 稳定控制在百毫秒量级，且整条链路无重计算、不阻塞视频。
+        //
+        // 注意：静音期间也必须走这段节流。若跳过，解码线程会全速把音频包
+        // 队列抽干、位置冲到 demux 前端（领先画面很多），取消静音后这些
+        // 「未来」的包被立刻播放、且每个包都触发 wait 抖动 → 顿声。
+        // 静音只是不输出 PCM（writePcm 丢弃），消费节奏仍按 PTS 对齐主时钟。
+        if (m_outputEnabled.load()) {
+            constexpr double kLead = 0.12;   // 音频最多领先视频 120ms
+            constexpr double kLag  = 0.25;   // 落后 250ms 以上视为过期，丢弃
+            double pts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts * audioTb
+                       : m_clock.load();
+            double clk = m_clock.load();
+            if (pts > clk + kLead) {
+                // 领先太多：把包放回队头会打乱顺序，改为挂起到时钟追上。
+                // 用一个短暂 wait 循环，保持 pkt 在本线程手里不丢。
+                int guard = 0;
+                while (m_running.load() && m_outputEnabled.load()
+                       && pts > m_clock.load() + kLead && guard++ < 60) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+            }
+            if (pts < m_clock.load() - kLag) {
+                av_packet_free(&pkt);
+                continue;   // 旧包，丢弃不等解码，避免音频滞后累积
+            }
+        }
+
+        int ret = avcodec_send_packet(m_codecCtx, pkt);
+        av_packet_free(&pkt);
+        if (ret < 0) continue;
+
+        while (m_running.load()) {
+            ret = avcodec_receive_frame(m_codecCtx, m_frame);
+            if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF || ret < 0) break;
+            int outSamples = swr_convert(m_swr, &outBuf, kOutChunkSamples,
+                                         const_cast<const uint8_t**>(m_frame->extended_data),
+                                         m_frame->nb_samples);
+            if (outSamples > 0) {
+                int bytes = outSamples * kOutChannels * av_get_bytes_per_sample(AV_SAMPLE_FMT_S16);
+                writePcm(outBuf, bytes);
+            }
+            av_frame_unref(m_frame);
+        }
+    }
+    if (outBuf) av_freep(&outBuf);
+}
+
+} // namespace rb

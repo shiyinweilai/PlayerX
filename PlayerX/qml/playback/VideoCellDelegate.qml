@@ -1537,7 +1537,18 @@ Rectangle {
                 cell._endLaneDrag(cell._dragLastX, cell._dragLastY)
             }
             if (mouse.button === Qt.RightButton && !_rMoved) {
-                cell.localInfoVisible = !cell.localInfoVisible
+                // 与 V 快捷键 / 设置菜单完全一致：都 toggle 同一个全局开关，
+                // 按一次打开、再按一次回去。不再有「局部 || 全局」两套开关取或，
+                // 否则 V 只动全局、右键只动局部，右键打开后 V 再按也关不掉
+                // （local 残留 true 使 infoVisible 恒真）。
+                if (viewRoot) {
+                    if (viewRoot.fullscreenSuppressInfo) {
+                        viewRoot.fullscreenSuppressInfo = false
+                        viewRoot.globalInfoVisible = true
+                    } else {
+                        viewRoot.globalInfoVisible = !viewRoot.globalInfoVisible
+                    }
+                }
             }
         }
         onDoubleClicked: function(mouse) {
@@ -1556,10 +1567,10 @@ Rectangle {
         }
     }
 
-    // 右键信息面板开关状态：局部（右键）+ 全局（设置菜单/V）。
-    // 全局部分走 effectiveInfoVisible，全屏抑制后不显示。局部右键仍以实体为准。
-    property bool localInfoVisible: false
-    readonly property bool infoVisible: localInfoVisible || viewRoot.effectiveInfoVisible
+    // 单一开关：V 快捷键 / 右键 / 设置菜单都 toggle globalInfoVisible，
+    // 三者行为完全一致（按一次打开、再按一次回去）。不再有局部/全局取或，
+    // 避免「右键打开后 V 按两次也关不掉」的状态分裂。
+    readonly property bool infoVisible: viewRoot ? viewRoot.effectiveInfoVisible : false
 
     // ─── 右键视频信息面板 ──────────────────────────────────
     // 固定显示在 cell 左上角（序号徽标下方），右键再次点击关闭。
@@ -1582,8 +1593,10 @@ Rectangle {
 
         // 每次 position 变化时刷新动态信息（帧号/帧类型/pts）
         property var info: ({})
+        property var audio: ({})
         function refreshInfo() {
             info = Engine.videoInfoAt(cell.playerIdx)
+            audio = Engine.audioInfoAt(cell.playerIdx)
         }
         Connections {
             target: Engine
@@ -1682,6 +1695,18 @@ Rectangle {
                 value: infoPanel.info.hwAccel === undefined
                        ? "—"
                        : (infoPanel.info.hwAccel ? "是 (VideoToolbox)" : "否")
+            }
+            // 音频信息（简约）：无音轨显示"无"，有音轨显示编解码/采样率/声道
+            InfoRow {
+                label: "音频"
+                value: {
+                    if (!infoPanel.audio.hasAudio) return "无"
+                    var c = (infoPanel.audio.codec || "").toUpperCase()
+                    var sr = infoPanel.audio.sampleRate || 0
+                    var ch = infoPanel.audio.channels || 0
+                    var chName = ch === 1 ? "单声道" : (ch === 2 ? "立体声" : (ch + "声道"))
+                    return c + " · " + (sr / 1000).toFixed(1) + "kHz · " + chName
+                }
             }
 
             // 底部提示

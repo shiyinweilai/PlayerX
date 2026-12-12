@@ -257,11 +257,14 @@ void RBDemuxer::readLoop() {
 
         if (pkt->stream_index == m_videoStreamIdx) {
             m_videoQueue.rbPush(pkt);
+        } else if (pkt->stream_index == m_audioStreamIdx && m_audioStreamIdx >= 0) {
+            // 音频包入队：由 RBAudioPlayer 的解码线程持续消费，避免队列满阻塞。
+            // 无音频播放器时（纯视频路）队列会满 → 只在 rbInit 成功的路入队，
+            // 由 RBVideoPlayer 在 rbOpen 里按是否有音频决定是否启用本分支。
+            if (m_audioQueue.rbSize() < RBPacketQueue::kCapacity - 8)
+                m_audioQueue.rbPush(pkt);
         }
-        // 注意：本项目目前不消费音频包（无 audio pop 线程）。
-        // 若把音频包塞入 m_audioQueue，队列很快会满（kCapacity=256），
-        // rbPush 阻塞 → demuxer 无法继续读任何包 → 视频卡在 packet queue 存货耗尽处。
-        // 因此音频包直接丢弃；未来若引入音频播放，再改回入队。
+        // 其余流（字幕/数据）与音频队列将满时的包直接丢弃，不影响视频读取。
         av_packet_unref(pkt);
     }
 

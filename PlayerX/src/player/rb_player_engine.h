@@ -102,6 +102,14 @@ public:
     void   rbSetLoopEnabled(bool on) { m_loopEnabled.store(on); }
     bool   rbLoopEnabled() const { return m_loopEnabled.load(); }
 
+    // ─── 音频（最小可用版本）────────────────────────────────────────
+    // 只允许 activeIdx 这一路出声（多路对比避免混音）；idx<0 表示全部静音。
+    void   rbSetAudioActiveIndex(int idx);
+    void   rbSetAudioVolume(double v);
+    // 每帧下发视频主时钟（音画同步）与全局静音
+    void   rbSetAudioClock(double t);
+    void   rbSetAudioMuted(bool on);
+
     // ─── 给渲染层调用：每帧 tick，会推进主时钟并把时钟下发给各 player ──
     // 调用者通常是 QTimer @ ~60Hz。
     void rbTick();

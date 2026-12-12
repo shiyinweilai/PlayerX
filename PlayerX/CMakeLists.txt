@@ -95,6 +95,8 @@ qt_add_executable(PlayerX WIN32 MACOSX_BUNDLE
     src/core/rb_demuxer.cpp
     src/core/rb_decoder.cpp
     src/core/rb_frame_queue.cpp
+    # 音频播放（FFmpeg 解码 + swr 重采样 + Qt QAudioSink 输出）
+    src/core/rb_audio_player.cpp
     src/player/rb_video_player.cpp
     src/player/rb_player_engine.cpp
     # Qt 桥接层
