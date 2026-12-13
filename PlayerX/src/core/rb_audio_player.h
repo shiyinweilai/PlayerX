@@ -16,6 +16,8 @@
  *     HE-AACv2（解码常输出 2 倍采样率）等常见音轨。
  */
 
+#include "rb_audio_pacer.h"
+
 #include <string>
 #include <atomic>
 #include <thread>
@@ -58,8 +60,18 @@ public:
     void rbSetMuted(bool on);
     // 每帧下发视频主时钟（秒），音频按此做 PTS 节流，实现音画同步。
     void rbSetAudioClock(double t) { m_clock.store(t); }
+    // 主时钟推进倍率（与视频侧 rbSetSpeed 同源）。倍速时 pacer 的
+    // 领先/落后窗口按 wall-clock 折算，避免误判丢包或超时强放。
+    void rbSetSpeed(double s) { m_speed.store(s > 0.0 ? s : 1.0); }
     // seek 后请求清空解码器缓冲与 PCM 缓冲（由解码线程异步执行，不跨线程动 codecCtx）。
-    void rbFlush() { m_flushReq.store(true); }
+    // targetSec 为 seek 目标主时钟：预置时钟并唤醒解码线程优先处理 flush，
+    // 消除「restart 后、flush 处理前」抢跑新位置包 / 用旧时钟裁定的竞态。
+    void rbFlush(double targetSec) {
+        m_seekInProgress.store(true);
+        m_clock.store(targetSec);
+        m_flushReq.store(true);
+        m_decodeCv.notify_all();
+    }
 
     // 音量 0.0~1.0（QAudioSink 内部线性音量）
     void rbSetVolume(qreal v);
@@ -72,10 +84,15 @@ public:
     int         rbChannels()   const { return m_srcChannels; }
 
 private:
-    void decodeLoop();
-    void writePcm(const uint8_t* data, int bytes);
-    void applyVolume();
-    void clearPcm();
+    void rbDecodeLoop();
+    void rbWritePcm(const uint8_t* data, int bytes);
+    int  rbDrainSwr(uint8_t* outBuf, int outChunkSamples);
+    void rbApplyVolume();
+    void rbClearPcm();
+    uint32_t rbMonotonicMs() const;
+    void rbWakeDecode();
+
+    RBAudioPacer            m_pacer;
 
     RBDemuxer*              m_demuxer{nullptr};
     AVCodecContext*         m_codecCtx{nullptr};
@@ -96,8 +113,10 @@ private:
     std::atomic<bool>       m_outputEnabled{false};
     std::atomic<bool>       m_muted{false};
     std::atomic<bool>       m_flushReq{false};
+    std::atomic<bool>       m_seekInProgress{false}; // seek 期间挂起音频解码线程
     std::atomic<double>     m_clock{0.0};   // 视频主时钟（秒）
-    std::atomic<double>     m_userVolume{1.0}; // 用户音量 0~1（静音时设备音量置 0）
+    std::atomic<double>     m_speed{1.0};   // 主时钟推进倍率
+    std::atomic<double>     m_userVolume{kDefaultVolume}; // 用户音量 0~1（静音时设备音量置 0）
     std::condition_variable m_decodeCv;
     std::mutex              m_decodeMtx;
 
@@ -109,6 +128,8 @@ private:
     // 输出格式固定
     static constexpr int    kOutSampleRate = 44100;
     static constexpr int    kOutChannels   = 2;
+    // 默认音量 30%（QAudioSink 线性音量）；EngineBridge 显示值同源
+    static constexpr qreal  kDefaultVolume = 0.30;
 };
 
 } // namespace rb

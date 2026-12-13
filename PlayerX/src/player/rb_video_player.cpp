@@ -227,8 +227,9 @@ void RBVideoPlayer::rbSeekTo(double seconds) {
     m_currentTime.store(seconds);
     m_playStartWallTime.store(rbWallTime());
     m_playStartPts.store(seconds);
-    // 音频：清空解码器缓冲与 PCM 缓冲，跟随新位置（否则会残留 seek 前的旧声音）
-    if (m_audioPlayer) m_audioPlayer->rbFlush();
+    // 音频：挂起解码 + 清空解码器缓冲与 PCM 缓冲，并把主时钟预置到 seek
+    // 目标（rbFlush 内完成），消除 restart 后抢跑 / 用旧时钟裁定的竞态。
+    if (m_audioPlayer) m_audioPlayer->rbFlush(seconds);
 
     // ── 状态语义：rbSeekTo 不擅自升级为 Playing；Ended 必须降为 Paused ──
     // 历史上这里有一段「Ended → Playing」自动恢复，目的是让 Ended 态空格键
@@ -277,6 +278,9 @@ void RBVideoPlayer::rbSetSpeed(double speed) {
         m_playStartWallTime.store(wallNow);
     }
     m_speed.store(speed);
+    // 同步给音频节流器：pacer 的领先/落后窗口需按 wall-clock 折算，
+    // 否则倍速下会大量误判丢包（断续）或超时强放（音画偏移）。
+    if (m_audioPlayer) m_audioPlayer->rbSetSpeed(speed);
 }
 AVFrame* RBVideoPlayer::rbGetCurrentFrame() {
     if (m_state.load() != RBPlayerState::Playing) {
@@ -964,7 +968,8 @@ void RBVideoPlayer::rbSetAudioMuted(bool on) {
 }
 
 void RBVideoPlayer::rbFlushAudio() {
-    if (m_audioPlayer) m_audioPlayer->rbFlush();
+    // 无目标时钟的接口（外部手动调用）：以当前 playTime 为准
+    if (m_audioPlayer) m_audioPlayer->rbFlush(m_currentTime.load());
 }
 
 } // namespace rb

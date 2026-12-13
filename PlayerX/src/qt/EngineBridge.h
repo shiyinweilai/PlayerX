@@ -231,7 +231,7 @@ private:
 
     // 音频（最小可用版本）
     bool    m_audioMuted{false};
-    double  m_audioVolume{1.0};
+    double  m_audioVolume{0.30};
 
     // 全局视图变换（缩放 / 平移），所有路同步生效
     double  m_viewZoom{1.0};
