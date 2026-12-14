@@ -413,7 +413,12 @@ Item {
     Item {
         id: emptyHero
         anchors.fill: parent
+        // 仅在「播放对比」tab 且无视频时显示：否则本层 z 序最高的 dropZone
+        // 会铺满 contentItem 抢走其它视图（图片分析/YUV/码流）的拖放事件，
+        // 把非视频文件判为 "skipped (not a video)" 并 accept 掉，导致图片分析
+        // 视图拖不进 avif 等文件。
         visible: Engine.fileCount <= 0 && !root.compareSliderActive
+                 && root.currentTab === "play"
 
         // 拖拽高亮态：DropArea 进入时整块面板加柔和高亮边框
         property bool dragHover: dropZone.containsDrag

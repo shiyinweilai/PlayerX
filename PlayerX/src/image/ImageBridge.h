@@ -7,9 +7,10 @@
  *   - 提供 Q_INVOKABLE 接口给 QML，QML 不感知 QImage 细节
  *   - 图片元信息（宽高、格式、位深、文件大小等）通过 QVariantMap 暴露
  *   - 支持 2 路滑动对比模式
+ *   - 动图（AVIF 序列 / GIF / animated WebP）：解码全部帧并按帧延时播放，
+ *     每帧通过 frameChanged 信号触发 QML 刷新（image() 返回当前帧）。
  *
  * 与 YuvBridge 的差异：
- *   - 不需要帧导航 / 播放（图片是静态的）
  *   - 不需要色度插值 / 颜色转换（直接用 QImage 加载）
  *   - 图片信息通过 QImageReader 获取（格式、尺寸、位深）
  */
@@ -21,6 +22,7 @@
 #include <QVariant>
 #include <QVariantMap>
 #include <QSettings>
+#include <QTimer>
 #include <memory>
 
 class ImageBridge : public QObject {
@@ -55,7 +57,7 @@ public:
     //     colorSpace, colorType, dpiX, dpiY, frameCount }
     // format: "png" / "jpeg" / "bmp" / "webp" / ...（QImageReader::format）
     // bitDepth: 每像素位数（8/16/32/48/64 等）
-    // frameCount: 动图帧数（GIF/WEBP 动图 >1，静态图 = 1）
+    // frameCount: 动图帧数（AVIF 序列 / GIF / WEBP 动图 >1，静态图 = 1）
     Q_INVOKABLE QVariantMap imageInfo(int slot) const;
 
     // ── 轻量探测（setup 阶段用）──────────────────────────────────
@@ -64,8 +66,20 @@ public:
     Q_INVOKABLE QVariantMap probeFile(const QString& path) const;
 
     // ── 图片数据（供 QML Image 渲染）──────────────────────────────
-    // 返回 QImage（QML 端通过 ImageProvider 或直接转 path 加载）
+    // 返回当前帧 QImage（动图播放中随帧推进变化）
     Q_INVOKABLE QImage image(int slot) const;
+
+    // ── 动图播放控制 ─────────────────────────────────────────────
+    // 是否动图（帧数 > 1）
+    Q_INVOKABLE bool isAnimation(int slot) const;
+    Q_INVOKABLE int  frameCount(int slot) const;
+    Q_INVOKABLE int  currentFrame(int slot) const;
+    // 播放/暂停（对所有动图 slot 生效；静图无操作）
+    Q_INVOKABLE void playAnimations();
+    Q_INVOKABLE void pauseAnimations();
+    Q_INVOKABLE bool animationsPlaying() const;
+    // 单帧步进（暂停状态下翻帧）
+    Q_INVOKABLE void stepFrame(int slot, int delta);
 
     // ── 文件列表持久化 ────────────────────────────────────────────
     Q_INVOKABLE QStringList imageFileList() const;
@@ -88,17 +102,36 @@ signals:
     void slotCountChanged();
     void fileOpened(int slot);
     void fileClosed(int slot);
+    // 动图切帧（QML 递增 globalVer 触发所有显示组件重取 image()）
+    void frameChanged(int slot);
+    void animationsPlayingChanged();
 
 private:
+    struct AnimFrame {
+        QImage img;
+        int    durationMs = 100;
+    };
     struct Slot {
         bool     inUse = false;
         QString  path;
-        QImage   img;
+        QImage   img;                 // 当前显示帧（= animFrames[curFrame]）
         QVariantMap info;
+        QVector<AnimFrame> animFrames; // 动图全部帧；空 = 静图
+        int      curFrame = 0;
     };
 
     Slot m_slots[MaxSlots];
     int  m_slotCount{0};
+    QTimer m_animTimer;
+    bool   m_animPlaying{false};
+    int    m_animAccum[MaxSlots] = {};   // 各动图 slot 距下一帧的累计毫秒
+
+    // 载入一个文件到指定 slot（含动图帧序列解码），成功返回 true
+    bool loadIntoSlot(int slot, const QString& path);
+    void clearSlot(Slot& s);
+    void resetAnimTimer();
+    void onAnimTick();
+    void applyFrame(int slot);
 
     QVariantMap probePath(const QString& path) const;
 

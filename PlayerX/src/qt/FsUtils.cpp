@@ -63,7 +63,7 @@ static bool isVideoFile(const QFileInfo& fi) {
 // 图片扩展名白名单（常见栅格格式）。
 static const QStringList kImageExts = {
     "png", "jpg", "jpeg", "bmp", "webp", "tiff", "tif",
-    "gif", "svg", "heic", "heif"
+    "gif", "svg", "heic", "heif", "avif"
 };
 
 static bool isImageFile(const QFileInfo& fi) {

@@ -113,6 +113,7 @@ src/yuv/YuvDisplayItem.cpp
 src/yuv/YuvSliderCompareItem.cpp
     # 图片分析工具（独立模块，QImageReader 加载，不依赖播放管线）
 src/image/ImageBridge.cpp
+src/image/rb_avif_decoder.cpp
 src/image/ImageDisplayItem.cpp
 src/image/ImageSliderCompareItem.cpp
     # 码流分析工具（独立模块，依赖 RBDemuxer 复用做预扫描）
@@ -285,6 +286,8 @@ target_include_directories(PlayerX PRIVATE
     # 永远进不来，导致 codec_par.h 报 "ISO C++ forbids forward references to enum"。
     ${CMAKE_CURRENT_SOURCE_DIR}/../ffmpeg
     ${FFMPEG_INSTALL_DIR}/include
+    # AVIF 解码：libAVIF 仓库头文件（avif/avif.h）
+    /Users/rbyang/Documents/UGit/libAVIF/include
 )
 
 # ─── 链接目录 ─────────────────────────────────────────────────────────────────
@@ -294,6 +297,12 @@ target_link_directories(PlayerX PRIVATE
 
 # ─── macOS 系统框架（FFmpeg 静态库依赖） ──────────────────────────────────────
 if(APPLE)
+    # AVIF 预编译库按架构分目录，随目标机选 arm64 / x86_64
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "(aarch64|arm64|ARM64)")
+        set(RB_AVIF_ARCH arm64)
+    else()
+        set(RB_AVIF_ARCH x86_64)
+    endif()
     find_library(COREFOUNDATION_LIB       CoreFoundation       REQUIRED)
     find_library(COREGRAPHICS_LIB         CoreGraphics         REQUIRED)
     find_library(COREVIDEO_LIB            CoreVideo            REQUIRED)
@@ -353,6 +362,11 @@ if(APPLE)
         # libavcodec 的 libdav1d_decoder（AV1 软解）依赖 dav1d，
         # 静态库需显式链接（build/deps/dav1d 的构建产物）
         ${CMAKE_SOURCE_DIR}/build/deps/dav1d/build-static/src/libdav1d.a
+        # AVIF 图片解码（图片分析模块）：libavif + AV1 解码器（ext/av1d）+ libyuv。
+        # 三者均为 macOS 预编译静态库，架构随目标机选 arm64 / x86_64。
+        /Users/rbyang/Documents/UGit/libAVIF/pre-build/mac/${RB_AVIF_ARCH}/libavif.a
+        /Users/rbyang/Documents/UGit/libAVIF/ext/av1d/mac/${RB_AVIF_ARCH}/libtxav1d.a
+        /Users/rbyang/Documents/UGit/libAVIF/ext/libyuv-macos/libyuv.a
     )
     if(LZMA_LIB)
         target_link_libraries(PlayerX PRIVATE ${LZMA_LIB})

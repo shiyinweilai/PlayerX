@@ -114,6 +114,9 @@ public:
                 std::min(double(areaW) / double(m_rightImage.width()),
                          double(areaH) / double(m_rightImage.height())));
         if (fitScale > 1e17) fitScale = 1.0;
+        // 默认 1:1 显示：仅在图片超过视图时按比例缩小，绝不自动放大铺满。
+        // 两路共享同一个钳位后的 fitScale，分割线两侧像素仍严格对齐。
+        fitScale = std::min(1.0, fitScale);
         const double actual = fitScale * m_imgScale;
 
         // ③ 缩放到物理像素（带缓存）

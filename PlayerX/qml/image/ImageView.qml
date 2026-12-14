@@ -87,6 +87,8 @@ Item {
         function onSlotCountChanged() { imageView.globalVer++ }
         function onFileOpened(s)       { imageView.globalVer++ }
         function onFileClosed(s)       { imageView.globalVer++ }
+        // 动图每切一帧都递增 globalVer，驱动所有显示组件重取 image()
+        function onFrameChanged(s)     { imageView.globalVer++ }
     }
 
     Rectangle { anchors.fill: parent; color: "#101012" }
@@ -1324,7 +1326,7 @@ Item {
         title: "添加图片文件"
         fileMode: FileDialog.OpenFiles
         nameFilters: [
-            "图片文件 (*.png *.jpg *.jpeg *.bmp *.webp *.tiff *.tif *.gif *.svg *.heic *.heif)",
+            "图片文件 (*.png *.jpg *.jpeg *.bmp *.webp *.tiff *.tif *.gif *.svg *.heic *.heif *.avif)",
             "所有文件 (*)"
         ]
         onAccepted: {
@@ -1413,6 +1415,7 @@ Item {
         var files = []
         for (var i = 0; i < paths.length; ++i) files.push(paths[i])
         ImageBridge.openFiles(files)
+        ImageBridge.playAnimations()
         imageView.currentSlot = 0
         imageView.sliderCompareActive = false
     }
@@ -1543,7 +1546,7 @@ Item {
     }
 
     function _handleDroppedFiles(urls) {
-        const imageExts = ["png","jpg","jpeg","bmp","webp","tiff","tif","gif","svg","heic","heif"]
+        const imageExts = ["png","jpg","jpeg","bmp","webp","tiff","tif","gif","svg","heic","heif","avif"]
         const newPaths = []
         for (let i = 0; i < urls.length; ++i) {
             var localPath = imageView._normalizeFilePath(urls[i])

@@ -2,6 +2,7 @@
  * ImageBridge.cpp — 见 ImageBridge.h
  */
 #include "ImageBridge.h"
+#include "rb_avif_decoder.h"
 
 #include <QImage>
 #include <QImageReader>
@@ -14,6 +15,8 @@
 #include <QVariantMap>
 #include <QStringList>
 #include <cmath>
+#include <numeric>
+#include <algorithm>
 #include <QDebug>
 
 // ── QSettings 辅助（与 YuvBridge / RBStreamBridge 同款） ──────────
@@ -39,6 +42,7 @@ static QString formatLongName(const QString& fmt) {
         {"svg",  "SVG (Scalable Vector Graphics)"},
         {"heic", "HEIF/HEIC (High Efficiency Image)"},
         {"heif", "HEIF (High Efficiency Image Format)"},
+        {"avif", "AVIF (AV1 Image File Format)"},
         {"ico",  "ICO (Windows Icon)"},
         {"tga",  "TGA (Truevision Targa)"},
         {"pcx",  "PCX (Picture Exchange)"},
@@ -52,6 +56,9 @@ static QString formatLongName(const QString& fmt) {
 ImageBridge::ImageBridge(QObject* parent)
     : QObject(parent)
 {
+    // 动图播放时钟：单定时器驱动所有动图 slot，按各自帧延时推进
+    m_animTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_animTimer, &QTimer::timeout, this, &ImageBridge::onAnimTick);
 }
 
 ImageBridge::~ImageBridge() = default;
@@ -106,6 +113,103 @@ QImage ImageBridge::normalizeColorSpace(const QImage& src) {
     return img;
 }
 
+// ── 动图播放时钟 ──────────────────────────────────────────────────
+// 单 QTimer 以所有动图帧延时的最大公约数粒度推进；每个 slot 独立记录
+// 距离下一帧还剩多少毫秒，到点才切帧，避免多定时器与帧率漂移。
+void ImageBridge::clearSlot(Slot& s) {
+    s.inUse = false;
+    s.path.clear();
+    s.img = QImage();
+    s.info.clear();
+    s.animFrames.clear();
+    s.curFrame = 0;
+}
+
+void ImageBridge::resetAnimTimer() {
+    bool any = false;
+    int gcdMs = 0;
+    for (int i = 0; i < MaxSlots; ++i) {
+        if (!m_slots[i].inUse || m_slots[i].animFrames.size() <= 1) continue;
+        any = true;
+        for (const auto& f : m_slots[i].animFrames) {
+            const int d = std::max(10, f.durationMs);
+            gcdMs = (gcdMs == 0) ? d : std::gcd(gcdMs, d);
+        }
+    }
+    if (m_animPlaying && any) {
+        m_animTimer.setInterval(std::max(10, gcdMs));
+        if (!m_animTimer.isActive()) m_animTimer.start();
+    } else {
+        m_animTimer.stop();
+    }
+}
+
+void ImageBridge::applyFrame(int slot) {
+    Slot& s = m_slots[slot];
+    if (s.animFrames.isEmpty()) return;
+    s.curFrame = ((s.curFrame % s.animFrames.size()) + s.animFrames.size())
+                 % s.animFrames.size();
+    s.img = s.animFrames[s.curFrame].img;
+    emit frameChanged(slot);
+}
+
+void ImageBridge::onAnimTick() {
+    const int tick = std::max(10, m_animTimer.interval());
+    for (int i = 0; i < MaxSlots; ++i) {
+        Slot& s = m_slots[i];
+        if (!s.inUse || s.animFrames.size() <= 1) continue;
+        const int dur = std::max(10, s.animFrames[s.curFrame].durationMs);
+        m_animAccum[i] += tick;
+        if (m_animAccum[i] >= dur) {
+            m_animAccum[i] = 0;
+            ++s.curFrame;
+            applyFrame(i);
+        }
+    }
+}
+
+// 载入一个文件到指定 slot（静图单帧 / 动图帧序列），成功返回 true
+bool ImageBridge::loadIntoSlot(int slot, const QString& path) {
+    Slot& s = m_slots[slot];
+    s = Slot();
+
+    QVector<AnimFrame> frames;
+    if (rb::rbIsAvifFile(path)) {
+        const auto av = rb::rbDecodeAvifAnim(path);
+        for (const auto& f : av) {
+            AnimFrame af;
+            af.img = normalizeColorSpace(f.image);
+            af.durationMs = f.durationMs;
+            if (!af.img.isNull()) frames.push_back(af);
+        }
+    } else {
+        QImageReader reader(path);
+        reader.setAutoDetectImageFormat(true);
+        // EXIF 方向自动校正（手机拍摄的图片常带 Orientation tag）
+        reader.setAutoTransform(true);
+        const int count = std::max(1, reader.imageCount());
+        for (int i = 0; i < count; ++i) {
+            QImage img = reader.read();
+            if (img.isNull()) break;
+            AnimFrame af;
+            af.img = normalizeColorSpace(img);
+            // QImageReader 不直接暴露每帧延时；用 nextImageDelay()（GIF/WebP）
+            af.durationMs = reader.nextImageDelay() > 0 ? reader.nextImageDelay() : 100;
+            frames.push_back(af);
+            if (!reader.jumpToNextImage() && i + 1 < count) break;
+        }
+    }
+    if (frames.isEmpty()) return false;
+
+    s.inUse = true;
+    s.path  = path;
+    s.img   = frames.first().img;
+    s.info  = probePath(path);
+    if (frames.size() > 1) s.animFrames = frames;
+    s.curFrame = 0;
+    return true;
+}
+
 // ── 多 slot 容器 ────────────────────────────────────────────────────
 
 int ImageBridge::openFiles(const QVariantList& files) {
@@ -122,30 +226,12 @@ int ImageBridge::openFiles(const QVariantList& files) {
         if (path.isEmpty()) continue;
 
         if (opened >= MaxSlots) break;
-
-        QImageReader reader(path);
-        reader.setAutoDetectImageFormat(true);
-        // EXIF 方向自动校正（手机拍摄的图片常带 Orientation tag，
-        // 系统预览会自动应用；不处理会导致显示方向错误）
-        reader.setAutoTransform(true);
-        QImage img = reader.read();
-        if (img.isNull()) continue;
-
-        // ── 色彩管理（关键）──────────────────────────────────────────
-        // 很多 PNG/JPEG 内嵌 ICC Profile（Display P3、Adobe RGB 等）。
-        // 若不做转换而把原始像素当 sRGB 直接上屏，颜色会明显偏移，
-        // 且文字抗锯齿灰阶被整体偏移后对比度下降、主观锐度变差。
-        // macOS 预览通过 ColorSync 做这一步，这里用 QColorSpace 对齐。
-        img = normalizeColorSpace(img);
-
-        m_slots[opened].inUse = true;
-        m_slots[opened].path  = path;
-        m_slots[opened].img   = img;
-        m_slots[opened].info  = probePath(path);
+        if (!loadIntoSlot(opened, path)) continue;
         ++opened;
     }
 
     m_slotCount = opened;
+    resetAnimTimer();
     emit slotCountChanged();
     for (int i = 0; i < opened; ++i)
         emit fileOpened(i);
@@ -174,26 +260,16 @@ int ImageBridge::addFiles(const QVariantList& files) {
         }
         if (dup) continue;
 
-        QImageReader reader(path);
-        reader.setAutoDetectImageFormat(true);
-        reader.setAutoTransform(true);
-        QImage img = reader.read();
-        if (img.isNull()) continue;
-
-        img = normalizeColorSpace(img);
-
         int slot = m_slotCount;
-        m_slots[slot].inUse = true;
-        m_slots[slot].path  = path;
-        m_slots[slot].img   = img;
-        m_slots[slot].info  = probePath(path);
+        if (!loadIntoSlot(slot, path)) continue;
+
         ++m_slotCount;
         ++added;
         if (firstNewSlot < 0) firstNewSlot = slot;
         emit fileOpened(slot);
     }
 
-    if (added > 0) emit slotCountChanged();
+    if (added > 0) { resetAnimTimer(); emit slotCountChanged(); }
     return added;
 }
 
@@ -201,35 +277,32 @@ void ImageBridge::closeSlot(int slot) {
     if (slot < 0 || slot >= MaxSlots) return;
     if (!m_slots[slot].inUse) return;
 
-    m_slots[slot].inUse = false;
-    m_slots[slot].path.clear();
-    m_slots[slot].img = QImage();
-    m_slots[slot].info.clear();
+    clearSlot(m_slots[slot]);
+    m_animAccum[slot] = 0;
     emit fileClosed(slot);
 
     // 紧凑化：把后面的 slot 前移
     for (int i = slot; i < MaxSlots - 1; ++i) {
         if (m_slots[i + 1].inUse) {
             m_slots[i] = std::move(m_slots[i + 1]);
-            m_slots[i + 1].inUse = false;
-            m_slots[i + 1].path.clear();
-            m_slots[i + 1].img = QImage();
-            m_slots[i + 1].info.clear();
+            clearSlot(m_slots[i + 1]);
+            m_animAccum[i] = m_animAccum[i + 1];
+            m_animAccum[i + 1] = 0;
         }
     }
     --m_slotCount;
+    resetAnimTimer();
     emit slotCountChanged();
 }
 
 void ImageBridge::closeAll() {
     for (int i = 0; i < MaxSlots; ++i) {
         if (m_slots[i].inUse) emit fileClosed(i);
-        m_slots[i].inUse = false;
-        m_slots[i].path.clear();
-        m_slots[i].img = QImage();
-        m_slots[i].info.clear();
+        clearSlot(m_slots[i]);
+        m_animAccum[i] = 0;
     }
     m_slotCount = 0;
+    resetAnimTimer();
     emit slotCountChanged();
 }
 
@@ -360,6 +433,48 @@ QImage ImageBridge::image(int slot) const {
     return m_slots[slot].img;
 }
 
+// ── 动图播放控制 ──────────────────────────────────────────────────
+bool ImageBridge::isAnimation(int slot) const {
+    return hasFile(slot) && m_slots[slot].animFrames.size() > 1;
+}
+
+int ImageBridge::frameCount(int slot) const {
+    if (!hasFile(slot)) return 0;
+    const int n = m_slots[slot].animFrames.size();
+    return n > 0 ? n : 1;
+}
+
+int ImageBridge::currentFrame(int slot) const {
+    return hasFile(slot) ? m_slots[slot].curFrame : 0;
+}
+
+void ImageBridge::playAnimations() {
+    if (m_animPlaying) return;
+    m_animPlaying = true;
+    for (int i = 0; i < MaxSlots; ++i) m_animAccum[i] = 0;
+    resetAnimTimer();
+    emit animationsPlayingChanged();
+}
+
+void ImageBridge::pauseAnimations() {
+    if (!m_animPlaying) return;
+    m_animPlaying = false;
+    resetAnimTimer();
+    emit animationsPlayingChanged();
+}
+
+bool ImageBridge::animationsPlaying() const {
+    return m_animPlaying;
+}
+
+void ImageBridge::stepFrame(int slot, int delta) {
+    if (!isAnimation(slot)) return;
+    Slot& s = m_slots[slot];
+    s.curFrame += delta;
+    m_animAccum[slot] = 0;
+    applyFrame(slot);
+}
+
 // ── 轻量探测 ────────────────────────────────────────────────────────
 
 QVariantMap ImageBridge::probeFile(const QString& path) const {
@@ -376,6 +491,25 @@ QVariantMap ImageBridge::probePath(const QString& path) const {
 
     m["fileSize"] = (qint64)fi.size();
     m["fileModified"] = fi.lastModified().toString("yyyy-MM-dd HH:mm:ss");
+
+    // AVIF：Qt 无 qavif 插件，QImageReader 拿不到 format/size，
+    // 用轻量探测（只解析容器、不逐帧解像素）拿尺寸与真实帧数。
+    if (rb::rbIsAvifFile(path)) {
+        const rb::RBAvifProbe p = rb::rbProbeAvif(path);
+        if (p.frameCount <= 0) return m;
+        m["width"]  = p.width;
+        m["height"] = p.height;
+        m["format"] = QStringLiteral("avif");
+        m["formatLong"] = formatLongName(QStringLiteral("avif"));
+        m["bitDepth"] = 32;
+        m["hasAlpha"] = true;
+        m["colorType"] = QStringLiteral("RGB");
+        m["colorSpace"] = QStringLiteral("sRGB");
+        m["dpiX"] = 72;
+        m["dpiY"] = 72;
+        m["frameCount"] = p.frameCount;
+        return m;
+    }
 
     QImageReader reader(path);
     reader.setAutoDetectImageFormat(true);

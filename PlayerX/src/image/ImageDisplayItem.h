@@ -13,6 +13,11 @@
  *     3. 上屏 target 矩形 = 物理像素 / dpr        → 换回逻辑像素给 QPainter
  *     4. **关闭** SmoothPixmapTransform，保证 1:1 贴图不再被二次插值
  *
+ * 显示尺寸策略（默认）：
+ *   图片按原始尺寸 1:1 显示，不自动放大铺满视图；仅当图片物理像素超过
+ *   视图可用物理像素时才按比例自适应缩小（fitScale 上限 1.0）。
+ *   用户主动缩放（imgScale）在此基础之上叠加。
+ *
  * 渲染质量策略（renderMode）：
  *   "standard"（默认，物理像素级）：
  *       整数倍放大 → nearest-neighbor 块复制（零插值，严格物理像素）
@@ -142,8 +147,13 @@ public:
         const int fitH = swapped ? iw : ih;
 
         // ③ fitScale（物理像素域）× 用户缩放
-        const double fitScale = std::min(double(areaW) / double(fitW),
-                                         double(areaH) / double(fitH));
+        //    默认按原尺寸 1:1 显示（fitScale=1.0，不允许自动放大铺满视图）；
+        //    仅当图片物理尺寸超过视图可用物理像素时，才按比例自适应缩小。
+        //    上限钳到 1.0 —— 小图保持原始像素不被拉伸变糊，也符合物理像素
+        //    级渲染的清晰度要求；用户主动缩放仍由 m_imgScale 叠加生效。
+        const double fitScale = std::min(1.0,
+            std::min(double(areaW) / double(fitW),
+                     double(areaH) / double(fitH)));
         const double actual = fitScale * m_imgScale;
         const int dstW = std::max(1, int(std::round(iw * actual)));
         const int dstH = std::max(1, int(std::round(ih * actual)));
