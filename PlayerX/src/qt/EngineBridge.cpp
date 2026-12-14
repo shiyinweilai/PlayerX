@@ -20,6 +20,23 @@ EngineBridge::EngineBridge(QObject* parent)
     : QObject(parent)
     , m_engine(std::make_unique<rb::RBPlayerEngine>())
 {
+    // 音量：有上次记录则恢复上次大小，否则用默认 10%。
+    // QSettings 与仓库内其它 Bridge 同款（"PlayerX" 组织 / "EngineBridge" 应用）。
+    QSettings s(QStringLiteral("PlayerX"), QStringLiteral("EngineBridge"));
+    const QVariant savedVol = s.value(QString::fromLatin1(kAudioVolumeKey));
+    if (savedVol.isValid()) {
+        bool ok = false;
+        double v = savedVol.toDouble(&ok);
+        if (ok) m_audioVolume = std::clamp(v, 0.0, 1.0);
+    }
+    // 默认静音：构造时引擎尚无 player，rbSetAudioMuted 是空循环；
+    // 真正生效靠每个新建 player 的内核初始静音（rb_audio_player.cpp）。
+    // 这里仍下发一次，保证语义一致且后续路径统一。
+    if (m_engine) {
+        m_engine->rbSetAudioMuted(m_audioMuted);
+        m_engine->rbSetAudioVolume(m_audioVolume);
+    }
+
     // ~60Hz tick：推进主时钟 + 通知所有 provider 重绘
     m_timer.setInterval(16);
     connect(&m_timer, &QTimer::timeout, this, &EngineBridge::onTick);
@@ -94,6 +111,9 @@ void EngineBridge::setAudioVolume(double v) {
     double nv = std::clamp(v, 0.0, 1.0);
     if (std::abs(nv - m_audioVolume) < 1e-6) return;
     m_audioVolume = nv;
+    // 记住用户本次设置的音量，下次启动恢复（默认静音不变）
+    QSettings s(QStringLiteral("PlayerX"), QStringLiteral("EngineBridge"));
+    s.setValue(QString::fromLatin1(kAudioVolumeKey), nv);
     if (m_engine) m_engine->rbSetAudioVolume(nv);
     emit audioVolumeChanged();
 }
@@ -536,6 +556,13 @@ void EngineBridge::onTick() {
 
     if (cnt != m_lastFileCount) {
         m_lastFileCount = cnt;
+        // 新建的 player 在 rbInit 里用的是内核默认静音/音量，这里补下发
+        // Bridge 当前状态（含 QSettings 恢复的上次音量），覆盖所有文件管理
+        // 入口（openFiles / addFile / replaceAt），保证默认值一致。
+        if (cnt > 0 && m_engine) {
+            m_engine->rbSetAudioMuted(m_audioMuted);
+            m_engine->rbSetAudioVolume(m_audioVolume);
+        }
         emit fileCountChanged();
         emit filesChanged();
     }

@@ -31,7 +31,7 @@ bool RBAudioPlayer::rbInit(RBDemuxer* demuxer) {
     rbClose();
     if (!demuxer) return false;
     m_userVolume.store(kDefaultVolume);
-    m_muted.store(false);
+    m_muted.store(true);
     m_outputEnabled.store(false);
     m_flushReq.store(false);
     m_seekInProgress.store(false);
@@ -93,7 +93,9 @@ bool RBAudioPlayer::rbInit(RBDemuxer* demuxer) {
     }
     m_sink = new QAudioSink(dev, fmt, this);
     m_sink->setBufferSize(64 * 1024);
-    m_sink->setVolume(kDefaultVolume);
+    // 初始音量统一走 rbApplyVolume：默认静音时设备音量置 0，
+    // 直接 setVolume(kDefaultVolume) 会让新打开的 player 先漏出声音。
+    rbApplyVolume();
     m_io = m_sink->start();
     if (!m_io) {
         std::cerr << "[RBAudio] QAudioSink start 失败" << std::endl;

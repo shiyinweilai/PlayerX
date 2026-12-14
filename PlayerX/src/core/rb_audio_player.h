@@ -111,7 +111,7 @@ private:
     std::thread             m_decodeThread;
     std::atomic<bool>       m_running{false};
     std::atomic<bool>       m_outputEnabled{false};
-    std::atomic<bool>       m_muted{false};
+    std::atomic<bool>       m_muted{true};
     std::atomic<bool>       m_flushReq{false};
     std::atomic<bool>       m_seekInProgress{false}; // seek 期间挂起音频解码线程
     std::atomic<double>     m_clock{0.0};   // 视频主时钟（秒）
@@ -128,8 +128,8 @@ private:
     // 输出格式固定
     static constexpr int    kOutSampleRate = 44100;
     static constexpr int    kOutChannels   = 2;
-    // 默认音量 30%（QAudioSink 线性音量）；EngineBridge 显示值同源
-    static constexpr qreal  kDefaultVolume = 0.30;
+    // 默认音量 10%（QAudioSink 线性音量）；EngineBridge 显示值同源
+    static constexpr qreal  kDefaultVolume = 0.10;
 };
 
 } // namespace rb

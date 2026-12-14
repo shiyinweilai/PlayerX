@@ -17,6 +17,7 @@
 #include <QUrl>
 #include <QTimer>
 #include <QVariantMap>
+#include <QSettings>
 #include <memory>
 
 namespace rb {
@@ -230,8 +231,11 @@ private:
     double  m_lastSpeed{1.0};
 
     // 音频（最小可用版本）
-    bool    m_audioMuted{false};
-    double  m_audioVolume{0.30};
+    // 默认静音；音量默认 10%，若 QSettings 存有上次值则恢复上次大小。
+    bool    m_audioMuted{true};
+    double  m_audioVolume{0.10};
+
+    static constexpr const char* kAudioVolumeKey = "audio/volume";
 
     // 全局视图变换（缩放 / 平移），所有路同步生效
     double  m_viewZoom{1.0};
