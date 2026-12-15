@@ -161,6 +161,11 @@ private:
     // 这样可以避开"基于 PTS/duration 推算帧号"在 B 帧 / VFR / PTS 偏移下的跳变。
     void rbUpdateFrameIndex(double newPts);
 
+    // 裸码流无容器 PTS 时，按「显示帧序 × 帧时长」合成规整伪 PTS（秒）。
+    // rawPts 有效（≠ AV_NOPTS_VALUE）时原样按 time_base 换算，与 MP4 路径一致。
+    // noPts 输出参数：本帧是否处于裸流合成模式。
+    double rbFramePtsSeconds(int64_t rawPts, bool* noPts = nullptr);
+
     // 后退一帧专用：从已 seek 后的帧队列里持续解码，找到"PTS 严格小于 curPts 的
     // 最大 PTS 帧"作为目标。VFR / PTS 不等距 / GOP 边界等场景下比 fd 估算更鲁棒。
     // curPts: 当前帧的 PTS（秒），辅助函数会找到比它严格小的"最近一帧"。
@@ -185,6 +190,17 @@ private:
     // 当前显示帧的连续序号（按显示顺序 0,1,2,…），由 rbUpdateFrameIndex 维护。
     // 对应 rbCurrentFrameNum() 的返回值；不再用 pts/duration 推算。
     int64_t                       m_displayFrameIndex{0};
+
+    // ── 裸码流（AnnexB/OBU，无容器时间戳）兼容 ──────────────────────────
+    // 裸 HEVC/AV1 等 .stream 文件没有容器，FFmpeg 解出的 AVFrame 的
+    // best_effort_timestamp 恒为 AV_NOPTS_VALUE（ffprobe 显示 pts=N/A），
+    // 且容器 time_base 常为 1/1200000 之类的极小值、duration=N/A。
+    // 旧逻辑在这种帧上用 "m_currentFramePts + av_q2d(time_base)" 作伪 PTS，
+    // 每帧只推进 ~1e-6 秒，而主时钟按真实时间推进 → 每帧都被判定"到时间"
+    // 立即弹出，各路按各自解码速度疯狂累加帧号（多路帧号发散的根因）。
+    // 裸流模式下改为按「显示帧序 × 帧时长」合成规整伪 PTS，与 MP4 的
+    // 等距 PTS 同构，帧号直接用帧序，从根上保证多路锁步。
+    std::atomic<bool>             m_noPtsStream{false};
 
     // 播放时钟
     // 注意：所有这些字段会被「主线程（rbPlay/rbPause/rbSeekTo/rbSetSpeed）」

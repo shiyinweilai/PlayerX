@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 # 应用版本号：单点维护处。会通过 APP_VERSION_STR 注入到 C++（Updater 用作
 # currentVersion）和 QML（关于对话框 / 更新弹窗显示）。
 # 发新版本时只改这一行，不要在源码里另写硬编码版本。
-project(PlayerX VERSION 3.1.20 LANGUAGES CXX C)
+project(PlayerX VERSION 3.2.0 LANGUAGES CXX C)
 
 # 在 macOS 上启用 Objective-C++（用于 ScreenProbe 直接调用 NSScreen / 注册
 # NSApplicationDidChangeScreenParametersNotification —— 绕开 Qt screen 子系统
@@ -394,6 +394,12 @@ elseif(WIN32)
             "&& ninja -C build-static-win")
     endif()
     target_link_libraries(PlayerX PRIVATE
+        # AVIF 图片解码（图片分析模块）：llvm-mingw 交叉编译的 libavif + libyuv，
+        # 解码后端复用下面的 mingw 版 libdav1d.a（标准 dav1d API）。
+        # 静态库单向解析：libavif 引用 dav1d_*/libyuv 符号，必须排在它们之前。
+        # 与 macOS 版一样随仓库放在 third_party，避免外部 libAVIF 仓库变动。
+        ${RB_AVIF_DIR}/win/libavif.a
+        ${RB_AVIF_DIR}/win/libyuv.a
         ${CMAKE_SOURCE_DIR}/build/deps/dav1d/build-static-win/src/libdav1d.a
         ws2_32 bcrypt secur32 crypt32 ncrypt winmm
         # DwmSetWindowAttribute（WinTitleBar.cpp 深色标题栏）

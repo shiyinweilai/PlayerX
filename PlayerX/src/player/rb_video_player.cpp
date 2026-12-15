@@ -61,6 +61,10 @@ bool RBVideoPlayer::rbOpen(const std::string& filePath) {
     m_videoTimeBase = m_demuxer->rbVideoTimeBase();
     m_currentTime.store(0.0);
     m_seekPending.store(false);
+    // 裸码流判定：无容器时长（duration=N/A → 0）时，帧通常也没有容器 PTS。
+    // 用「首帧是否有有效时戳」在 rbGetCurrentFrame 里最终确认，这里先置候选，
+    // 避免仅凭扩展名/时长误判（有些无时长容器仍有 PTS）。
+    m_noPtsStream = (m_duration <= 0.0);
     m_state.store(RBPlayerState::Ready);
 
     // restart 队列（rbClose 会 stop 队列，必须先 restart 才能正常 push/pop）
@@ -135,6 +139,7 @@ void RBVideoPlayer::rbClose() {
     m_playStartPts.store(0.0);
     m_seekPending.store(false);
     m_displayFrameIndex = 0;
+    m_noPtsStream = false;
     fprintf(stderr, "[RBVP-CLOSE] done\n");
 }
 void RBVideoPlayer::rbPlay() {
@@ -312,13 +317,12 @@ AVFrame* RBVideoPlayer::rbGetCurrentFrame() {
             break;
         }
 
-        // 计算帧的 PTS（秒）
+        // 计算帧的 PTS（秒）。裸码流无容器时戳时由 rbFramePtsSeconds 按帧序
+        // 合成规整伪 PTS（详见该函数说明），避免用 1/1200000 的 time_base 当帧增量。
         int64_t rawPts = (next->best_effort_timestamp != AV_NOPTS_VALUE)
                        ? next->best_effort_timestamp
                        : next->pts;
-        double framePts = (rawPts != AV_NOPTS_VALUE)
-            ? rawPts * av_q2d(m_videoTimeBase)
-            : m_currentFramePts + av_q2d(m_videoTimeBase);
+        double framePts = rbFramePtsSeconds(rawPts);
 
         if (m_seekPending.load() && !gotFrame) {
             // seek 后第一帧到达：
@@ -789,7 +793,29 @@ int64_t RBVideoPlayer::rbCurrentFrameNum() const {
     return m_displayFrameIndex;
 }
 
+double RBVideoPlayer::rbFramePtsSeconds(int64_t rawPts, bool* noPts) {
+    if (rawPts != AV_NOPTS_VALUE) {
+        if (noPts) *noPts = false;
+        // 该帧有真实容器时戳 → 关闭裸流合成模式（回到 MP4 既有逻辑）
+        m_noPtsStream = false;
+        return rawPts * av_q2d(m_videoTimeBase);
+    }
+    // 无容器时戳：裸码流（AnnexB/OBU）。以已显示帧序 × 帧时长合成规整伪 PTS，
+    // 与 MP4 的等距 PTS 同构；绝不用 time_base（常为 1/1200000，约 1e-6 秒）
+    // 当帧增量，否则主时钟一推进就把所有帧判定为"到时间"全部弹出。
+    if (noPts) *noPts = true;
+    m_noPtsStream = true;
+    return static_cast<double>(m_displayFrameIndex) * rbFrameDuration();
+}
+
 void RBVideoPlayer::rbUpdateFrameIndex(double newPts) {
+    // 裸码流无 PTS 模式：帧号严格按显示序自增，不做任何 PTS 重校准
+    // （伪 PTS 本身就是帧序 × 帧时长，PTS·fps 恒等于帧序，重校准只会引入误差）。
+    if (m_noPtsStream) {
+        // 首帧序号保持 0（与 MP4 的 PTS·fps 起始口径一致），之后严格 +1。
+        if (m_currentFrame) m_displayFrameIndex += 1;
+        return;
+    }
     // 在替换 m_currentFrame 之前调用：根据 newPts 与当前帧 PTS 的差更新序号。
     if (!m_currentFrame) {
         // 首帧：用 PTS·fps 估算起始序号（容器 start_time 不为 0 时也能对）。
