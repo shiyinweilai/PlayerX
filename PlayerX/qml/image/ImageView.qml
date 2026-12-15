@@ -527,9 +527,15 @@ Item {
                                                 text: modelData.value; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight
                                                 color: {
                                                     if (modelData.label === "ICC Profile" && imageView._probeData.hasICC) return "#7eb0ff"
-                                                    if (modelData.label === "色彩范围" && imageView._probeData.colorRange) return "#6fcf97"
+                                                    if (modelData.label === "色彩范围") {
+                                                        if (imageView._probeData.colorRange === "Full Range") return "#6fcf97"
+                                                        if (imageView._probeData.colorRange === "Limited Range") return "#e8a04a"
+                                                        return "#c8c8d0"
+                                                    }
                                                     if (modelData.label === "Alpha") return imageView._probeData.hasAlpha ? "#e8c84a" : "#8a8a8e"
                                                     if (modelData.label === "原色" && imageView._probeData.primaries && imageView._probeData.primaries !== "—" && imageView._probeData.primaries !== "Custom") return "#7ee0d0"
+                                                    if (modelData.label === "色彩空间" && imageView._probeData.colorSpace && imageView._probeData.colorSpace !== "—") return "#7ee0d0"
+                                                    if (modelData.label === "传输函数" && imageView._probeData.gamma && imageView._probeData.gamma !== "—") return "#7ee0d0"
                                                     return "#c8c8d0"
                                                 }
                                             }
@@ -730,6 +736,23 @@ Item {
                                 text: {
                                     const _ = imageView.globalVer
                                     return (imageView.effectiveSlot + 1) + "/" + ImageBridge.slotCount + "  ←→切换"
+                                }
+                            }
+                            // 动图帧号：内联小号、信息条同行最右侧、随 C 键统一显隐，
+                            // 格式 #当前帧/总帧（curFrame 为 0-based，显示时 +1）。
+                            // 仅当前 slot 是动图时出现；切帧由 ImageBridge.frameChanged
+                            // 递增 globalVer 驱动重取，无需额外绑定。
+                            Rectangle {
+                                visible: imageView.slotActive && ImageBridge.isAnimation(imageView.effectiveSlot)
+                                Layout.preferredWidth: 1; Layout.preferredHeight: 12; color: "#55ffffff"
+                            }
+                            Text {
+                                visible: imageView.slotActive && ImageBridge.isAnimation(imageView.effectiveSlot)
+                                color: "#7ec8ff"; font.pixelSize: 11; font.bold: true
+                                text: {
+                                    const _ = imageView.globalVer
+                                    const s = imageView.effectiveSlot
+                                    return "#" + (ImageBridge.currentFrame(s) + 1) + "/" + ImageBridge.frameCount(s)
                                 }
                             }
                         }
@@ -1372,6 +1395,41 @@ Item {
                 }
             }
         }
+
+        // ── 缩放倍数悬浮提示 ──────────────────────────────────────────
+        // 位置：画面区内嵌、左上角信息条下方（不占顶部、不遮挡底部工具栏）。
+        // 仅在缩放操作发生时短暂出现，1.2s 后自动淡出，风格对齐 YUV zoomChip：
+        // 半透明深色圆角 + 等宽字体亮色百分比。
+        Rectangle {
+            id: zoomHintChip
+            anchors.left: mainDisplay.left
+            anchors.top: mainDisplay.top
+            anchors.leftMargin: 8
+            anchors.topMargin: 34
+            z: 40
+            width: zoomHintText.implicitWidth + 16
+            height: 24
+            radius: 5
+            color: "#cc1a1a22"
+            border.color: "#3a3a4a"
+            border.width: 1
+            opacity: imageView.zoomHintVisible ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: 160 } }
+            Text {
+                id: zoomHintText
+                anchors.centerIn: parent
+                text: {
+                    const pct = imageView.zoomHintScale * 100
+                    return (Math.abs(pct - Math.round(pct)) < 0.5
+                            ? Math.round(pct) : pct.toFixed(0)) + "%"
+                }
+                color: "#e8e8ec"
+                font.pixelSize: 11
+                font.bold: true
+                font.family: "Menlo, Monaco, Courier New, monospace"
+            }
+        }
     }
 
     // ── 文件 / 文件夹对话框 ──
@@ -1501,6 +1559,9 @@ Item {
         var nt = {}; nt[slot] = entry
         imageView._transforms = Object.assign({}, t, nt)
         imageView._transformVer++
+        // 所有缩放入口（单路按钮 / 滚轮 / 重置 / 全局 All）统一在此触发悬浮倍数，
+        // 无需逐个调用点补代码。
+        if (key === "scale") imageView._showZoomHint(slot)
     }
     function _zoomIn(slot)  { imageView._ensureTransform(slot); var t = imageView._transforms[slot]; imageView._setTransform(slot, "scale", Math.min(8.0, t.scale * 1.25)) }
     function _zoomOut(slot) { imageView._ensureTransform(slot); var t = imageView._transforms[slot]; imageView._setTransform(slot, "scale", Math.max(0.1, t.scale / 1.25)) }
@@ -1546,6 +1607,25 @@ Item {
 
     // ── 变换版本号（驱动 QML 绑定刷新）──
     property int _transformVer: 0
+
+    // ── 缩放倍数悬浮提示 ──────────────────────────────────────────
+    // 仅在缩放操作发生时短暂出现，约 1.2s 后自动淡出；不常驻、不占顶部。
+    // 数值口径与 _transforms[slot].scale 一致（1.0 = 原始尺寸），所以 1.0
+    // 显示为 "100%"，向上缩放显示 ">100%"，向下显示 "<100%"。
+    property real zoomHintScale: 1.0
+    property bool zoomHintVisible: false
+    function _showZoomHint(slot) {
+        const t = imageView._getTransform(slot)
+        imageView.zoomHintScale = t.scale
+        imageView.zoomHintVisible = true
+        zoomHintTimer.restart()
+    }
+    Timer {
+        id: zoomHintTimer
+        interval: 1200
+        repeat: false
+        onTriggered: imageView.zoomHintVisible = false
+    }
 
     function _onFileClicked(idx, modifiers) {
         if (idx < 0 || idx >= imageView.pendingFiles.length) return

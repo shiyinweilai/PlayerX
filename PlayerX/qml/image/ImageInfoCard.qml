@@ -215,15 +215,20 @@ Rectangle {
             Repeater {
                 model: slotActive ? [
                     { label: "色彩类型", value: info.colorType || "—", color: "#c8c8d0" },
-                    { label: "色彩空间", value: info.colorSpace || "—", color: "#c8c8d0" },
+                    { label: "色彩空间", value: info.colorSpace || "—",
+                      color: (info.colorSpace && info.colorSpace !== "—") ? "#7ee0d0" : "#c8c8d0" },
                     { label: "ICC Profile", value: info.iccProfile || "—",
                       color: info.hasICC ? "#7eb0ff" : "#c8c8d0" },
                     { label: "原色", value: info.primaries || "—",
                       color: (info.primaries && info.primaries !== "—" && info.primaries !== "Custom") ? "#7ee0d0" : "#c8c8d0" },
                     { label: "白点", value: info.whitePoint || "—", color: "#c8c8d0" },
-                    { label: "传输函数", value: info.gamma || "—", color: "#c8c8d0" },
+                    { label: "传输函数", value: info.gamma || "—",
+                      color: (info.gamma && info.gamma !== "—") ? "#7ee0d0" : "#c8c8d0" },
+                    // 色彩范围：编解码里 limited/full 搞错是经典坑，两者分色区分，
+                    // Full 绿（常规）、Limited 橙（需注意 range 转换），未检出为灰。
                     { label: "色彩范围", value: info.colorRange || "—",
-                      color: info.colorRange ? "#6fcf97" : "#c8c8d0" },
+                      color: info.colorRange === "Full Range" ? "#6fcf97"
+                             : (info.colorRange === "Limited Range" ? "#e8a04a" : "#c8c8d0") },
                     { label: "Alpha", value: info.hasAlpha ? "有" : "无",
                       color: info.hasAlpha ? "#e8c84a" : "#8a8a8e" }
                 ] : []
@@ -245,27 +250,9 @@ Rectangle {
                     color: "#183a5fc0"; border.color: "#3a5fc0"; border.width: 1
                     Text { id: iccTag; anchors.centerIn: parent; text: "ICC"; color: "#6fa0ff"; font.pixelSize: 9; font.bold: true }
                 }
-                // 色彩范围标签
-                Rectangle {
-                    visible: slotActive && !!info.colorRange
-                    Layout.preferredWidth: crTag.implicitWidth + 12; Layout.preferredHeight: 16; radius: 3
-                    color: "#183a8a3a"; border.color: "#3a8a5a"; border.width: 1
-                    Text { id: crTag; anchors.centerIn: parent; text: "Full Range"; color: "#6fcf97"; font.pixelSize: 9; font.bold: true }
-                }
-                // Alpha 标签
-                Rectangle {
-                    visible: slotActive && !!info.hasAlpha
-                    Layout.preferredWidth: alphaTag.implicitWidth + 12; Layout.preferredHeight: 16; radius: 3
-                    color: "#18c89a3a"; border.color: "#c8a23a"; border.width: 1
-                    Text { id: alphaTag; anchors.centerIn: parent; text: "Alpha"; color: "#e8c84a"; font.pixelSize: 9; font.bold: true }
-                }
-                // 无 Alpha 标签
-                Rectangle {
-                    visible: slotActive && !info.hasAlpha
-                    Layout.preferredWidth: noAlphaTag.implicitWidth + 12; Layout.preferredHeight: 16; radius: 3
-                    color: "#18404044"; border.color: "#404044"; border.width: 1
-                    Text { id: noAlphaTag; anchors.centerIn: parent; text: "No Alpha"; color: "#8a8a8e"; font.pixelSize: 9 }
-                }
+                // 色彩范围不再重复放标签：上方「色彩与 ICC」组的色彩范围行
+                // 已有绿色数值标记（Full Range / Limited Range），一处足够。
+                // Alpha 同理，只保留行内的有色标记。
                 Item { Layout.fillWidth: true }
             }
 

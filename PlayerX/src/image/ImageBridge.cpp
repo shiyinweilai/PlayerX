@@ -3,6 +3,7 @@
  */
 #include "ImageBridge.h"
 #include "rb_avif_decoder.h"
+#include <avif/avif.h>
 
 #include <QImage>
 #include <QImageReader>
@@ -532,6 +533,12 @@ QVariantMap ImageBridge::probePath(const QString& path) const {
         m["dpiX"] = 72;
         m["dpiY"] = 72;
         m["frameCount"] = p.frameCount;
+        // 色彩范围：真实读 AV1 序列的 yuvRange，而不是假设 Full Range。
+        // limited 显示为 "Limited Range"（不显示 Full Range 标签）。
+        if (p.yuvRange == AVIF_RANGE_FULL)
+            m["colorRange"] = QStringLiteral("Full Range");
+        else if (p.yuvRange == AVIF_RANGE_LIMITED)
+            m["colorRange"] = QStringLiteral("Limited Range");
         return m;
     }
 

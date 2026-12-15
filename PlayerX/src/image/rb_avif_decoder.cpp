@@ -151,6 +151,11 @@ RBAvifProbe rbProbeAvif(const QString& path) {
     probe.frameCount = std::max(1, decoder->imageCount);
     probe.width  = static_cast<int>(decoder->image->width);
     probe.height = static_cast<int>(decoder->image->height);
+    // AV1 序列的 YUV 色彩范围（limited/full）。avifDecoderParse 后
+    // decoder->image 已带该字段；libavif 的 avifImageYUVToRGB 内部会按它做
+    // limited<->full 转换，输出 RGB 始终是 full range，但这里把容器真实值
+    // 暴露给「图片信息」面板，避免把"Full Range"当成假设写死。
+    probe.yuvRange = static_cast<int>(decoder->image->yuvRange);
     avifDecoderDestroy(decoder);
     return probe;
 }

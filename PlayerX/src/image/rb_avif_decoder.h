@@ -38,8 +38,8 @@ QImage rbDecodeAvif(const QString& path);
 QVector<RBAvifFrame> rbDecodeAvifAnim(const QString& path);
 
 // 轻量探测：只读容器拿帧数与首帧尺寸，不做逐帧像素解码（probe 用）。
-// 返回 {frameCount, width, height}，失败 frameCount=0。
-struct RBAvifProbe { int frameCount = 0; int width = 0; int height = 0; };
+// yuvRange: AVIF_RANGE_LIMITED=0 / AVIF_RANGE_FULL=1 / -1=未知。
+struct RBAvifProbe { int frameCount = 0; int width = 0; int height = 0; int yuvRange = -1; };
 RBAvifProbe rbProbeAvif(const QString& path);
 
 } // namespace rb
