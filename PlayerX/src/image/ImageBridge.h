@@ -69,6 +69,13 @@ public:
     // 返回当前帧 QImage（动图播放中随帧推进变化）
     Q_INVOKABLE QImage image(int slot) const;
 
+    // ── Alpha 分离视图 ────────────────────────────────────────────
+    // 把当前帧的 alpha 通道单独抽成一张不透明灰度图：
+    //   R=G=B=A，A=255（白=完全不透明，黑=完全透明）。
+    // 与 image() 同尺寸同帧，供 QML 侧切换 ImageDisplayItem.image 用；
+    // 源图无 alpha 通道（如 Format_RGB32）时返回空 QImage，QML 侧负责禁用入口。
+    Q_INVOKABLE QImage alphaImage(int slot) const;
+
     // ── 动图播放控制 ─────────────────────────────────────────────
     // 是否动图（帧数 > 1）
     Q_INVOKABLE bool isAnimation(int slot) const;

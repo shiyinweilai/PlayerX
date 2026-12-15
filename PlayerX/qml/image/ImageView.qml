@@ -82,6 +82,23 @@ Item {
     }
     readonly property bool slotActive: ImageBridge.slotCount > 0 && ImageBridge.hasFile(effectiveSlot)
     property int globalVer: 0
+
+    // ── Alpha 分离视图 ────────────────────────────────────────────
+    // 开启后所有显示组件改取 ImageBridge.alphaImage(slot)（不透明灰度图，
+    // 白=不透明、黑=透明），关闭时回到原图。仅当前 slot 有 alpha 通道时可开启。
+    property bool alphaView: false
+    readonly property bool alphaAvailable: {
+        const _ = globalVer
+        return slotActive && !!ImageBridge.imageInfo(effectiveSlot).hasAlpha
+    }
+    // 所有显示组件的 image 绑定统一走这里，避免每个布局各写一份切换逻辑。
+    function _slotImage(slot) {
+        const _ = globalVer
+        if (!ImageBridge.hasFile(slot)) return undefined
+        return alphaView ? ImageBridge.alphaImage(slot) : ImageBridge.image(slot)
+    }
+    // 换文件 / 关闭 slot 后若已无 alpha，自动退出 Alpha 视图，避免显示空白。
+    onAlphaAvailableChanged: { if (!alphaAvailable) alphaView = false }
     Connections {
         target: ImageBridge
         function onSlotCountChanged() { imageView.globalVer++ }
@@ -616,8 +633,7 @@ Item {
                         id: singleImg
                         anchors.fill: parent
                         image: {
-                            const _ = imageView.globalVer
-                            return imageView.slotActive ? ImageBridge.image(imageView.effectiveSlot) : undefined
+                            return imageView.slotActive ? imageView._slotImage(imageView.effectiveSlot) : undefined
                         }
                         panX: singleRoot._t ? singleRoot._t.panX : 0
                         panY: singleRoot._t ? singleRoot._t.panY : 0
@@ -693,6 +709,16 @@ Item {
                                     const _ = imageView.globalVer
                                     return imageView.slotActive ? (ImageBridge.filePath(imageView.effectiveSlot) || "—") : "—"
                                 } }
+                            // Alpha 分离视图状态标记（开启时明确提示当前不是原图）
+                            Rectangle {
+                                visible: imageView.alphaView
+                                Layout.preferredWidth: 1; Layout.preferredHeight: 12; color: "#55ffffff"
+                            }
+                            Text {
+                                visible: imageView.alphaView
+                                color: "#e8c84a"; font.pixelSize: 11; font.bold: true
+                                text: "◐ Alpha 通道"
+                            }
                             // 轮播模式：显示当前位置和总数
                             Rectangle {
                                 visible: imageView.layoutMode === "carousel" && ImageBridge.slotCount > 1
@@ -816,8 +842,7 @@ Item {
                                 id: gridImg
                                 anchors.fill: parent
                                 image: {
-                                    const _ = imageView.globalVer
-                                    return ImageBridge.image(index)
+                                    return imageView._slotImage(index)
                                 }
                                 panX: gridCell._t ? gridCell._t.panX : 0
                                 panY: gridCell._t ? gridCell._t.panY : 0
@@ -991,8 +1016,7 @@ Item {
                                 ImageDisplayItem {
                                     anchors.fill: parent
                                     image: {
-                                        const _ = imageView.globalVer
-                                        return ImageBridge.image(hCell.index)
+                                        return imageView._slotImage(hCell.index)
                                     }
                                     panX: hCell._t ? hCell._t.panX : 0
                                     panY: hCell._t ? hCell._t.panY : 0
@@ -1082,12 +1106,10 @@ Item {
                         id: sliderImg
                         anchors.fill: parent
                         leftImage: {
-                            const _ = imageView.globalVer
-                            return ImageBridge.image(0)
+                            return imageView._slotImage(0)
                         }
                         rightImage: {
-                            const _ = imageView.globalVer
-                            return ImageBridge.image(1)
+                            return imageView._slotImage(1)
                         }
                         splitRatio: imageView.splitRatio
                         renderMode: imageView.renderMode
@@ -1271,11 +1293,43 @@ Item {
                         MouseArea { id: aFlipHMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                             onClicked: imageView._flipHAll() } }
                     // 垂直翻转（所有通道）
-                    Rectangle { width: 28; height: 22; radius: 3; color: aFlipVMa.containsMouse ? "#803a3a3d" : "#80252528"
+                    Rectangle { width: 28; height: 22; radius: 3
+                        color: aFlipVMa.containsMouse ? "#803a3a3d" : "#80252528"
                         border.color: "#803a3a44"; border.width: 1
                         Text { anchors.centerIn: parent; text: "⇅"; color: "#ccc"; font.pixelSize: 12 }
                         MouseArea { id: aFlipVMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                             onClicked: imageView._flipVAll() } }
+                    // 分隔
+                    Rectangle {
+                        visible: imageView.alphaAvailable
+                        width: 1; height: 14; color: "#33ffffff"; anchors.verticalCenter: parent.verticalCenter
+                    }
+                    // Alpha 分离视图（仅当当前图片含 alpha 通道时出现）
+                    // 开启后画面切到"仅 Alpha 灰度图"：白=不透明、黑=透明，
+                    // 便于单独检查透明区域边缘/蒙版，不影响缩放、旋转、滑动对比等变换。
+                    Rectangle {
+                        visible: imageView.alphaAvailable
+                        width: 62; height: 22; radius: 3
+                        color: imageView.alphaView
+                               ? "#802a5fc0"
+                               : (alphaViewMa.containsMouse ? "#803a3a3d" : "#80252528")
+                        border.color: imageView.alphaView ? "#7eb0ff" : "#803a3a44"; border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: imageView.alphaView ? "◐ Alpha" : "◑ Alpha"
+                            color: imageView.alphaView ? "#fff" : "#e8c84a"
+                            font.pixelSize: 11
+                        }
+                        ToolTip.visible: alphaViewMa.containsMouse
+                        ToolTip.delay: 400
+                        ToolTip.text: imageView.alphaView
+                                      ? "当前显示 Alpha 通道，点击返回原图"
+                                      : "单独查看 Alpha 通道（白=不透明，黑=透明）"
+                        MouseArea {
+                            id: alphaViewMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: imageView.alphaView = !imageView.alphaView
+                        }
+                    }
                 }
 
                 // 清空按钮

@@ -433,6 +433,30 @@ QImage ImageBridge::image(int slot) const {
     return m_slots[slot].img;
 }
 
+QImage ImageBridge::alphaImage(int slot) const {
+    if (!hasFile(slot)) return {};
+    const QImage src = m_slots[slot].img;
+    if (src.isNull() || !src.hasAlphaChannel()) return {};
+
+    // 统一到 ARGB32（非预乘）再逐像素读 alpha，避免预乘格式下 RGB 被 alpha 污染。
+    // 输出 Format_RGB32：RGB=灰度值，隐式 alpha=255，不透明灰度图。
+    const QImage a = (src.format() == QImage::Format_ARGB32)
+                         ? src
+                         : src.convertToFormat(QImage::Format_ARGB32);
+    if (a.isNull()) return {};
+
+    QImage out(a.width(), a.height(), QImage::Format_RGB32);
+    for (int y = 0; y < a.height(); ++y) {
+        const QRgb* srow = reinterpret_cast<const QRgb*>(a.constScanLine(y));
+        QRgb* drow = reinterpret_cast<QRgb*>(out.scanLine(y));
+        for (int x = 0; x < a.width(); ++x) {
+            const int v = qAlpha(srow[x]);
+            drow[x] = qRgb(v, v, v);
+        }
+    }
+    return out;
+}
+
 // ── 动图播放控制 ──────────────────────────────────────────────────
 bool ImageBridge::isAnimation(int slot) const {
     return hasFile(slot) && m_slots[slot].animFrames.size() > 1;

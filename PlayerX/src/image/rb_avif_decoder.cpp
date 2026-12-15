@@ -48,6 +48,28 @@ static QImage frameToQImage(const avifImage* image) {
                     rgb.pixels + static_cast<size_t>(y) * rgb.rowBytes,
                     static_cast<size_t>(w) * 4);
     }
+    // avifRGBImageSetDefaults 默认 rgb.alphaPlane = nullptr，
+    // avifImageYUVToRGB 不会往 BGRA 的 A 字节写 alpha（分配内存也不清零），
+    // 结果 QImage 虽有 Format_ARGB32 却整张全透明。这里直接从源 alphaPlane
+    // 逐像素回填 A 字节，供「单独查看 Alpha 通道」与正常合成使用。
+    if (hasAlpha && image->alphaPlane) {
+        const uint32_t depth = image->depth;
+        const uint32_t maxV = (depth >= 8 && depth <= 16) ? ((1u << depth) - 1u) : 255u;
+        for (int y = 0; y < h; ++y) {
+            QRgb* drow = reinterpret_cast<QRgb*>(out.scanLine(y));
+            const uint8_t* arow = image->alphaPlane + static_cast<size_t>(y) * image->alphaRowBytes;
+            for (int x = 0; x < w; ++x) {
+                uint32_t a;
+                if (depth > 8) {
+                    const uint16_t* a16 = reinterpret_cast<const uint16_t*>(arow);
+                    a = (uint32_t(a16[x]) * 255u + maxV / 2) / maxV;
+                } else {
+                    a = arow[x];
+                }
+                drow[x] = (drow[x] & 0x00ffffffu) | (std::min(255u, a) << 24);
+            }
+        }
+    }
     avifRGBImageFreePixels(&rgb);
     return out;
 }
