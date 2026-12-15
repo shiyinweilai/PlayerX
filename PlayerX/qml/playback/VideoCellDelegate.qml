@@ -43,6 +43,26 @@ Rectangle {
     // videoArea 上，viewRoot（Main root）上只有透传函数没有该信号）
     property var  videoAreaRef: null
 
+    // 本路视频真实宽高比（width/height），供「画面靠拢」计算 contain 渲染后的
+    // 单侧黑边。用 Connections 跟随 Engine 的 position/files 变化刷新，
+    // 与 VideoInfoBlock.qml 的 refreshInfo() 同一套做法。0 = 未知（不靠拢）。
+    property real _videoAspect: 0
+    function _refreshVideoAspect() {
+        try {
+            var inf = Engine.videoInfoAt(cell.playerIdx)
+            var w = inf ? inf.width : 0
+            var h = inf ? inf.height : 0
+            var a = (w > 0 && h > 0) ? (w / h) : 0
+            if (Math.abs(a - cell._videoAspect) > 1e-4) cell._videoAspect = a
+        } catch (e) { cell._videoAspect = 0 }
+    }
+    Connections {
+        target: Engine
+        function onPositionChanged() { cell._refreshVideoAspect() }
+        function onFileCountChanged() { cell._refreshVideoAspect() }
+    }
+    onPlayerIdxChanged: cell._refreshVideoAspect()
+
     // ─── 翻组被拦截时的窗口提示（纯视觉，不参与任何逻辑）───────────────
     // 触发链：MultiGroupDialog.navigate() 发现本组没评完 → emit unratedBlocked(missing)
     //   → Main 转接 videoArea.flashUnratedChannels(missing)
@@ -163,6 +183,7 @@ Rectangle {
             ratingsDialog: ratingsDialog,
             ratingToast: ratingToast
         })
+        cell._refreshVideoAspect()
     }
     width:  (parent.width  - parent.spacing * (parent.columns - 1)) / Math.max(1, parent.columns)
     height: (parent.height - parent.spacing * (parent.rows    - 1)) / Math.max(1, parent.rows)
@@ -327,6 +348,32 @@ Rectangle {
         width:  _w
         height: _h
         anchors.centerIn: parent
+        // ── 画面靠拢（gatherStrength > 0 时生效）────────────────────────
+        // 关键：未启用手机比例锁定时 videoBox 是铺满整个 cell 的（_w=cell.width），
+        // 画面"居中留黑边"发生在 VideoFrameProvider 内部的 contain 渲染里，
+        // 所以不能用 (cell.width - videoBox.width) 算黑边（恒为 0，靠拢无效）。
+        // 正确口径：视频真实宽高比 vAspect = width/height，则 contain 渲染宽
+        //   renderW = min(videoBox.width, videoBox.height * vAspect)
+        // 单侧黑边 slack = (videoBox.width - renderW)/2；这里按本 cell 所在列
+        // 相对网格水平中心的位置，把整个 videoBox（含锚定它的 HUD）朝中心平移
+        // slack × 强度。强度 1 时相邻画面仅剩 grid.spacing 的间隙。
+        // 只动水平位置，不动尺寸/比例/布局；所有通道用同一强度联动。
+        readonly property real _gather: (viewRoot && viewRoot.gatherStrength > 0)
+                                        ? Math.min(1, viewRoot.gatherStrength) : 0
+        readonly property int _cols: (videoAreaRef && videoAreaRef.gridCols)
+                                     ? Math.max(1, videoAreaRef.gridCols()) : 1
+        readonly property int _col: (cell.slotIndex % _cols)
+        // 列位置相对中心归一化到 [-1, 1]：左列 -1、右列 +1、中间列 0。
+        readonly property real _bias: (_cols > 1)
+                                      ? (_col - (_cols - 1) / 2) / ((_cols - 1) / 2) : 0
+        // 视频真实宽高比（由 cell 的 Connections 维护 _videoAspect）
+        readonly property real _vAspect: cell._videoAspect
+        readonly property real _renderW: (_vAspect > 0)
+            ? Math.min(videoBox.width, videoBox.height * _vAspect)
+            : videoBox.width
+        // 可平移的最大幅度 = 单侧黑边。
+        readonly property real _slack: Math.max(0, (videoBox.width - _renderW) / 2)
+        anchors.horizontalCenterOffset: -_bias * _slack * _gather
 
         // 锁定态下，由内框绘制选中框（与 cell.border 二选一，避免双层框）
         Rectangle {

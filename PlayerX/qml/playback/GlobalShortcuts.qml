@@ -334,6 +334,14 @@ Shortcut { sequence: "[";       context: Qt.ApplicationShortcut; enabled: Engine
 Shortcut { sequence: "]";       context: Qt.ApplicationShortcut; enabled: Engine.fileCount >= 1
            onActivated: RatingLogic._shiftActive(+1) }
 
+// ── 画面靠拢：Shift+[ / Shift+] 逐级调整 root.gatherStrength（0~1，步长 0.25）──
+// 用 Shift 组合避开上面 [ / ] 的"选中切换上一路/下一路"。
+// 只平移各路 videoBox，不改布局/比例，关闭时行为与改造前完全一致。
+Shortcut { sequence: "Shift+["; context: Qt.ApplicationShortcut
+           onActivated: root.gatherStrength = Math.max(0, root.gatherStrength - 0.25) }
+Shortcut { sequence: "Shift+]"; context: Qt.ApplicationShortcut
+           onActivated: root.gatherStrength = Math.min(1.0, root.gatherStrength + 0.25) }
+
 // ── 多组对比专用快捷键：上组 / 下组。仅在 multiGroupDialog.active 且当前确实有视频时生效。
 // 选用 Ctrl+↑/↓，避免与现有 ←→（快进快退） / "."","（帧步进）冲突。
 Shortcut {

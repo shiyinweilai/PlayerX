@@ -942,6 +942,50 @@ ToolBar {
             }
         }
 
+        // ── 画面靠拢按钮（放在"参考图侧边栏"🖼 按钮右侧）──────────────────
+        // 多路竖屏对比时，画面各自在宽 cell 里 contain 居中，中间出现大片黑边。
+        // 点击循环切换 关闭 → 适度(0.5) → 贴紧(1.0) → 关闭，直接写
+        // root.gatherStrength（VideoCellDelegate 的 videoBox 按视频真实渲染
+        // 宽度算出单侧黑边后整体平移，HUD 跟着一起移动）。
+        // 只平移画面、不改布局/比例；关闭时行为与改造前完全一致。
+        Button {
+            id: gatherBtn
+            Layout.preferredWidth: 44
+            Layout.preferredHeight: 28
+            Layout.alignment: Qt.AlignVCenter
+            hoverEnabled: true
+            readonly property bool _on: root.gatherStrength > 0
+            onClicked: {
+                var s = root.gatherStrength
+                if (s <= 0) root.gatherStrength = 0.5
+                else if (s < 0.999) root.gatherStrength = 1.0
+                else root.gatherStrength = 0
+            }
+            ToolTip.visible: hovered
+            ToolTip.delay: 400
+            ToolTip.text: (root.gatherStrength <= 0)
+                          ? "画面靠拢：关闭（点击开启，压缩多路竖屏之间的黑边）"
+                          : ("画面靠拢：" + (root.gatherStrength >= 0.999 ? "贴紧" : "适度")
+                             + "（点击切换档位）")
+            background: Rectangle {
+                color: gatherBtn.down ? "#4a4a55"
+                      : gatherBtn.hovered ? "#33333a"
+                      : (gatherBtn._on ? "#2a2a32" : "#202024")
+                border.color: gatherBtn._on ? "#0fa085" : "#3a3a42"
+                border.width: 1
+                radius: 5
+            }
+            contentItem: Text {
+                text: (root.gatherStrength <= 0) ? "⇤⇥"
+                    : (root.gatherStrength >= 0.999) ? "⇥⇤" : "⇤·⇥"
+                color: gatherBtn._on ? "#7fe5cc" : "#e8e8ec"
+                font.pixelSize: 13
+                font.bold: true
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
         // ── "更新可用"胶囊按钮（紧邻参考图按钮右侧）──
         // 设计：原本浮在窗口右上角，会遮挡视频画面/控制条；改为常驻在底部
         //       工具栏左侧，与"参考图"切换按钮同行。仅在 Updater.updateAvailable

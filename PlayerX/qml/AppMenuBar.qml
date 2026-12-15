@@ -517,6 +517,41 @@ MenuBar {
             }
         }
 
+        // ── 画面靠拢 ▶ ──（多路竖屏对比时压缩画面之间的黑边，默认关闭）
+        // 黑边是"保持宽高比不失真"的正确结果，所以做成可选开关而非改布局：
+        // 只把各路画面整体朝网格中心平移，不改 cell 尺寸/比例/间距，
+        // 与手机比例锁定、评分、拖拽重排、选中框等既有逻辑完全正交。
+        DarkMenu {
+            title: qsTr("画面靠拢")
+            DarkMenuItem {
+                text: qsTr("关闭（默认）")
+                checked: root.gatherStrength <= 0
+                onTriggered: root.gatherStrength = 0
+            }
+            DarkMenuSeparator {}
+            DarkMenuItem {
+                text: qsTr("适度 (0.5)")
+                checked: Math.abs(root.gatherStrength - 0.5) < 1e-3
+                onTriggered: root.gatherStrength = 0.5
+            }
+            DarkMenuItem {
+                text: qsTr("贴紧 (1.0)")
+                checked: Math.abs(root.gatherStrength - 1.0) < 1e-3
+                onTriggered: root.gatherStrength = 1.0
+            }
+            DarkMenuSeparator {}
+            DarkMenuItem {
+                text: qsTr("逐级靠拢 ( Shift+[ )")
+                enabled: root.gatherStrength < 1.0
+                onTriggered: root.gatherStrength = Math.min(1.0, root.gatherStrength + 0.25)
+            }
+            DarkMenuItem {
+                text: qsTr("逐级散开 ( Shift+] )")
+                enabled: root.gatherStrength > 0
+                onTriggered: root.gatherStrength = Math.max(0, root.gatherStrength - 0.25)
+            }
+        }
+
         // ── 播放速度 ▶ ──（5 个常用档位 + 减速/加速/重置）
         // 同样不用 Repeater，原因同上。
         DarkMenu {

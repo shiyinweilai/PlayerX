@@ -236,6 +236,11 @@ ApplicationWindow {
     function _onTitleBarBlankClick() {
         if (root.currentTab === "play" && root.selectedIdx >= 0)
             root.selectedIdx = -1
+            // 靠拢是手动的临时视图调整，不跨"重新导入 / 翻组"记忆：
+            // 只要文件列表变化，一律回到原来的方式（不靠拢），
+            // 避免上一组 9 路贴紧的状态套到新导入的 2 路上导致画面偏到左侧。
+            // 与上面的 selectedIdx 复位同类，覆盖所有 Engine.openFiles 入口。
+            root.gatherStrength = 0
     }
     property bool rightSidebarOpen: true
     // 启动对比（fileCount 0→N）/ 回到空态（N→0）跃迁前的 fileCount 快照：
@@ -1614,6 +1619,18 @@ ApplicationWindow {
     property real phoneAspectRatio: 0
     property int  phoneFixedWidth: 0    // 0=未启用固定尺寸
     property int  phoneFixedHeight: 0   // 0=未启用固定尺寸
+
+    // ─── 画面靠拢（多路竖屏对比时压缩画面之间的黑边）─────────────────────
+    // 黑边来源：宫格列等宽，竖屏画面在宽 cell 里居中（videoBox contain 适配），
+    // 于是相邻两路的画面各自居中、中间出现双倍黑边，肉眼上"离得很远"。
+    // 靠拢只平移 videoBox（HUD 全部锚定它，会一起移动），不改 cell/Grid 列宽、
+    // 不改 spacing、不改画面自身尺寸与宽高比，因此与手机比例锁定、评分、拖拽
+    // 重排、选中框、滑动对比等既有逻辑完全正交。
+    //   0    = 关闭（默认，行为与改造前 100% 一致，videoBox 仍 centerIn）
+    //   0~1  = 靠拢强度：1 表示画面贴到组内分隔线（相邻两路画面仅剩 grid.spacing）
+    // 语义是「按本 cell 在网格中的列位置，向整个网格的水平中心偏移」，
+    // 所有通道联动，单路 / 单行 1×N 同样适用。session 内生效，切组不重置。
+    property real gatherStrength: 0
     // 显示器校准系数：所有手机模式下的渲染尺寸 = phoneFixedWidth × phoneDisplayScale。
     //   预设值（如 iPhone 17 Pro Max = 440×956）保留 CSS px 标准口径，不被污染；
     //   每台显示器的物理 PPI 不同（macOS Retina 不同型号有差异），用一次校准把蓝框
@@ -1920,6 +1937,12 @@ ApplicationWindow {
                     root.rightSidebarOpen = true
             }
             root._prevFileCount = Engine.fileCount
+            // 重新导入（文件数发生变化）时，布局一律回到原来的方式 = 1×N 横排。
+            // 布局模式是手动的临时视图选择，不跨导入记忆：否则 9 路时选的 3×3
+            // 残留到新导入的 2 路，gridCols() 仍为 3，两个 cell 只占左边 2/3。
+            // 放在 onFileCountChanged：翻组（数量不变）不触发，不影响同组内对比。
+            if (Engine.layoutMode !== 1)
+                Engine.layoutMode = 1
         }
         // 翻组 / 切宫格 / 重新打开文件后，按新文件路径重建 cellRatings —
         // 避免上一组的评分残留到下一组（同一 idx 但 path 已变）。
@@ -1956,6 +1979,11 @@ ApplicationWindow {
             // （注意 selectedIdx 复位不放进 _rebuildCellRatingsFromCsv：远程配置
             //  应用完成后的重跑不应该干扰用户当前选中状态。）
             root.selectedIdx = -1
+            // 靠拢是手动的临时视图调整，不跨"重新导入 / 翻组"记忆：
+            // 只要文件列表变化，一律回到原来的方式（不靠拢），
+            // 避免上一组 9 路贴紧的状态套到新导入的 2 路上导致画面偏到左侧。
+            // 与上面的 selectedIdx 复位同类，覆盖所有 Engine.openFiles 入口。
+            root.gatherStrength = 0
             // 全部关闭回到主界面（fileCount 归零）：自动收起参考图侧栏 + 底部提示词栏，
             // 等价于点一次左下角「图片」按钮（两者显隐都跟随 refSidebarVisible）
             if (Engine.fileCount <= 0 && root.refSidebarVisible)
