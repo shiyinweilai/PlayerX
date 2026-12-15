@@ -271,6 +271,10 @@ qml/stream/StreamHierarchyChart.qml
         qml/playback/RatingLogic.js
 )
 
+# AVIF 解码依赖（libavif / AV1 解码器 / libyuv）统一放在 third_party，
+# 避免外部 libAVIF 仓库目录结构变动导致构建失败。
+set(RB_AVIF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libavif")
+
 # ─── 头文件搜索路径 ───────────────────────────────────────────────────────────
 target_include_directories(PlayerX PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -286,8 +290,8 @@ target_include_directories(PlayerX PRIVATE
     # 永远进不来，导致 codec_par.h 报 "ISO C++ forbids forward references to enum"。
     ${CMAKE_CURRENT_SOURCE_DIR}/../ffmpeg
     ${FFMPEG_INSTALL_DIR}/include
-    # AVIF 解码：libAVIF 仓库头文件（avif/avif.h）
-    /Users/rbyang/Documents/UGit/libAVIF/include
+    # AVIF 解码：third_party 内 libavif 头文件（avif/avif.h）
+    ${RB_AVIF_DIR}/include
 )
 
 # ─── 链接目录 ─────────────────────────────────────────────────────────────────
@@ -362,11 +366,12 @@ if(APPLE)
         # libavcodec 的 libdav1d_decoder（AV1 软解）依赖 dav1d，
         # 静态库需显式链接（build/deps/dav1d 的构建产物）
         ${CMAKE_SOURCE_DIR}/build/deps/dav1d/build-static/src/libdav1d.a
-        # AVIF 图片解码（图片分析模块）：libavif + AV1 解码器（ext/av1d）+ libyuv。
-        # 三者均为 macOS 预编译静态库，架构随目标机选 arm64 / x86_64。
-        /Users/rbyang/Documents/UGit/libAVIF/pre-build/mac/${RB_AVIF_ARCH}/libavif.a
-        /Users/rbyang/Documents/UGit/libAVIF/ext/av1d/mac/${RB_AVIF_ARCH}/libtxav1d.a
-        /Users/rbyang/Documents/UGit/libAVIF/ext/libyuv-macos/libyuv.a
+        # AVIF 图片解码（图片分析模块）：libavif + AV1 解码器 + libyuv。
+        # 三者均为 macOS 预编译静态库，随仓库放在 third_party，
+        # 架构随目标机选 arm64 / x86_64。
+        ${RB_AVIF_DIR}/mac/${RB_AVIF_ARCH}/libavif.a
+        ${RB_AVIF_DIR}/mac/${RB_AVIF_ARCH}/libtxav1d.a
+        ${RB_AVIF_DIR}/mac/libyuv.a
     )
     if(LZMA_LIB)
         target_link_libraries(PlayerX PRIVATE ${LZMA_LIB})
