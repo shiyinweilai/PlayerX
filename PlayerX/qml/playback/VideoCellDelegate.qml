@@ -387,6 +387,22 @@ Rectangle {
         }
     }
 
+    // ── HUD 锚定基准（画面实际矩形）─────────────────────────────────────
+    // videoBox 铺满整个 cell，竖屏时左右各有 _slack 黑边，画面本身只在中间
+    // _renderW 宽的区域。HUD 若锚 videoBox.right 会落到黑边里。
+    // hudBox 与 videoBox 同级（cell 的直接子项），水平居中于 videoBox、宽 =
+    // 画面渲染宽，正好覆盖画面，并天然跟随 videoBox 的靠拢平移。
+    // 【必须是 cell 直接子项】QML anchors 只能锚兄弟或父级；若把 hudBox 放进
+    // videoBox 内，cell 下的 HUD 就成了跨级锚定，坐标会静默落到 (0,0)，
+    // 所有右侧 HUD 挤到左上角。
+    // 不影响 VideoFrameProvider / 选中框 / 滚轮缩放（仍以 videoBox 为基准）。
+    Item {
+        id: hudBox
+        width: videoBox._renderW
+        height: videoBox.height
+        anchors.centerIn: videoBox
+    }
+
     VideoFrameProvider {
         id: vp
         anchors.fill: videoBox
@@ -435,8 +451,8 @@ Rectangle {
     // 屏幕上的编号改由下方 windowBadge 的"窗口号"承担。
     Label {
         id: idxBadge
-        anchors.left: videoBox.left
-        anchors.top: videoBox.top
+        anchors.left: hudBox.left
+        anchors.top: hudBox.top
         anchors.leftMargin: 6
         anchors.topMargin: 4
         // REF 参考视频通道：数字换成金色 "REF"，一眼与普通评分通道区分
@@ -469,8 +485,8 @@ Rectangle {
     // 仅跟随「通道信息」开关（C 键）与其它 HUD 一起显隐。
     Rectangle {
         id: windowBadge
-        anchors.left: videoBox.left
-        anchors.top: videoBox.top
+        anchors.left: hudBox.left
+        anchors.top: hudBox.top
         anchors.leftMargin: 6
         anchors.topMargin: 4
         width: 18
@@ -550,7 +566,7 @@ Rectangle {
         // 旧徽标隐藏后仍会按 "REF"/数字 撑出不同宽度，用它算会忽宽忽窄。
         readonly property int _channelOccupiedW: channelBar.visible ? (channelBar.width + 6 + 8) : 8
         readonly property int _maxAvailWidth:
-            Math.max(150, videoBox.width - (windowBadge.width + 6) - 6 - _channelOccupiedW)
+            Math.max(150, hudBox.width - (windowBadge.width + 6) - 6 - _channelOccupiedW)
 
         // 【为什么需要 TextMetrics】原来 implicitWidth 是 pathRow.implicitWidth + 12，
         // 而 pathRow 的隐式宽度又由 pathInner（= 目录 implicitWidth + 文件名
@@ -664,7 +680,7 @@ Rectangle {
     //   · 跟随 effectiveChannelVisible（C 键）显隐，与其他 HUD 统一。
     Text {
         id: refBanner
-        anchors.left: videoBox.left
+        anchors.left: hudBox.left
         anchors.leftMargin: 6
         anchors.top: pathBar.bottom
         anchors.topMargin: 2
@@ -682,8 +698,8 @@ Rectangle {
     // 受全局"通道信息"开关控制，默认显示；帧号/时间戳随 Engine.position 自动刷新。
     Rectangle {
         id: channelBar
-        anchors.right: videoBox.right
-        anchors.top: videoBox.top
+        anchors.right: hudBox.right
+        anchors.top: hudBox.top
         anchors.margins: 6
         radius: 6
         // 【苹果深色玻璃观感】(Vibrancy Dark 风格，参考 macOS 视频播放器悬浮控件)
@@ -703,7 +719,7 @@ Rectangle {
         // 上限 = cell 宽 − 右锚 margin (6) − 左上角序号徽标占位 (22+6 margin+6 安全间距 = 34) ≈ cell.width − 40。
         // 当 implicitWidth 超过上限时，width 收敛到上限，channelRow 在 anchors.fill
         // 下被同步压缩，唯一可压缩项 pathLabelWrap 触发 ElideLeft 省略。
-        readonly property int _maxAvailWidth: Math.max(120, videoBox.width - 40)
+        readonly property int _maxAvailWidth: Math.max(120, hudBox.width - 40)
         implicitWidth:  channelCol.implicitWidth + 12
         implicitHeight: channelCol.implicitHeight + 6
         width:  Math.min(implicitWidth, _maxAvailWidth)
@@ -992,9 +1008,12 @@ Rectangle {
             // ────── 第 3 行：多维评分行（multi_dim 模式，或其他模式有维度配置时）──────
             Column {
                 id: multiDimBlock
-                // REF 参考视频通道不参与评分：整块隐藏（维度名 + 星星都不出现）
+                // 评分维度行只在"确有评分任务"时显示：随便拖入的散文件没有绑定
+                // 任何任务（multiGroupDialog.active=false），此时即便 Rating.currentMode
+                // 持久化残留着上次的 multi_dim、维度配置也还在，也不该凭空出现星条。
                 visible: !cell._isRefLane
                          && viewRoot.reviewMode && (viewRoot.isMultiDimMode || viewRoot.cellReviewDimensions.length > 0)
+                         && cell.multiGroupDialog && cell.multiGroupDialog.active
                 spacing: 1
                 Layout.alignment: Qt.AlignRight
 
@@ -1624,8 +1643,8 @@ Rectangle {
     // 每次 positionChanged 时自动刷新帧号/帧类型/pts。
     Rectangle {
         id: infoPanel
-        anchors.left: videoBox.left
-        anchors.top: videoBox.top
+        anchors.left: hudBox.left
+        anchors.top: hudBox.top
         anchors.leftMargin: 6
         anchors.topMargin: 34   // 序号徽标(22px) + 6px margin + 6px gap
         width: infoPanelCol.implicitWidth + 20
@@ -1780,9 +1799,9 @@ Rectangle {
     // 所有控制只作用于 cell.playerIdx 对应的单路。
     Rectangle {
         id: cellBar
-        anchors.left: videoBox.left
-        anchors.right: videoBox.right
-        anchors.bottom: videoBox.bottom
+        anchors.left: hudBox.left
+        anchors.right: hudBox.right
+        anchors.bottom: hudBox.bottom
         anchors.margins: 6
         height: 68
         radius: 6
