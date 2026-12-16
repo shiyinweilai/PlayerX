@@ -69,6 +69,8 @@ Item {
     // ── 排序 ──
     property string _sortMode: "default"
     property bool _dragHovering: false
+    // render 阶段拖拽新图时的悬停提示状态（与 setup 的 _dragHovering 分开）
+    property bool _renderDragHovering: false
 
     // ── 当前 slot 派生状态 ──
     readonly property int effectiveSlot: {
@@ -83,27 +85,50 @@ Item {
     readonly property bool slotActive: ImageBridge.slotCount > 0 && ImageBridge.hasFile(effectiveSlot)
     property int globalVer: 0
 
-    // ── Alpha 分离视图 ────────────────────────────────────────────
-    // 开启后所有显示组件改取 ImageBridge.alphaImage(slot)（不透明灰度图，
-    // 白=不透明、黑=透明），关闭时回到原图。仅当前 slot 有 alpha 通道时可开启。
-    property bool alphaView: false
-    readonly property bool alphaAvailable: {
+    // ── Alpha 分离视图（按通道独立控制）────────────────────────────
+    // _alphaSlots 记录哪些 slot 正在看 Alpha 灰度图（key=slot index）。
+    // 开启某 slot 后该 slot 的显示组件改取 ImageBridge.alphaImage(slot)
+    // （不透明灰度图，白=不透明、黑=透明），其余 slot 仍显示原图，
+    // 因此可以「只看其中一个通道的 alpha」。仅该 slot 含 alpha 时可开启。
+    property var _alphaSlots: ({})
+    property int _alphaVer: 0
+    function _slotHasAlpha(slot) {
         const _ = globalVer
-        return slotActive && !!ImageBridge.imageInfo(effectiveSlot).hasAlpha
+        return ImageBridge.hasFile(slot) && !!ImageBridge.imageInfo(slot).hasAlpha
+    }
+    function _slotAlphaView(slot) {
+        const _ = _alphaVer
+        return !!imageView._alphaSlots[slot]
+    }
+    function _toggleSlotAlpha(slot) {
+        if (!imageView._slotHasAlpha(slot)) return
+        var s = Object.assign({}, imageView._alphaSlots)
+        if (s[slot]) delete s[slot]; else s[slot] = true
+        imageView._alphaSlots = s
+        imageView._alphaVer++
     }
     // 所有显示组件的 image 绑定统一走这里，避免每个布局各写一份切换逻辑。
     function _slotImage(slot) {
         const _ = globalVer
+        const __ = _alphaVer
         if (!ImageBridge.hasFile(slot)) return undefined
-        return alphaView ? ImageBridge.alphaImage(slot) : ImageBridge.image(slot)
+        return imageView._slotAlphaView(slot) ? ImageBridge.alphaImage(slot) : ImageBridge.image(slot)
     }
-    // 换文件 / 关闭 slot 后若已无 alpha，自动退出 Alpha 视图，避免显示空白。
-    onAlphaAvailableChanged: { if (!alphaAvailable) alphaView = false }
+    // 关闭 slot / 换文件后清掉失效的 alpha 标记，避免显示空白。
+    function _pruneAlphaSlots() {
+        const _ = globalVer
+        var s = Object.assign({}, imageView._alphaSlots)
+        var changed = false
+        for (var k in s) {
+            if (!imageView._slotHasAlpha(Number(k))) { delete s[k]; changed = true }
+        }
+        if (changed) { imageView._alphaSlots = s; imageView._alphaVer++ }
+    }
     Connections {
         target: ImageBridge
-        function onSlotCountChanged() { imageView.globalVer++ }
+        function onSlotCountChanged() { imageView.globalVer++; imageView._pruneAlphaSlots() }
         function onFileOpened(s)       { imageView.globalVer++ }
-        function onFileClosed(s)       { imageView.globalVer++ }
+        function onFileClosed(s)       { imageView.globalVer++; imageView._pruneAlphaSlots() }
         // 动图每切一帧都递增 globalVer，驱动所有显示组件重取 image()
         function onFrameChanged(s)     { imageView.globalVer++ }
     }
@@ -715,13 +740,13 @@ Item {
                                     const _ = imageView.globalVer
                                     return imageView.slotActive ? (ImageBridge.filePath(imageView.effectiveSlot) || "—") : "—"
                                 } }
-                            // Alpha 分离视图状态标记（开启时明确提示当前不是原图）
+                            // Alpha 分离视图状态标记（该通道开启时提示当前不是原图）
                             Rectangle {
-                                visible: imageView.alphaView
+                                visible: imageView.slotActive && imageView._slotAlphaView(imageView.effectiveSlot)
                                 Layout.preferredWidth: 1; Layout.preferredHeight: 12; color: "#55ffffff"
                             }
                             Text {
-                                visible: imageView.alphaView
+                                visible: imageView.slotActive && imageView._slotAlphaView(imageView.effectiveSlot)
                                 color: "#e8c84a"; font.pixelSize: 11; font.bold: true
                                 text: "◐ Alpha 通道"
                             }
@@ -825,6 +850,30 @@ Item {
                                 Text { anchors.centerIn: parent; text: "⇅"; color: "#ccc"; font.pixelSize: 12 }
                                 MouseArea { id: sFlipVMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                     onClicked: imageView._flipV(imageView.effectiveSlot) } }
+                            // 分隔
+                            Rectangle {
+                                visible: imageView._slotHasAlpha(imageView.effectiveSlot)
+                                width: 1; height: 14; color: "#33ffffff"; anchors.verticalCenter: parent.verticalCenter
+                            }
+                            // 独立通道 Alpha 开关（仅该通道含 alpha 时出现）
+                            Rectangle { width: 28; height: 22; radius: 3
+                                visible: imageView._slotHasAlpha(imageView.effectiveSlot)
+                                color: imageView.slotActive && imageView._slotAlphaView(imageView.effectiveSlot)
+                                       ? "#802a5fc0"
+                                       : (sAlphaMa.containsMouse ? "#803a3a3d" : "#80252528")
+                                border.color: imageView.slotActive && imageView._slotAlphaView(imageView.effectiveSlot) ? "#7eb0ff" : "#803a3a44"
+                                border.width: 1
+                                Text { anchors.centerIn: parent
+                                    text: imageView.slotActive && imageView._slotAlphaView(imageView.effectiveSlot) ? "◐" : "◑"
+                                    color: imageView.slotActive && imageView._slotAlphaView(imageView.effectiveSlot) ? "#fff" : "#e8c84a"
+                                    font.pixelSize: 12 }
+                                ToolTip.visible: sAlphaMa.containsMouse
+                                ToolTip.delay: 400
+                                ToolTip.text: imageView.slotActive && imageView._slotAlphaView(imageView.effectiveSlot)
+                                              ? "当前显示该通道 Alpha，点击返回原图"
+                                              : "单独查看该通道 Alpha（白=不透明，黑=透明）"
+                                MouseArea { id: sAlphaMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: imageView._toggleSlotAlpha(imageView.effectiveSlot) } }
                         }
                     }
                 }
@@ -954,6 +1003,30 @@ Item {
                                         Text { anchors.centerIn: parent; text: "⇅"; color: "#ccc"; font.pixelSize: 10 }
                                         MouseArea { id: gFlipVMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                             onClicked: imageView._flipV(index) } }
+                                    // 分隔
+                                    Rectangle {
+                                        visible: imageView._slotHasAlpha(index)
+                                        width: 1; height: 12; color: "#33ffffff"; anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    // 独立通道 Alpha 开关（仅该通道含 alpha 时出现）
+                                    Rectangle { width: 22; height: 18; radius: 2
+                                        visible: imageView._slotHasAlpha(index)
+                                        color: imageView._slotAlphaView(index)
+                                               ? "#802a5fc0"
+                                               : (gAlphaMa.containsMouse ? "#803a3a3d" : "#80252528")
+                                        border.color: imageView._slotAlphaView(index) ? "#7eb0ff" : "#803a3a44"
+                                        border.width: 1
+                                        Text { anchors.centerIn: parent
+                                            text: imageView._slotAlphaView(index) ? "◐" : "◑"
+                                            color: imageView._slotAlphaView(index) ? "#fff" : "#e8c84a"
+                                            font.pixelSize: 10 }
+                                        ToolTip.visible: gAlphaMa.containsMouse
+                                        ToolTip.delay: 400
+                                        ToolTip.text: imageView._slotAlphaView(index)
+                                                      ? "当前显示该通道 Alpha，点击返回原图"
+                                                      : "单独查看该通道 Alpha（白=不透明，黑=透明）"
+                                        MouseArea { id: gAlphaMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: imageView._toggleSlotAlpha(index) } }
                                 }
                             }
 
@@ -1324,33 +1397,35 @@ Item {
                             onClicked: imageView._flipVAll() } }
                     // 分隔
                     Rectangle {
-                        visible: imageView.alphaAvailable
+                        visible: imageView.slotActive && imageView._slotHasAlpha(imageView.effectiveSlot)
                         width: 1; height: 14; color: "#33ffffff"; anchors.verticalCenter: parent.verticalCenter
                     }
-                    // Alpha 分离视图（仅当当前图片含 alpha 通道时出现）
-                    // 开启后画面切到"仅 Alpha 灰度图"：白=不透明、黑=透明，
-                    // 便于单独检查透明区域边缘/蒙版，不影响缩放、旋转、滑动对比等变换。
+                    // 当前选中通道的 Alpha 开关（仅该通道含 alpha 时出现）。
+                    // 各通道也可通过自己内嵌工具栏里的 ◐/◑ 按钮独立控制；
+                    // 这里等价于对 effectiveSlot 调用 _toggleSlotAlpha，
+                    // 不影响其它通道。
                     Rectangle {
-                        visible: imageView.alphaAvailable
+                        visible: imageView.slotActive && imageView._slotHasAlpha(imageView.effectiveSlot)
                         width: 62; height: 22; radius: 3
-                        color: imageView.alphaView
+                        color: imageView._slotAlphaView(imageView.effectiveSlot)
                                ? "#802a5fc0"
                                : (alphaViewMa.containsMouse ? "#803a3a3d" : "#80252528")
-                        border.color: imageView.alphaView ? "#7eb0ff" : "#803a3a44"; border.width: 1
+                        border.color: imageView._slotAlphaView(imageView.effectiveSlot) ? "#7eb0ff" : "#803a3a44"; border.width: 1
                         Text {
                             anchors.centerIn: parent
-                            text: imageView.alphaView ? "◐ Alpha" : "◑ Alpha"
-                            color: imageView.alphaView ? "#fff" : "#e8c84a"
+                            text: imageView._slotAlphaView(imageView.effectiveSlot) ? "◐ Alpha" : "◑ Alpha"
+                            color: imageView._slotAlphaView(imageView.effectiveSlot) ? "#fff" : "#e8c84a"
                             font.pixelSize: 11
                         }
                         ToolTip.visible: alphaViewMa.containsMouse
                         ToolTip.delay: 400
-                        ToolTip.text: imageView.alphaView
-                                      ? "当前显示 Alpha 通道，点击返回原图"
-                                      : "单独查看 Alpha 通道（白=不透明，黑=透明）"
+                        ToolTip.text: "通道 " + (imageView.effectiveSlot + 1) + "：" +
+                                      (imageView._slotAlphaView(imageView.effectiveSlot)
+                                       ? "当前显示 Alpha，点击返回原图"
+                                       : "单独查看 Alpha（白=不透明，黑=透明）")
                         MouseArea {
                             id: alphaViewMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView.alphaView = !imageView.alphaView
+                            onClicked: imageView._toggleSlotAlpha(imageView.effectiveSlot)
                         }
                     }
                 }
@@ -1428,6 +1503,43 @@ Item {
                 font.pixelSize: 11
                 font.bold: true
                 font.family: "Menlo, Monaco, Courier New, monospace"
+            }
+        }
+
+        // ── 播放/浏览过程中拖拽新图 ──────────────────────────────────
+        // setup 阶段的 fileDropArea 随 imageSetupView 一起隐藏，render 阶段
+        // 单独放一个覆盖整个画面区的 DropArea，复用 _handleDroppedFiles：
+        // 已有 slot 时走 ImageBridge.addFiles 追加为新通道（不打断播放）。
+        // 悬停提示走内嵌半透明 overlay，不占顶部、不加按钮。
+        DropArea {
+            id: renderDropArea
+            anchors.fill: parent
+            onEntered: (drag) => { imageView._renderDragHovering = true; drag.accepted = true }
+            onExited: imageView._renderDragHovering = false
+            onDropped: (drop) => {
+                imageView._renderDragHovering = false; drop.accepted = true
+                var urls = drop.urls || []
+                if (urls.length > 0) { imageView._handleDroppedFiles(urls); return }
+                var txt = drop.text || ""
+                if (txt.length > 0) {
+                    var lines = txt.split("\n"); var paths = []
+                    for (var i = 0; i < lines.length; ++i) {
+                        var line = lines[i].trim()
+                        if (line.length > 0) paths.push(line)
+                    }
+                    if (paths.length > 0) imageView._handleDroppedFiles(paths)
+                }
+            }
+            Rectangle {
+                anchors.fill: parent
+                visible: imageView._renderDragHovering
+                color: "#cc101018"
+                border.color: "#5b8def"; border.width: 2
+                Text {
+                    anchors.centerIn: parent
+                    text: "松开以追加新图片通道"
+                    color: "#e8e8ec"; font.pixelSize: 14; font.bold: true
+                }
             }
         }
     }
@@ -1682,13 +1794,16 @@ Item {
     function _handleDroppedFiles(urls) {
         const imageExts = ["png","jpg","jpeg","bmp","webp","tiff","tif","gif","svg","heic","heif","avif"]
         const newPaths = []
+        // render 阶段由 addFiles 按已打开 slot 去重；pendingFiles 只是 setup 的
+        // 候选列表，此时不应参与过滤，否则拖回曾导入过的图会被误丢弃。
+        const checkPending = ImageBridge.slotCount === 0
         for (let i = 0; i < urls.length; ++i) {
             var localPath = imageView._normalizeFilePath(urls[i])
             if (!localPath || localPath.length === 0) continue
             if (Fs.isDirectoryPath(localPath)) {
                 var found = Fs.scanImageFolderPath(localPath, true) || []
                 for (let j = 0; j < found.length; ++j) {
-                    if (newPaths.indexOf(found[j]) < 0 && imageView.pendingFiles.indexOf(found[j]) < 0)
+                    if (newPaths.indexOf(found[j]) < 0 && (!checkPending || imageView.pendingFiles.indexOf(found[j]) < 0))
                         newPaths.push(found[j])
                 }
                 continue
@@ -1697,10 +1812,21 @@ Item {
             if (dotIdx < 0) continue
             const ext = localPath.substring(dotIdx + 1).toLowerCase()
             if (imageExts.indexOf(ext) < 0) continue
-            if (newPaths.indexOf(localPath) < 0 && imageView.pendingFiles.indexOf(localPath) < 0)
+            if (newPaths.indexOf(localPath) < 0 && (!checkPending || imageView.pendingFiles.indexOf(localPath) < 0))
                 newPaths.push(localPath)
         }
         if (newPaths.length === 0) { imageView.pendingStatus = "拖入的文件中未找到支持的图片格式"; return }
+
+        // render 阶段（已有 slot）：直接追加为新通道，不打断当前播放/浏览。
+        // 与 FileDialog / FolderDialog「已有图片打开时」的处理一致；
+        // addFiles 自身会跳过已打开的重复路径并 resetAnimTimer。
+        if (ImageBridge.slotCount > 0) {
+            ImageBridge.addFiles(newPaths)
+            if (newPaths.length > 0)
+                ImageBridge.setLastOpenedFolder(imageView._fileDir(newPaths[0]))
+            return
+        }
+
         const merged = imageView.pendingFiles.slice()
         for (let i = 0; i < newPaths.length; ++i) merged.push(newPaths[i])
         imageView.pendingFiles = merged
