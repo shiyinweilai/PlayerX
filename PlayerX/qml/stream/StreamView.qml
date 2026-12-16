@@ -58,7 +58,7 @@ property real panelSplitRatio: 0.5
     property bool _probing: false
 
     // ── 排序 ──
-    property string _sortMode: "default"   // default | name_asc | name_desc | size_desc | size_asc | resolution_desc | resolution_asc | duration_desc | duration_asc
+    property string _sortMode: "default"   // default(最新加入在前) | name_asc | name_desc | modified_desc | modified_asc | size_desc | size_asc | resolution_desc | resolution_asc | duration_desc | duration_asc
     property bool _dragHovering: false     // 拖拽悬停高亮
 
     // Ctrl+A 全选 / 取消全选（仅 setup 阶段生效）
@@ -72,6 +72,14 @@ property real panelSplitRatio: 0.5
     property var _selectedFiles: ({})      // { path: true } 选中集合
     property bool _selectAllChecked: false  // 全选按钮状态
     property int _anchorIndex: -1           // Shift 范围选的锚点
+
+    // 点击文件列表以外的任意非交互区域 → 取消选中（对齐 Windows 文件夹行为）。
+    function _clearSelection() {
+        streamView._selectedFiles = ({})
+        streamView._selectAllChecked = false
+        streamView._anchorIndex = -1
+        streamView._onFileSelected(-1)
+    }
 
     // 行点击：根据修饰键决定单选 / Ctrl多选 / Shift范围选
     function _onFileClicked(idx, modifiers) {
@@ -464,6 +472,12 @@ property real panelSplitRatio: 0.5
                 items.sort((a, b) => streamView._fileBasename(b.path).toLowerCase()
                                      .localeCompare(streamView._fileBasename(a.path).toLowerCase()))
                 break
+            case "modified_desc":
+                items.sort((a, b) => String(b.info.fileModified || "").localeCompare(String(a.info.fileModified || "")))
+                break
+            case "modified_asc":
+                items.sort((a, b) => String(a.info.fileModified || "").localeCompare(String(b.info.fileModified || "")))
+                break
             case "size_asc":
                 items.sort((a, b) => (a.info.fileSize || 0) - (b.info.fileSize || 0))
                 break
@@ -510,9 +524,11 @@ property real panelSplitRatio: 0.5
     // ── 排序按钮文字 ──
     function _sortLabel() {
         const m = {
-            "default": "默认",
+            "default": "时间 ↓",
             "name_asc": "名称 ↑",
             "name_desc": "名称 ↓",
+            "modified_asc": "修改时间 ↑",
+            "modified_desc": "修改时间 ↓",
             "size_asc": "大小 ↑",
             "size_desc": "大小 ↓",
             "resolution_asc": "分辨率 ↑",
@@ -585,19 +601,22 @@ property real panelSplitRatio: 0.5
             streamView.pendingStatus = "拖入的文件中未找到支持的视频格式"
             return
         }
-        const merged = streamView.pendingFiles.slice()
-        for (let i = 0; i < newPaths.length; ++i) merged.push(newPaths[i])
+        // 新拖入的文件置顶（默认按加入时间倒序：最新在最上面）。
+        // 保持 newPaths 内部顺序，整批插到列表头部。
+        const merged = newPaths.slice().concat(streamView.pendingFiles.filter(function(p) {
+            return newPaths.indexOf(p) < 0
+        }))
         streamView.pendingFiles = merged
-        streamView.pendingSelectedIndex = merged.length - newPaths.length
+        streamView.pendingSelectedIndex = 0
         streamView.pendingStatus = ""
         // 批量预 probe，使列表中每行都能显示大小和修改时间
         streamView._batchProbe()
-        // 选中第一个新加入的文件
-        streamView._onFileSelected(streamView.pendingSelectedIndex)
+        // 选中第一个新加入的文件（即置顶后的第 0 项）
+        streamView._onFileSelected(0)
         // 默认选中第一个新文件（用于开始分析/导出）
         streamView._selectedFiles = ({})
-        streamView._selectedFiles[merged[streamView.pendingSelectedIndex]] = true
-        streamView._anchorIndex = streamView.pendingSelectedIndex
+        streamView._selectedFiles[merged[0]] = true
+        streamView._anchorIndex = 0
         streamView._selectAllChecked = false
     }
 
@@ -1106,6 +1125,15 @@ property real panelSplitRatio: 0.5
         anchors.fill: parent
         visible: StreamBridge.slotCount === 0
 
+        // 点击任意非交互区域取消选中：作为 setup 视图最底层子项，
+        // 按钮/文件行等上层兄弟正常消费事件，空白点击才穿透到这里。
+        // Flickable 的 ListView 会吞空白点击，另在其内部用 indexAt 精确判断。
+        MouseArea {
+            z: -1
+            anchors.fill: parent
+            onClicked: streamView._clearSelection()
+        }
+
         // sortMenu 定义（id 供卡片头部排序按钮引用，Menu 本身是 popup 不需要可见父级）
         Menu {
             id: sortMenu
@@ -1124,12 +1152,44 @@ property real panelSplitRatio: 0.5
             spacing: 0
 
             MenuItem {
-                text: "默认（添加顺序）"
+                text: "时间 ↓（最新加入在前）"
                 height: 28
                 onTriggered: streamView._sortFiles("default")
                 contentItem: Text {
                     text: parent.text
                     color: streamView._sortMode === "default" ? "#3d7adf" : "#e8e8ec"
+                    font.pixelSize: 12
+                    leftPadding: 12
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    color: parent.hovered ? "#803a3a3d" : "transparent"
+                    radius: 4
+                }
+            }
+            MenuItem {
+                text: "修改时间 ↓（新→旧）"
+                height: 28
+                onTriggered: streamView._sortFiles("modified_desc")
+                contentItem: Text {
+                    text: parent.text
+                    color: streamView._sortMode === "modified_desc" ? "#3d7adf" : "#e8e8ec"
+                    font.pixelSize: 12
+                    leftPadding: 12
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    color: parent.hovered ? "#803a3a3d" : "transparent"
+                    radius: 4
+                }
+            }
+            MenuItem {
+                text: "修改时间 ↑（旧→新）"
+                height: 28
+                onTriggered: streamView._sortFiles("modified_asc")
+                contentItem: Text {
+                    text: parent.text
+                    color: streamView._sortMode === "modified_asc" ? "#3d7adf" : "#e8e8ec"
                     font.pixelSize: 12
                     leftPadding: 12
                     verticalAlignment: Text.AlignVCenter
@@ -1522,6 +1582,22 @@ property real panelSplitRatio: 0.5
                     model: streamView.pendingFiles
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                    // ListView 是 Flickable，空白区点击会被 viewport 吃掉；
+                    // 用 z 高于 delegate 的判断层，indexAt 落在行内则穿透给
+                    // rowMa（保持选中/多选），行外空白直接取消选中。
+                    MouseArea {
+                        z: 10
+                        width: fileListView.width
+                        height: fileListView.height
+                        y: fileListView.contentY
+                        propagateComposedEvents: true
+                        onClicked: function(mouse) {
+                            const i = fileListView.indexAt(mouse.x, mouse.y)
+                            if (i >= 0) { mouse.accepted = false; return }
+                            streamView._clearSelection()
+                        }
+                    }
 
                     delegate: Rectangle {
                         required property int index
@@ -3323,20 +3399,20 @@ property real panelSplitRatio: 0.5
                 newPaths.push(streamView._normalizeFilePath(selectedFiles[i]))
             }
             if (newPaths.length === 0) return
-            const merged = streamView.pendingFiles.slice()
-            for (let i = 0; i < newPaths.length; ++i) {
-                if (merged.indexOf(newPaths[i]) < 0) merged.push(newPaths[i])
-            }
+            // 新添加的文件置顶（默认按加入时间倒序）
+            const fresh = newPaths.filter(function(p) { return streamView.pendingFiles.indexOf(p) < 0 })
+            if (fresh.length === 0) return
+            const merged = fresh.concat(streamView.pendingFiles)
             streamView.pendingFiles = merged
-            streamView.pendingSelectedIndex = merged.length - newPaths.length
+            streamView.pendingSelectedIndex = 0
             streamView.pendingStatus = ""
             // 批量预 probe，使列表中每行都能显示大小和修改时间
             streamView._batchProbe()
-            streamView._onFileSelected(streamView.pendingSelectedIndex)
+            streamView._onFileSelected(0)
             // 默认选中第一个新文件
             streamView._selectedFiles = ({})
-            streamView._selectedFiles[merged[streamView.pendingSelectedIndex]] = true
-            streamView._anchorIndex = streamView.pendingSelectedIndex
+            streamView._selectedFiles[merged[0]] = true
+            streamView._anchorIndex = 0
             streamView._selectAllChecked = false
         }
     }
@@ -3351,20 +3427,20 @@ property real panelSplitRatio: 0.5
                 streamView.pendingStatus = "未在该文件夹中找到码流文件"
                 return
             }
-            const merged = streamView.pendingFiles.slice()
-            for (let i = 0; i < found.length; ++i) {
-                if (merged.indexOf(found[i]) < 0) merged.push(found[i])
-            }
+            // 新添加的文件置顶（默认按加入时间倒序）
+            const fresh = found.filter(function(p) { return streamView.pendingFiles.indexOf(p) < 0 })
+            if (fresh.length === 0) return
+            const merged = fresh.concat(streamView.pendingFiles)
             streamView.pendingFiles = merged
-            streamView.pendingSelectedIndex = merged.length - found.length
+            streamView.pendingSelectedIndex = 0
             streamView.pendingStatus = ""
             // 批量预 probe
             streamView._batchProbe()
-            streamView._onFileSelected(streamView.pendingSelectedIndex)
+            streamView._onFileSelected(0)
             // 默认选中第一个新文件
             streamView._selectedFiles = ({})
-            streamView._selectedFiles[merged[streamView.pendingSelectedIndex]] = true
-            streamView._anchorIndex = streamView.pendingSelectedIndex
+            streamView._selectedFiles[merged[0]] = true
+            streamView._anchorIndex = 0
             streamView._selectAllChecked = false
         }
     }

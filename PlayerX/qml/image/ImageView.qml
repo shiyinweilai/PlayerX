@@ -185,6 +185,17 @@ Item {
         anchors.fill: parent
         visible: ImageBridge.slotCount === 0
 
+        // 全局兜底：点击任意非交互区域都取消选中（对齐 Windows 文件夹行为）。
+        // z=-1 作为 imageSetupView 最底层子项，所有卡片、按钮、文件行都是
+        // 它的上层兄弟，点到它们时事件被正常消费；只有落到真正空白处的
+        // 点击才穿透到这里。ListView 是 Flickable 会吞空白点击，另在其内部
+        // 用 indexAt 做精确判断，见 blankListMa。
+        MouseArea {
+            z: -1
+            anchors.fill: parent
+            onClicked: imageView._clearSelection()
+        }
+
         Menu {
             id: sortMenu
             width: 160
@@ -283,6 +294,9 @@ Item {
                         Layout.fillWidth: true; Layout.preferredHeight: 44
                         Layout.leftMargin: 12; Layout.rightMargin: 8; spacing: 8
 
+                        // 操作栏空白区点击同样取消选中（z=-1 在按钮之下）
+                        MouseArea { z: -1; anchors.fill: parent; onClicked: imageView._clearSelection() }
+
                         Rectangle {
                             width: 100; height: 28; radius: 6
                             color: startHeadMa.containsMouse ? "#3d7adf" : "#2a5fc0"
@@ -337,6 +351,29 @@ Item {
                         clip: true; model: imageView.pendingFiles
                         boundsBehavior: Flickable.StopAtBounds
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                        // 点击文件行以外的空白 → 取消选中。
+                        // ListView 是 Flickable，空白区点击会被 viewport 吃掉，
+                        // 所以这一层放在 delegate 之上（z 高），用 indexAt 精确
+                        // 判断：落在文件行内则 mouse.accepted=false 让事件穿透给
+                        // 该行的 rowMa（保持选中/多选逻辑）；行外空白直接取消选中。
+                        MouseArea {
+                            id: blankListMa
+                            z: 10
+                            width: fileListView.width
+                            height: fileListView.height
+                            y: fileListView.contentY
+                            // 允许在 onClicked 里设 mouse.accepted=false 后，把
+                            // click 传给位置重叠、z 更低的 rowMa（文件行内点击）。
+                            propagateComposedEvents: true
+                            onClicked: function(mouse) {
+                                // MouseArea 自身 y=contentY，已是内容坐标系；
+                                // indexAt 要的也是内容坐标，直接传 mouse.x/y。
+                                const i = fileListView.indexAt(mouse.x, mouse.y)
+                                if (i >= 0) { mouse.accepted = false; return }
+                                imageView._clearSelection()
+                            }
+                        }
 
                         delegate: Rectangle {
                             required property int index
@@ -1737,6 +1774,14 @@ Item {
         interval: 1200
         repeat: false
         onTriggered: imageView.zoomHintVisible = false
+    }
+
+    // 点击文件列表以外的空白区域时取消选中（右侧信息面板回到空态）。
+    function _clearSelection() {
+        imageView._selectedFiles = ({})
+        imageView._selectAllChecked = false
+        imageView._anchorIndex = -1
+        imageView._onFileSelected(-1)
     }
 
     function _onFileClicked(idx, modifiers) {

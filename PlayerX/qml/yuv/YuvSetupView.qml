@@ -95,12 +95,15 @@ Item {
         property int _anchorIndex: -1
         // 文件信息缓存 { path: { fileSize, fileModified } }
         property var _fileInfoCache: ({})
-        // 排序方式：0=添加顺序（默认）/ 1=名称 A→Z / 2=名称 Z→A
+        // 排序方式：0=加入时间（最新在前，默认）/ 1=名称 A→Z / 2=名称 Z→A
+        //           3=修改时间 新→旧 / 4=修改时间 旧→新
         property int sortMode: 0
         readonly property var sortOptions: [
-            { mode: 0, label: "默认",   short: "默认" },
+            { mode: 0, label: "时间 ↓（最新加入在前）", short: "时间 ↓" },
             { mode: 1, label: "名称升序", short: "升序" },
-            { mode: 2, label: "名称降序", short: "降序" }
+            { mode: 2, label: "名称降序", short: "降序" },
+            { mode: 3, label: "修改时间 新→旧", short: "修改 ↓" },
+            { mode: 4, label: "修改时间 旧→新", short: "修改 ↑" }
         ]
         readonly property string sortLabel: sortOptions[sortMode].short
         property bool batchExporting: false
@@ -142,6 +145,17 @@ Item {
                     if (an > bn) return -1
                     return 0
                 })
+            } else if (sortMode === 3 || sortMode === 4) {
+                // 修改时间：用 _fileInfoCache（Fs.fileModified 字符串可直接字典序比较）
+                const sign = sortMode === 3 ? -1 : 1
+                const cache = _fileInfoCache
+                arr.sort(function(a, b) {
+                    const ta = (cache[a] && cache[a].fileModified) ? String(cache[a].fileModified) : ""
+                    const tb = (cache[b] && cache[b].fileModified) ? String(cache[b].fileModified) : ""
+                    if (ta < tb) return sign
+                    if (ta > tb) return -sign
+                    return 0
+                })
             }
             return arr
         }
@@ -170,6 +184,14 @@ Item {
             }
             return true
         }
+        // 点击文件列表以外的任意非交互区域 → 取消选中（对齐 Windows 文件夹行为）。
+        function _clearSelection() {
+            _selectedFiles = ({})
+            _selectAllChecked = false
+            _anchorIndex = -1
+            selectedIndex = -1
+        }
+
         // 行点击：根据修饰键决定单选 / Ctrl多选 / Shift范围选
         function _onFileClicked(idx, modifiers) {
             if (idx < 0 || idx >= fileList.length) return
@@ -234,6 +256,14 @@ Item {
         property bool _loaded: false
         anchors.fill: parent
         visible: YuvBridge.slotCount === 0
+
+        // 点击任意非交互区域取消选中：z=-1 置于所有卡片/按钮/文件行之下，
+        // 空白点击才穿透到这里；Flickable 的 ListView 另用 indexAt 精确判断。
+        MouseArea {
+            z: -1
+            anchors.fill: parent
+            onClicked: yuvSetupView._clearSelection()
+        }
 
         // ── 文件列表持久化：加载/保存 ──
         Component.onCompleted: {
@@ -778,11 +808,28 @@ Item {
                         // delegate 内通过 modelData 反查 fileList 中的真实索引，
                         // 保证 selectedIndex / 删除等操作始终指向源数组的正确位置。
                         ListView {
+                            id: yuvFileListView
                             anchors.fill: parent
                             anchors.margins: 4
                             visible: yuvSetupView.fileList.length > 0
                             clip: true; spacing: 2
                             model: yuvSetupView.sortedFileList
+
+                            // ListView 是 Flickable，空白区点击会被 viewport 吃掉；
+                            // 用 z 高于 delegate 的判断层，indexAt 落在行内则穿透给
+                            // rowMa（保持选中/多选），行外空白直接取消选中。
+                            MouseArea {
+                                z: 10
+                                width: yuvFileListView.width
+                                height: yuvFileListView.height
+                                y: yuvFileListView.contentY
+                                propagateComposedEvents: true
+                                onClicked: function(mouse) {
+                                    const i = yuvFileListView.indexAt(mouse.x, mouse.y)
+                                    if (i >= 0) { mouse.accepted = false; return }
+                                    yuvSetupView._clearSelection()
+                                }
+                            }
                             delegate: Rectangle {
                                 required property string modelData
                                 required property int index
@@ -939,7 +986,7 @@ Item {
                     Rectangle {
                         id: sortMenu
                         visible: false
-                        width: 110
+                        width: 170
                         // 显式高度 = Column 内容高度 + 上下 margin；不用 anchors.fill 让
                         // Column 撑满 parent（那样会与下面这行反向循环绑定，退化成 0 高度，
                         // 只是没裁剪所以文字仍能画出来，背板却消失/错位）。
@@ -1038,12 +1085,13 @@ Item {
                             }
                         }
                         if (newFiles.length === 0) return
-                        const merged = yuvSetupView.fileList.slice()
-                        for (let i = 0; i < newFiles.length; ++i) {
-                            if (merged.indexOf(newFiles[i]) < 0) merged.push(newFiles[i])
-                        }
-                        yuvSetupView.fileList = merged
-                        yuvSetupView.selectedIndex = merged.length - newFiles.length
+                        // 新拖入的文件置顶（默认按加入时间倒序：最新在最上面）
+                        const fresh = newFiles.filter(function(p) {
+                            return yuvSetupView.fileList.indexOf(p) < 0
+                        })
+                        if (fresh.length === 0) return
+                        yuvSetupView.fileList = fresh.concat(yuvSetupView.fileList)
+                        yuvSetupView.selectedIndex = 0
                         yuvSetupStatus.text = ""
                     }
                 }
@@ -1675,19 +1723,19 @@ Item {
                     const sep = Math.max(firstPath.lastIndexOf("/"), firstPath.lastIndexOf("\\"))
                     if (sep > 0) YuvBridge.setLastOpenedFolder(firstPath.substring(0, sep))
                 }
-                // 追加到现有列表末尾并去重，保留用户原有顺序。
-                const merged = yuvSetupView.fileList.slice()
-                for (let i = 0; i < newPaths.length; ++i) {
-                    if (merged.indexOf(newPaths[i]) < 0) merged.push(newPaths[i])
-                }
+                // 新添加的文件置顶（默认按加入时间倒序：最新在最上面）
+                const fresh = newPaths.filter(function(p) {
+                    return yuvSetupView.fileList.indexOf(p) < 0
+                })
+                if (fresh.length === 0) return
+                const merged = fresh.concat(yuvSetupView.fileList)
                 yuvSetupView.fileList = merged
-                // 自动选中新追加的第一个文件
-                var newSelIdx = merged.length - newPaths.length
-                yuvSetupView.selectedIndex = newSelIdx
+                // 自动选中置顶后的第一个新文件
+                yuvSetupView.selectedIndex = 0
                 var s = {}
-                s[merged[newSelIdx]] = true
+                s[merged[0]] = true
                 yuvSetupView._selectedFiles = s
-                yuvSetupView._anchorIndex = newSelIdx
+                yuvSetupView._anchorIndex = 0
                 yuvSetupView._selectAllChecked = false
             }
         }
@@ -1707,18 +1755,19 @@ Item {
                     yuvSetupStatus.text = "未在该文件夹中找到 .yuv / .y4m 文件"
                     return
                 }
-                const merged = yuvSetupView.fileList.slice()
-                for (let i = 0; i < found.length; ++i) {
-                    if (merged.indexOf(found[i]) < 0) merged.push(found[i])
-                }
+                // 新添加的文件置顶（默认按加入时间倒序：最新在最上面）
+                const fresh = found.filter(function(p) {
+                    return yuvSetupView.fileList.indexOf(p) < 0
+                })
+                if (fresh.length === 0) return
+                const merged = fresh.concat(yuvSetupView.fileList)
                 yuvSetupView.fileList = merged
-                // 自动选中新追加的第一个文件
-                var newSelIdx = merged.length - found.length
-                yuvSetupView.selectedIndex = newSelIdx
+                // 自动选中置顶后的第一个新文件
+                yuvSetupView.selectedIndex = 0
                 var s = {}
-                s[merged[newSelIdx]] = true
+                s[merged[0]] = true
                 yuvSetupView._selectedFiles = s
-                yuvSetupView._anchorIndex = newSelIdx
+                yuvSetupView._anchorIndex = 0
                 yuvSetupView._selectAllChecked = false
                 yuvSetupStatus.text = ""
             }
