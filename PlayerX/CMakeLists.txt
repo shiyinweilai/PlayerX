@@ -116,6 +116,7 @@ src/image/ImageBridge.cpp
 src/image/rb_avif_decoder.cpp
 src/image/ImageDisplayItem.cpp
 src/image/ImageSliderCompareItem.cpp
+src/image/ImageComposeBridge.cpp
     # 码流分析工具（独立模块，依赖 RBDemuxer 复用做预扫描）
     # P1 块级分析：H.264 复用 FFmpeg 原生 enc_params side data（无需打补丁），
     #   HEVC 走 CTU 降级；见 src/stream/RBBlockAnalyzer.h 顶部说明。
@@ -266,6 +267,7 @@ qml/stream/StreamHierarchyChart.qml
         qml/image/ImageView.qml
         qml/image/ImageInfoCard.qml
         qml/image/ImageInfoCardSection.qml
+        qml/image/ImageArrangePanel.qml
         # ── Main.qml 拆出的纯逻辑 JS ──
         qml/common/MainLogic.js
         qml/playback/RatingLogic.js

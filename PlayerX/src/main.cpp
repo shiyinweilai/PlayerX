@@ -55,6 +55,7 @@
 #include "image/ImageBridge.h"
 #include "image/ImageDisplayItem.h"
 #include "image/ImageSliderCompareItem.h"
+#include "image/ImageComposeBridge.h"
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -300,6 +301,9 @@ int main(int argc, char* argv[]) {
     // ImageBridge：图片分析工具桥接（独立模块，用 QImageReader 加载图片）
     ImageBridge imageBridge;
 
+    // 图片分析「拼图」桥接（仅 ImageView 使用，零耦合）
+    ImageComposeBridge imageComposeBridge;
+
     // NoticeBarBridge：标题栏公告条显隐（macOS 生效，其它平台空操作）
     NoticeBarBridge noticeBarBridge;
 
@@ -316,6 +320,7 @@ int main(int argc, char* argv[]) {
     engine.rootContext()->setContextProperty("YuvBridge",   &yuvBridge);
     engine.rootContext()->setContextProperty("StreamBridge", &streamBridge);
     engine.rootContext()->setContextProperty("ImageBridge",  &imageBridge);
+    engine.rootContext()->setContextProperty("ImageCompose", &imageComposeBridge);
     // 标题栏公告条显隐控制（QML 按当前 tab 调用；非 mac 平台为空操作）。
     engine.rootContext()->setContextProperty("NoticeBar",    &noticeBarBridge);
     // 全局光标位置探针（窗口边缘拖拽缩放用）

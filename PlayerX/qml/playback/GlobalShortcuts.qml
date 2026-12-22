@@ -113,7 +113,7 @@ Shortcut {
         // 图片分析 tab + 轮播模式：左键 = 上一张（循环）
         if (root.currentTab === "image" && imageView.layoutMode === "carousel") {
             const n = ImageBridge.slotCount
-            if (n > 0) imageView.currentSlot = (imageView.currentSlot - 1 + n) % n
+            if (n > 0) imageView.carouselIndex = (imageView.carouselIndex - 1 + n) % n
             return
         }
         // 码流分析 tab：单帧后退（走 StreamBridge.prevFrame，非 Engine）
@@ -139,7 +139,7 @@ Shortcut {
         // 图片分析 tab + 轮播模式：右键 = 下一张（循环）
         if (root.currentTab === "image" && imageView.layoutMode === "carousel") {
             const n = ImageBridge.slotCount
-            if (n > 0) imageView.currentSlot = (imageView.currentSlot + 1) % n
+            if (n > 0) imageView.carouselIndex = (imageView.carouselIndex + 1) % n
             return
         }
         // 码流分析 tab：单帧前进（走 StreamBridge.nextFrame，非 Engine）

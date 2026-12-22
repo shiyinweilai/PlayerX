@@ -58,6 +58,18 @@ Item {
     property string layoutMode: "auto"
     property int gridColumns: 0      // 0=自动，>0=固定列数
     property int carouselIndex: 0    // 轮播当前位置
+    // 切入轮播时把轮播位置对齐到当前选中的通道，避免切过去后跳到第一张
+    onLayoutModeChanged: {
+        if (layoutMode === "carousel" && ImageBridge.slotCount > 0)
+            carouselIndex = Math.max(0, Math.min(currentSlot, ImageBridge.slotCount - 1))
+    }
+
+    // ── 排列 / 拼图（底部「更多」按钮弹出面板，替代顶部布局下拉）──
+    property bool arrangePanelVisible: false
+    property int composeGap: 0
+    property int composeLabel: 0
+    property string exportFormat: "png"
+    property string exportStatus: ""
 
     // ── 逐通道变换状态（缩放/旋转/翻转/平移）──
     // 用对象存储，key = slot index，value = { scale, rotation, flipH, flipV, panX, panY }
@@ -75,6 +87,13 @@ Item {
     // ── 当前 slot 派生状态 ──
     readonly property int effectiveSlot: {
         if (ImageBridge.slotCount === 0) return 0
+        // 轮播模式用独立的 carouselIndex 作为唯一数据源，
+        // 不与网格/横排共用的 currentSlot 互相干扰。
+        if (layoutMode === "carousel") {
+            const n = ImageBridge.slotCount
+            if (carouselIndex < 0 || carouselIndex >= n) return 0
+            return ImageBridge.hasFile(carouselIndex) ? carouselIndex : 0
+        }
         if (currentSlot >= 0 && currentSlot < ImageBridge.slotCount
             && ImageBridge.hasFile(currentSlot)) return currentSlot
         for (let i = 0; i < ImageBridge.slotCount; ++i) {
@@ -104,6 +123,46 @@ Item {
         if (!imageView._slotHasAlpha(slot)) return
         var s = Object.assign({}, imageView._alphaSlots)
         if (s[slot]) delete s[slot]; else s[slot] = true
+        imageView._alphaSlots = s
+        imageView._alphaVer++
+    }
+    // 底部总控：是否存在任意含 alpha 的通道（决定按钮显隐）
+    function _anySlotHasAlpha() {
+        const _ = globalVer
+        for (let i = 0; i < ImageBridge.slotCount; ++i)
+            if (imageView._slotHasAlpha(i)) return true
+        return false
+    }
+    // 底部总控：是否所有含 alpha 的通道都已开启 Alpha 视图
+    function _allAlphaOn() {
+        const _ = globalVer
+        const __ = _alphaVer
+        let has = false
+        for (let i = 0; i < ImageBridge.slotCount; ++i) {
+            if (!imageView._slotHasAlpha(i)) continue
+            has = true
+            if (!imageView._slotAlphaView(i)) return false
+        }
+        return has
+    }
+    // 底部总控：所有含 alpha 的通道统一切换（与同排 xxxAll 语义一致）。
+    // 若当前已全部开启则全部关闭，否则把所有含 alpha 的通道都打开。
+    function _toggleAllAlpha() {
+        const _ = globalVer
+        const __ = _alphaVer
+        const n = ImageBridge.slotCount
+        let has = false, allOn = true
+        for (let i = 0; i < n; ++i) {
+            if (!imageView._slotHasAlpha(i)) continue
+            has = true
+            if (!imageView._slotAlphaView(i)) allOn = false
+        }
+        if (!has) return
+        var s = Object.assign({}, imageView._alphaSlots)
+        for (let i = 0; i < n; ++i) {
+            if (!imageView._slotHasAlpha(i)) continue
+            if (allOn) delete s[i]; else s[i] = true
+        }
         imageView._alphaSlots = s
         imageView._alphaVer++
     }
@@ -143,7 +202,7 @@ Item {
             imageView._batchProbe()
             imageView._onFileSelected(0)
             imageView._selectedFiles = ({})
-            imageView._selectedFiles[saved[0]] = true
+            imageView._selectedFiles[ordered[0]] = true
             imageView._anchorIndex = 0
             imageView._selectAllChecked = false
         }
@@ -206,10 +265,24 @@ Item {
             topPadding: 6; bottomPadding: 6; leftPadding: 4; rightPadding: 4; spacing: 0
 
             MenuItem {
-                text: "默认（添加顺序）"
+                text: "时间 ↓（最新在前）"
                 height: 28
                 onTriggered: imageView._sortFiles("default")
                 contentItem: Text { text: parent.text; color: imageView._sortMode === "default" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
+            }
+            MenuItem {
+                text: "修改时间 ↓（新→旧）"
+                height: 28
+                onTriggered: imageView._sortFiles("modified_desc")
+                contentItem: Text { text: parent.text; color: imageView._sortMode === "modified_desc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
+            }
+            MenuItem {
+                text: "修改时间 ↑（旧→新）"
+                height: 28
+                onTriggered: imageView._sortFiles("modified_asc")
+                contentItem: Text { text: parent.text; color: imageView._sortMode === "modified_asc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
                 background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
             }
             MenuSeparator { height: 1; topPadding: 4; bottomPadding: 4
@@ -692,6 +765,9 @@ Item {
                 Item {
                     id: singleRoot
                     anchors.fill: parent
+                    // 内嵌工具栏改为 hover 显隐：不再受 C 键（imageInfoVisible）控制，
+                    // 鼠标移入画面才出现；拼图导出/截图时自然不显示。
+                    property bool toolsHovered: false
                     property var _t: {
                         const _ = imageView._transformVer
                         return imageView._getTransform(imageView.effectiveSlot)
@@ -716,6 +792,8 @@ Item {
                     MouseArea {
                         anchors.fill: parent
                         acceptedButtons: Qt.LeftButton  // 左键用于 Ctrl+双击；滚轮不受影响
+                        hoverEnabled: true
+                        onContainsMouseChanged: singleRoot.toolsHovered = containsMouse
                         onDoubleClicked: function(mouse) {
                             if ((mouse.modifiers & Qt.ControlModifier) && imageView.slotActive) {
                                 imageView._zoomReset(imageView.effectiveSlot)
@@ -787,19 +865,6 @@ Item {
                                 color: "#e8c84a"; font.pixelSize: 11; font.bold: true
                                 text: "◐ Alpha 通道"
                             }
-                            // 轮播模式：显示当前位置和总数
-                            Rectangle {
-                                visible: imageView.layoutMode === "carousel" && ImageBridge.slotCount > 1
-                                Layout.preferredWidth: 1; Layout.preferredHeight: 12; color: "#55ffffff"
-                            }
-                            Text {
-                                visible: imageView.layoutMode === "carousel" && ImageBridge.slotCount > 1
-                                color: "#a8d8ff"; font.pixelSize: 11
-                                text: {
-                                    const _ = imageView.globalVer
-                                    return (imageView.effectiveSlot + 1) + "/" + ImageBridge.slotCount + "  ←→切换"
-                                }
-                            }
                             // 动图帧号：内联小号、信息条同行最右侧、随 C 键统一显隐，
                             // 格式 #当前帧/总帧（curFrame 为 0-based，显示时 +1）。
                             // 仅当前 slot 是动图时出现；切帧由 ImageBridge.frameChanged
@@ -824,12 +889,18 @@ Item {
                     // 风格对齐 YuvWindow 底部控制栏：28x22, radius 3, #80252528/#803a3a3d
                     Rectangle {
                         id: singleToolbar
-                        visible: imageView.slotActive
+                        visible: imageView.slotActive && singleRoot.toolsHovered
                         anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottomMargin: 8
                         radius: 4; color: "#8018181c"; z: 5
                         implicitWidth: singleToolRow.implicitWidth + 16; implicitHeight: singleToolRow.implicitHeight + 8
                         width: implicitWidth; height: implicitHeight
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onContainsMouseChanged: if (containsMouse) singleRoot.toolsHovered = true
+                            onExited: singleRoot.toolsHovered = false
+                        }
 
                         Row {
                             id: singleToolRow; anchors.centerIn: parent; spacing: 2
@@ -934,13 +1005,20 @@ Item {
                         delegate: Rectangle {
                             id: gridCell
                             required property int index
-                            x: (index % parent.cols) * (parent.width / parent.cols)
-                            y: Math.floor(index / parent.cols) * (parent.height / parent.rows)
-                            width: parent.width / parent.cols
-                            height: parent.height / parent.rows
+                            property bool toolsHovered: false
+                            // 单元格几何接入 composeGap：拖间距时画面实时联动，
+                            // 与导出拼图 ImageCompose.compose 的 gap 语义一致（单元格间留白）。
+                            readonly property real cellW: (parent.width - (parent.cols - 1) * imageView.composeGap) / parent.cols
+                            readonly property real cellH: (parent.height - (parent.rows - 1) * imageView.composeGap) / parent.rows
+                            x: (index % parent.cols) * (cellW + imageView.composeGap)
+                            y: Math.floor(index / parent.cols) * (cellH + imageView.composeGap)
+                            width: cellW
+                            height: cellH
                             color: "#0a0a0e"
-                            border.color: imageView.currentSlot === index ? "#3a78c8" : "#1a1a20"
-                            border.width: imageView.currentSlot === index ? 2 : 1
+                            // 统一深色细边框：不在画面内绘制选中通道的蓝色高亮，
+                            // 否则多列时会在列分界处出现蓝色竖线（拼图画面不希望出现）
+                            border.color: "#1a1a20"
+                            border.width: 1
 
                             property var _t: {
                                 const _ = imageView._transformVer
@@ -986,12 +1064,18 @@ Item {
 
                             // ── 内嵌工具栏（底部，风格对齐 YuvWindow 底部栏）──
                             Rectangle {
-                                visible: imageView.imageInfoVisible
+                                visible: gridCell.toolsHovered
                                 anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter
                                 anchors.bottomMargin: 4
                                 radius: 3; color: "#8018181c"; z: 5
                                 implicitWidth: gridToolRow.implicitWidth + 12; implicitHeight: gridToolRow.implicitHeight + 6
                                 width: implicitWidth; height: implicitHeight
+                                MouseArea {
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onContainsMouseChanged: if (containsMouse) gridCell.toolsHovered = true
+                                    onExited: gridCell.toolsHovered = false
+                                }
 
                                 Row {
                                     id: gridToolRow; anchors.centerIn: parent; spacing: 1
@@ -1072,6 +1156,8 @@ Item {
                                 anchors.fill: parent
                                 acceptedButtons: Qt.LeftButton  // 只接受左键，右键交给平移区域
                                 cursorShape: Qt.PointingHandCursor
+                                hoverEnabled: true
+                                onContainsMouseChanged: gridCell.toolsHovered = containsMouse
                                 onClicked: imageView.currentSlot = index
                                 onDoubleClicked: function(mouse) {
                                     if (mouse.modifiers & Qt.ControlModifier) {
@@ -1128,18 +1214,19 @@ Item {
                     Row {
                         id: contentRow
                         height: hFlickable.height
-                        spacing: 2
+                        // 间距与导出拼图的 gap 一致，拖间距时画面实时联动
+                        spacing: imageView.composeGap
 
                         Repeater {
                             model: ImageBridge.slotCount
                             delegate: Rectangle {
                                 id: hCell
                                 required property int index
-                                width: ImageBridge.slotCount > 0 ? (hFlickable.width - (ImageBridge.slotCount - 1) * 2) / ImageBridge.slotCount : hFlickable.width
+                                width: ImageBridge.slotCount > 0 ? (hFlickable.width - (ImageBridge.slotCount - 1) * imageView.composeGap) / ImageBridge.slotCount : hFlickable.width
                                 height: contentRow.height
                                 color: "#0a0a0e"
-                                border.color: imageView.currentSlot === hCell.index ? "#3a78c8" : "#1a1a20"
-                                border.width: imageView.currentSlot === hCell.index ? 2 : 1
+                                border.color: "#1a1a20"
+                                border.width: 1
 
                                 property var _t: {
                                     const _ = imageView._transformVer
@@ -1434,42 +1521,88 @@ Item {
                             onClicked: imageView._flipVAll() } }
                     // 分隔
                     Rectangle {
-                        visible: imageView.slotActive && imageView._slotHasAlpha(imageView.effectiveSlot)
+                        visible: imageView._anySlotHasAlpha()
                         width: 1; height: 14; color: "#33ffffff"; anchors.verticalCenter: parent.verticalCenter
                     }
-                    // 当前选中通道的 Alpha 开关（仅该通道含 alpha 时出现）。
-                    // 各通道也可通过自己内嵌工具栏里的 ◐/◑ 按钮独立控制；
-                    // 这里等价于对 effectiveSlot 调用 _toggleSlotAlpha，
-                    // 不影响其它通道。
+                    // 底部总控：一键切换所有含 alpha 的通道（与同排 xxxAll 语义一致）。
+                    // 状态取「是否全部已开启」；各通道内嵌工具栏的 ◐/◑ 仍各自独立控制。
                     Rectangle {
-                        visible: imageView.slotActive && imageView._slotHasAlpha(imageView.effectiveSlot)
+                        visible: imageView._anySlotHasAlpha()
                         width: 62; height: 22; radius: 3
-                        color: imageView._slotAlphaView(imageView.effectiveSlot)
+                        color: imageView._allAlphaOn()
                                ? "#802a5fc0"
                                : (alphaViewMa.containsMouse ? "#803a3a3d" : "#80252528")
-                        border.color: imageView._slotAlphaView(imageView.effectiveSlot) ? "#7eb0ff" : "#803a3a44"; border.width: 1
+                        border.color: imageView._allAlphaOn() ? "#7eb0ff" : "#803a3a44"; border.width: 1
                         Text {
                             anchors.centerIn: parent
-                            text: imageView._slotAlphaView(imageView.effectiveSlot) ? "◐ Alpha" : "◑ Alpha"
-                            color: imageView._slotAlphaView(imageView.effectiveSlot) ? "#fff" : "#e8c84a"
+                            text: imageView._allAlphaOn() ? "◐ Alpha" : "◑ Alpha"
+                            color: imageView._allAlphaOn() ? "#fff" : "#e8c84a"
                             font.pixelSize: 11
                         }
                         ToolTip.visible: alphaViewMa.containsMouse
                         ToolTip.delay: 400
-                        ToolTip.text: "通道 " + (imageView.effectiveSlot + 1) + "：" +
-                                      (imageView._slotAlphaView(imageView.effectiveSlot)
-                                       ? "当前显示 Alpha，点击返回原图"
-                                       : "单独查看 Alpha（白=不透明，黑=透明）")
+                        ToolTip.text: imageView._allAlphaOn()
+                                      ? "当前所有含 Alpha 的通道都在看 Alpha，点击返回原图"
+                                      : "查看所有含 Alpha 通道的 Alpha（白=不透明，黑=透明）"
                         MouseArea {
                             id: alphaViewMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView._toggleSlotAlpha(imageView.effectiveSlot)
+                            onClicked: imageView._toggleAllAlpha()
                         }
+                    }
+
+                    // ── 轮播切换（仅轮播模式显示，放在底部栏避免与顶部路径信息条冲突）──
+                    Rectangle {
+                        visible: imageView.layoutMode === "carousel" && ImageBridge.slotCount > 1
+                        width: 1; height: 14; color: "#33ffffff"; anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Row {
+                        visible: imageView.layoutMode === "carousel" && ImageBridge.slotCount > 1
+                        spacing: 2; anchors.verticalCenter: parent.verticalCenter
+
+                        Rectangle { width: 22; height: 22; radius: 3
+                            color: carPrevMa.containsMouse ? "#803a3a3d" : "#80252528"
+                            border.color: "#803a3a44"; border.width: 1
+                            Text { anchors.centerIn: parent; text: "‹"; color: "#ccc"; font.pixelSize: 14 }
+                            MouseArea { id: carPrevMa; anchors.fill: parent; hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: imageView.carouselIndex =
+                                    (imageView.carouselIndex - 1 + ImageBridge.slotCount) % ImageBridge.slotCount } }
+                        Text {
+                            width: 34; height: 22; verticalAlignment: Text.AlignVCenter
+                            horizontalAlignment: Text.AlignHCenter
+                            text: {
+                                const _ = imageView.globalVer
+                                return (imageView.carouselIndex + 1) + "/" + ImageBridge.slotCount
+                            }
+                            color: "#a8d8ff"; font.pixelSize: 11
+                        }
+                        Rectangle { width: 22; height: 22; radius: 3
+                            color: carNextMa.containsMouse ? "#803a3a3d" : "#80252528"
+                            border.color: "#803a3a44"; border.width: 1
+                            Text { anchors.centerIn: parent; text: "›"; color: "#ccc"; font.pixelSize: 14 }
+                            MouseArea { id: carNextMa; anchors.fill: parent; hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: imageView.carouselIndex =
+                                    (imageView.carouselIndex + 1) % ImageBridge.slotCount } }
                     }
                 }
 
                 // 清空按钮
                 Row {
                     spacing: 6; Layout.alignment: Qt.AlignVCenter; Layout.leftMargin: 12
+
+                    // 更多按钮（弹出面板：切换查看布局 / 导出拼图，替代顶部布局下拉）
+                    Rectangle {
+                        id: arrangeBtn
+                        width: 64; height: 22; radius: 3
+                        color: imageView.arrangePanelVisible ? "#802a5fc0"
+                             : (arrangeBtnMa.containsMouse ? "#803a3a3d" : "#80252528")
+                        border.color: imageView.arrangePanelVisible ? "#5b8def" : "#803a3a44"; border.width: 1
+                        Text { anchors.centerIn: parent; text: "▦ 更多"; color: "#fff"; font.pixelSize: 11 }
+                        MouseArea { id: arrangeBtnMa; anchors.fill: parent; hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: imageView.arrangePanelVisible = !imageView.arrangePanelVisible }
+                    }
 
                     // 滑动对比切换按钮（仅 2 路时显示，等价于快捷键 B）
                     Rectangle {
@@ -1579,6 +1712,32 @@ Item {
                 }
             }
         }
+
+        // ── 排列 / 拼图面板（底部「更多」按钮弹出）──
+        // z:30 高于 DropArea，锚在底部控制栏上方右侧。
+        ImageArrangePanel {
+            id: arrangePanel
+            anchors.right: parent.right
+            anchors.bottom: bottomBar.top
+            anchors.rightMargin: 8
+            anchors.bottomMargin: 8
+            z: 30
+            panelVisible: imageView.arrangePanelVisible && ImageBridge.slotCount > 0
+            layoutMode: imageView.layoutMode
+            gridColumns: imageView.gridColumns
+            composeGap: imageView.composeGap
+            composeLabel: imageView.composeLabel
+            exportFormat: imageView.exportFormat
+            exportStatus: imageView.exportStatus
+            exportPath: imageView._lastExportPath
+            onLayoutSelected: function(mode) { imageView.layoutMode = mode }
+            onColumnsSelected: function(cols) { imageView.gridColumns = cols }
+            onGapSelected: function(gap) { imageView.composeGap = Math.round(gap) }
+            onLabelSelected: function(mode) { imageView.composeLabel = mode }
+            onFormatSelected: function(fmt) { imageView.exportFormat = fmt }
+            onCloseRequested: imageView.arrangePanelVisible = false
+            onExportRequested: imageView._exportCompose()
+        }
     }
 
     // ── 文件 / 文件夹对话框 ──
@@ -1605,19 +1764,18 @@ Item {
                 return
             }
 
-            // SETUP 阶段 → 加入 pending 列表
-            const merged = imageView.pendingFiles.slice()
-            for (let i = 0; i < newPaths.length; ++i) {
-                if (merged.indexOf(newPaths[i]) < 0) merged.push(newPaths[i])
-            }
+            // SETUP 阶段 → 新添加的文件置顶（默认按加入时间倒序）
+            const fresh = newPaths.filter(function(p) { return imageView.pendingFiles.indexOf(p) < 0 })
+            if (fresh.length === 0) return
+            const merged = fresh.concat(imageView.pendingFiles)
             imageView.pendingFiles = merged
-            imageView.pendingSelectedIndex = merged.length - newPaths.length
+            imageView.pendingSelectedIndex = 0
             imageView.pendingStatus = ""
             imageView._batchProbe()
-            imageView._onFileSelected(imageView.pendingSelectedIndex)
+            imageView._onFileSelected(0)
             imageView._selectedFiles = ({})
-            imageView._selectedFiles[merged[imageView.pendingSelectedIndex]] = true
-            imageView._anchorIndex = imageView.pendingSelectedIndex
+            imageView._selectedFiles[merged[0]] = true
+            imageView._anchorIndex = 0
             imageView._selectAllChecked = false
             // 记忆打开位置
             if (newPaths.length > 0)
@@ -1643,18 +1801,18 @@ Item {
                 return
             }
 
-            const merged = imageView.pendingFiles.slice()
-            for (let i = 0; i < found.length; ++i) {
-                if (merged.indexOf(found[i]) < 0) merged.push(found[i])
-            }
+            // 新添加的文件置顶（默认按加入时间倒序）
+            const fresh = found.filter(function(p) { return imageView.pendingFiles.indexOf(p) < 0 })
+            if (fresh.length === 0) return
+            const merged = fresh.concat(imageView.pendingFiles)
             imageView.pendingFiles = merged
-            imageView.pendingSelectedIndex = merged.length - found.length
+            imageView.pendingSelectedIndex = 0
             imageView.pendingStatus = ""
             imageView._batchProbe()
-            imageView._onFileSelected(imageView.pendingSelectedIndex)
+            imageView._onFileSelected(0)
             imageView._selectedFiles = ({})
-            imageView._selectedFiles[merged[imageView.pendingSelectedIndex]] = true
-            imageView._anchorIndex = imageView.pendingSelectedIndex
+            imageView._selectedFiles[merged[0]] = true
+            imageView._anchorIndex = 0
             imageView._selectAllChecked = false
             ImageBridge.setLastOpenedFolder(folder)
         }
@@ -1872,16 +2030,19 @@ Item {
             return
         }
 
-        const merged = imageView.pendingFiles.slice()
-        for (let i = 0; i < newPaths.length; ++i) merged.push(newPaths[i])
+        // 新拖入的文件置顶（默认按加入时间倒序：最新在最上面）。
+        // 保持 newPaths 内部顺序，整批插到列表头部。
+        const merged = newPaths.slice().concat(imageView.pendingFiles.filter(function(p) {
+            return newPaths.indexOf(p) < 0
+        }))
         imageView.pendingFiles = merged
-        imageView.pendingSelectedIndex = merged.length - newPaths.length
+        imageView.pendingSelectedIndex = 0
         imageView.pendingStatus = ""
         imageView._batchProbe()
-        imageView._onFileSelected(imageView.pendingSelectedIndex)
+        imageView._onFileSelected(0)
         imageView._selectedFiles = ({})
-        imageView._selectedFiles[merged[imageView.pendingSelectedIndex]] = true
-        imageView._anchorIndex = imageView.pendingSelectedIndex
+        imageView._selectedFiles[merged[0]] = true
+        imageView._anchorIndex = 0
         imageView._selectAllChecked = false
     }
 
@@ -1897,6 +2058,8 @@ Item {
         switch (mode) {
             case "name_asc": items.sort((a,b) => imageView._fileBasename(a.path).toLowerCase().localeCompare(imageView._fileBasename(b.path).toLowerCase())); break
             case "name_desc": items.sort((a,b) => imageView._fileBasename(b.path).toLowerCase().localeCompare(imageView._fileBasename(a.path).toLowerCase())); break
+            case "modified_desc": items.sort((a,b) => String(b.info.fileModified || "").localeCompare(String(a.info.fileModified || ""))); break
+            case "modified_asc": items.sort((a,b) => String(a.info.fileModified || "").localeCompare(String(b.info.fileModified || ""))); break
             case "size_asc": items.sort((a,b) => (a.info.fileSize||0)-(b.info.fileSize||0)); break
             case "size_desc": items.sort((a,b) => (b.info.fileSize||0)-(a.info.fileSize||0)); break
             case "resolution_desc": items.sort((a,b) => ((b.info.width||0)*(b.info.height||0))-((a.info.width||0)*(a.info.height||0))); break
@@ -1913,9 +2076,10 @@ Item {
     function _sortLabel() {
         switch (imageView._sortMode) {
             case "name_asc": return "名称 ↑"; case "name_desc": return "名称 ↓"
+            case "modified_asc": return "修改时间 ↑"; case "modified_desc": return "修改时间 ↓"
             case "size_asc": return "大小 ↑"; case "size_desc": return "大小 ↓"
             case "resolution_asc": return "分辨率 ↑"; case "resolution_desc": return "分辨率 ↓"
-            default: return "默认"
+            default: return "时间 ↓"
         }
     }
 
@@ -1936,6 +2100,45 @@ Item {
         if (s.indexOf("file://") === 0) return Fs.urlToLocalFile(urlOrStr)
         return s.replace(/\\/g, "/")
     }
+
+    // ── 拼图导出 ──────────────────────────────────────────────────
+    // 由「排列」面板的导出按钮调用：按当前排列方式收集所有已打开 slot 的原图，
+    // 交给 ImageCompose 做纯几何拼接后弹出保存对话框。
+    function _composeRowsCols() {
+        const n = ImageBridge.slotCount
+        if (n <= 0) return { rows: 1, cols: 1 }
+        const mode = imageView.layoutMode
+        if (mode === "horizontal") return { rows: 1, cols: n }      // 拼长图（横）
+        if (mode === "carousel")   return { rows: n, cols: 1 }      // 拼长图（竖）
+        // auto / grid：网格；列数取 gridColumns，0 为自动（≤4两列，>4三列）
+        let cols = imageView.gridColumns > 0 ? imageView.gridColumns : (n <= 4 ? 2 : 3)
+        if (cols > n) cols = n
+        return { rows: Math.ceil(n / cols), cols: cols }
+    }
+    function _exportCompose() {
+        const n = ImageBridge.slotCount
+        if (n <= 0) { imageView.exportStatus = "没有可导出的图片"; return }
+        const imgs = []
+        for (let i = 0; i < n; ++i) {
+            if (ImageBridge.hasFile(i)) imgs.push(ImageBridge.image(i))
+        }
+        if (imgs.length === 0) { imageView.exportStatus = "没有可导出的图片"; return }
+        const rc = imageView._composeRowsCols()
+        const result = ImageCompose.compose(imgs, rc.rows, rc.cols,
+                                           imageView.composeGap,
+                                           "#0a0a0e",
+                                           imageView.composeLabel)
+        if (!result || result.width === 0) { imageView.exportStatus = "拼图生成失败"; return }
+        // 直接导出到 Downloads，文件名用时间戳；成功后左侧出现「打开」按钮
+        const path = ImageCompose.exportToDownloads(result, imageView.exportFormat)
+        if (path.length > 0) {
+            imageView._lastExportPath = path
+            imageView.exportStatus = ""
+        } else {
+            imageView.exportStatus = "导出失败"
+        }
+    }
+    property string _lastExportPath: ""
     function _fileBasename(path) { const p = String(path).replace(/\\/g, "/"); return p.substring(p.lastIndexOf("/") + 1) }
     function _fileDir(path) { const p = String(path).replace(/\\/g, "/"); return p.substring(0, p.lastIndexOf("/")) }
     function _formatFileSize(bytes) {
