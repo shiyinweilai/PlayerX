@@ -64,8 +64,7 @@ Item {
             carouselIndex = Math.max(0, Math.min(currentSlot, ImageBridge.slotCount - 1))
     }
 
-    // ── 排列 / 拼图（底部「更多」按钮弹出面板，替代顶部布局下拉）──
-    property bool arrangePanelVisible: false
+    // ── 拼图导出参数（配置入口已归入顶部「图片分析 ▸ 拼图导出」菜单）──
     property int composeGap: 0
     property int composeLabel: 0
     property string exportFormat: "png"
@@ -1591,19 +1590,6 @@ Item {
                 Row {
                     spacing: 6; Layout.alignment: Qt.AlignVCenter; Layout.leftMargin: 12
 
-                    // 更多按钮（弹出面板：切换查看布局 / 导出拼图，替代顶部布局下拉）
-                    Rectangle {
-                        id: arrangeBtn
-                        width: 64; height: 22; radius: 3
-                        color: imageView.arrangePanelVisible ? "#802a5fc0"
-                             : (arrangeBtnMa.containsMouse ? "#803a3a3d" : "#80252528")
-                        border.color: imageView.arrangePanelVisible ? "#5b8def" : "#803a3a44"; border.width: 1
-                        Text { anchors.centerIn: parent; text: "▦ 更多"; color: "#fff"; font.pixelSize: 11 }
-                        MouseArea { id: arrangeBtnMa; anchors.fill: parent; hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView.arrangePanelVisible = !imageView.arrangePanelVisible }
-                    }
-
                     // 滑动对比切换按钮（仅 2 路时显示，等价于快捷键 B）
                     Rectangle {
                         visible: ImageBridge.slotCount === 2
@@ -1713,31 +1699,6 @@ Item {
             }
         }
 
-        // ── 排列 / 拼图面板（底部「更多」按钮弹出）──
-        // z:30 高于 DropArea，锚在底部控制栏上方右侧。
-        ImageArrangePanel {
-            id: arrangePanel
-            anchors.right: parent.right
-            anchors.bottom: bottomBar.top
-            anchors.rightMargin: 8
-            anchors.bottomMargin: 8
-            z: 30
-            panelVisible: imageView.arrangePanelVisible && ImageBridge.slotCount > 0
-            layoutMode: imageView.layoutMode
-            gridColumns: imageView.gridColumns
-            composeGap: imageView.composeGap
-            composeLabel: imageView.composeLabel
-            exportFormat: imageView.exportFormat
-            exportStatus: imageView.exportStatus
-            exportPath: imageView._lastExportPath
-            onLayoutSelected: function(mode) { imageView.layoutMode = mode }
-            onColumnsSelected: function(cols) { imageView.gridColumns = cols }
-            onGapSelected: function(gap) { imageView.composeGap = Math.round(gap) }
-            onLabelSelected: function(mode) { imageView.composeLabel = mode }
-            onFormatSelected: function(fmt) { imageView.exportFormat = fmt }
-            onCloseRequested: imageView.arrangePanelVisible = false
-            onExportRequested: imageView._exportCompose()
-        }
     }
 
     // ── 文件 / 文件夹对话框 ──

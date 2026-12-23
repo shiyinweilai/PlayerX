@@ -1051,6 +1051,176 @@ MenuBar {
             }
         }
 
+        // ── 查看布局 ▶ ──（原底部「更多」面板的排列方式，互斥单选）
+        // 切换查看布局的同时也决定导出拼图的行列。
+        DarkMenu {
+            title: qsTr("查看布局")
+            DarkMenuItem {
+                text: qsTr("自动（默认）")
+                checked: imageView.layoutMode === "auto"
+                onTriggered: imageView.layoutMode = "auto"
+            }
+            DarkMenuItem {
+                text: qsTr("网格")
+                checked: imageView.layoutMode === "grid"
+                onTriggered: imageView.layoutMode = "grid"
+            }
+            DarkMenuItem {
+                text: qsTr("横排")
+                checked: imageView.layoutMode === "horizontal"
+                onTriggered: imageView.layoutMode = "horizontal"
+            }
+            DarkMenuItem {
+                text: qsTr("轮播")
+                checked: imageView.layoutMode === "carousel"
+                onTriggered: imageView.layoutMode = "carousel"
+            }
+        }
+
+        // ── 网格列数 ▶ ──（auto / grid 模式下同时决定查看网格与拼图列数）
+        DarkMenu {
+            title: qsTr("网格列数")
+            DarkMenuItem {
+                text: qsTr("自动（默认）")
+                checked: imageView.gridColumns === 0
+                onTriggered: imageView.gridColumns = 0
+            }
+            DarkMenuItem {
+                text: qsTr("2 列")
+                checked: imageView.gridColumns === 2
+                onTriggered: imageView.gridColumns = 2
+            }
+            DarkMenuItem {
+                text: qsTr("3 列")
+                checked: imageView.gridColumns === 3
+                onTriggered: imageView.gridColumns = 3
+            }
+            DarkMenuItem {
+                text: qsTr("4 列")
+                checked: imageView.gridColumns === 4
+                onTriggered: imageView.gridColumns = 4
+            }
+        }
+
+        DarkMenuSeparator {}
+
+        // ── 拼图导出 ▶ ──（原底部「更多」面板的参数 + 导出动作）
+        // 菜单无法放连续 Slider，间距改为 5 档离散值（覆盖滑块 0~16 的常用点）；
+        // 导出沿用「⬇ 立即导出…」动作式文案 + 按钮块样式，与「导出对比视频」一致。
+        DarkMenu {
+            title: qsTr("拼图导出")
+
+            DarkMenu {
+                title: qsTr("间距")
+                DarkMenuItem {
+                    text: qsTr("0 px（默认）")
+                    checked: imageView.composeGap === 0
+                    onTriggered: imageView.composeGap = 0
+                }
+                DarkMenuItem {
+                    text: qsTr("2 px")
+                    checked: imageView.composeGap === 2
+                    onTriggered: imageView.composeGap = 2
+                }
+                DarkMenuItem {
+                    text: qsTr("4 px")
+                    checked: imageView.composeGap === 4
+                    onTriggered: imageView.composeGap = 4
+                }
+                DarkMenuItem {
+                    text: qsTr("8 px")
+                    checked: imageView.composeGap === 8
+                    onTriggered: imageView.composeGap = 8
+                }
+                DarkMenuItem {
+                    text: qsTr("16 px")
+                    checked: imageView.composeGap === 16
+                    onTriggered: imageView.composeGap = 16
+                }
+            }
+
+            DarkMenu {
+                title: qsTr("编号")
+                DarkMenuItem {
+                    text: qsTr("不显示（默认）")
+                    checked: imageView.composeLabel === 0
+                    onTriggered: imageView.composeLabel = 0
+                }
+                DarkMenuItem {
+                    text: qsTr("显示通道号")
+                    checked: imageView.composeLabel === 1
+                    onTriggered: imageView.composeLabel = 1
+                }
+            }
+
+            DarkMenu {
+                title: qsTr("导出格式")
+                DarkMenuItem {
+                    text: qsTr("PNG（默认）")
+                    checked: imageView.exportFormat === "png"
+                    onTriggered: imageView.exportFormat = "png"
+                }
+                DarkMenuItem {
+                    text: qsTr("JPG")
+                    checked: imageView.exportFormat === "jpg"
+                    onTriggered: imageView.exportFormat = "jpg"
+                }
+                DarkMenuItem {
+                    text: qsTr("BMP")
+                    checked: imageView.exportFormat === "bmp"
+                    onTriggered: imageView.exportFormat = "bmp"
+                }
+                DarkMenuItem {
+                    text: qsTr("WEBP")
+                    checked: imageView.exportFormat === "webp"
+                    onTriggered: imageView.exportFormat = "webp"
+                }
+                DarkMenuItem {
+                    text: qsTr("TIFF")
+                    checked: imageView.exportFormat === "tiff"
+                    onTriggered: imageView.exportFormat = "tiff"
+                }
+            }
+
+            DarkMenuSeparator {}
+            // 动作项：与「导出对比视频」的「⬇ 立即导出…」同一套按钮块样式。
+            // macOS 走 NSMenu 忽略自绘、只显示 text，靠 ⬇ + 祈使动词跨端保底。
+            DarkMenuItem {
+                id: miExportCompose
+                text: qsTr("⬇  立即导出…")
+                enabled: ImageBridge.slotCount > 0
+                contentItem: Text {
+                    leftPadding: 28
+                    rightPadding: 20
+                    text: miExportCompose.text
+                    color: !miExportCompose.enabled ? "#7a7a80"
+                         : (miExportCompose.hovered ? "#ffffff" : "#8fc4f7")
+                    font.pixelSize: 13
+                    font.bold: true
+                    verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.PlainText
+                    renderType: Text.QtRendering
+                    elide: Text.ElideRight
+                }
+                background: Rectangle {
+                    implicitWidth: 220
+                    implicitHeight: 28
+                    radius: 4
+                    color: !miExportCompose.enabled ? "transparent"
+                         : (miExportCompose.hovered || miExportCompose.highlighted) ? "#2a5fc0"
+                         : "#1a3055"
+                    border.color: miExportCompose.enabled ? "#3d7adf" : "transparent"
+                    border.width: 1
+                }
+                onTriggered: imageView._exportCompose()
+            }
+            // 导出成功后打开上次导出文件（原面板「打开」按钮）
+            DarkMenuItem {
+                text: qsTr("打开上次导出…")
+                enabled: imageView._lastExportPath.length > 0
+                onTriggered: Fs.revealInFileManager(imageView._lastExportPath)
+            }
+        }
     }
 
     // ═══ 码流分析（暂未实现，仅留占位提示）══════════════
