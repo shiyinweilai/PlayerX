@@ -552,6 +552,105 @@ MenuBar {
             }
         }
 
+        // ── 导出对比视频 ▶ ──（与「布局」「画面靠拢」「播放速度」同级的子菜单）
+        // 三档方式互斥单选 + 滑动单程耗时 + 末尾「导出」触发项。
+        // 与「画面靠拢」「布局」等保持完全一致的 DarkMenu/checked 风格，
+        // 配置读 root.compareExportMode / root.compareSlideSpeed，
+        // 触发统一走 root.doCompareExport()（Main.qml 里拼网格 + 调 CompareExport）。
+        DarkMenu {
+            title: qsTr("导出对比视频")
+            DarkMenuItem {
+                text: qsTr("高保真 mp4（推荐）")
+                checked: root.compareExportMode === "hq"
+                enabled: Engine.fileCount > 0
+                onTriggered: root.compareExportMode = "hq"
+            }
+            DarkMenuItem {
+                text: qsTr("完整还原（无损）")
+                checked: root.compareExportMode === "lossless"
+                enabled: Engine.fileCount > 0
+                onTriggered: root.compareExportMode = "lossless"
+            }
+            DarkMenuSeparator {}
+            DarkMenuItem {
+                text: qsTr("滑动导出")
+                checked: root.compareExportMode === "slide"
+                enabled: root.compareSliderActive && Engine.fileCount === 2
+                onTriggered: root.compareExportMode = "slide"
+            }
+
+            // ── 滑动单程耗时 ▶ ──（仅滑动方式 + 2 路滑动对比时有意义）
+            DarkMenu {
+                title: qsTr("滑动单程耗时")
+                enabled: root.compareExportMode === "slide"
+                         && root.compareSliderActive && Engine.fileCount === 2
+                DarkMenuItem {
+                    text: qsTr("5 秒（默认）")
+                    checked: Math.abs(root.compareSlideSpeed - 5.0) < 1e-3
+                    onTriggered: root.compareSlideSpeed = 5.0
+                }
+                DarkMenuItem {
+                    text: qsTr("8 秒")
+                    checked: Math.abs(root.compareSlideSpeed - 8.0) < 1e-3
+                    onTriggered: root.compareSlideSpeed = 8.0
+                }
+                DarkMenuItem {
+                    text: qsTr("4 秒")
+                    checked: Math.abs(root.compareSlideSpeed - 4.0) < 1e-3
+                    onTriggered: root.compareSlideSpeed = 4.0
+                }
+                DarkMenuItem {
+                    text: qsTr("2 秒")
+                    checked: Math.abs(root.compareSlideSpeed - 2.0) < 1e-3
+                    onTriggered: root.compareSlideSpeed = 2.0
+                }
+                DarkMenuItem {
+                    text: qsTr("1 秒")
+                    checked: Math.abs(root.compareSlideSpeed - 1.0) < 1e-3
+                    onTriggered: root.compareSlideSpeed = 1.0
+                }
+            }
+
+            DarkMenuSeparator {}
+            // 「导出」是执行动作，不是第 4 个方式选项，必须与上方单选项拉开差异：
+            //   · 文案用动作符号 ⬇ + 祈使动词 + 省略号 —— macOS 走系统 NSMenu，
+            //     自定义样式会被忽略、只显示 text，所以文本层区分是跨端保底的：
+            //     ✓ = 选中状态，▸ = 展开子菜单，⬇ = 立即执行。
+            //   · Windows/Linux 走 DarkMenuItem 自绘，额外覆盖 contentItem /
+            //     background：常驻淡蓝底 + 描边成"按钮块"、亮蓝加粗文字，
+            //     hover 提亮，与上方透明底白字的单选项一眼可分。
+            DarkMenuItem {
+                id: miDoExport
+                text: qsTr("⬇  立即导出…")
+                enabled: CompareExport.ffmpegAvailable()
+                         && !CompareExport.exporting && Engine.fileCount > 0
+                contentItem: Text {
+                    leftPadding: 28
+                    rightPadding: 20
+                    text: miDoExport.text
+                    color: !miDoExport.enabled ? "#7a7a80"
+                         : (miDoExport.hovered ? "#ffffff" : "#8fc4f7")
+                    font.pixelSize: 13
+                    font.bold: true
+                    verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.PlainText
+                    renderType: Text.QtRendering
+                    elide: Text.ElideRight
+                }
+                background: Rectangle {
+                    implicitWidth: 220
+                    implicitHeight: 28
+                    radius: 4
+                    color: !miDoExport.enabled ? "transparent"
+                         : (miDoExport.hovered || miDoExport.highlighted) ? "#2a5fc0"
+                         : "#1a3055"
+                    border.color: miDoExport.enabled ? "#3d7adf" : "transparent"
+                    border.width: 1
+                }
+                onTriggered: root.doCompareExport()
+            }
+        }
+
         // ── 播放速度 ▶ ──（5 个常用档位 + 减速/加速/重置）
         // 同样不用 Repeater，原因同上。
         DarkMenu {

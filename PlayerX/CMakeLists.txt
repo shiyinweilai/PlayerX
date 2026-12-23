@@ -243,7 +243,6 @@ qt_add_qml_module(PlayerX
         qml/playback/QuickUploadConfirmDialog.qml
         qml/playback/QuickUploadResultDialog.qml
         qml/playback/ExportResultDialog.qml
-        qml/playback/PlayCompareSettingsPanel.qml
         qml/playback/QuickUploadOverwriteDialog.qml
         qml/FileDialogs.qml
         qml/playback/GlobalShortcuts.qml

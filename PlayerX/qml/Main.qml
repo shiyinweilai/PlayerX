@@ -1636,6 +1636,35 @@ ApplicationWindow {
     // 语义是「按本 cell 在网格中的列位置，向整个网格的水平中心偏移」，
     // 所有通道联动，单路 / 单行 1×N 同样适用。session 内生效，切组不重置。
     property real gatherStrength: 0
+    // ─── 导出对比视频配置（菜单「导出对比视频 ▶」使用）───────────────────
+    // 与画面靠拢一样放在 Main 上，供 AppMenuBar 通过 root.xxx 读写；
+    // 配置在 session 内保持，切组不重置。
+    property string compareExportMode: "hq"      // hq | lossless | slide
+    property real   compareSlideSpeed: 5.0       // 滑动单程耗时（秒）
+
+    // 由「导出」菜单项调用：按当前网格拼好路径与行列，落到 CompareExport。
+    function doCompareExport() {
+        if (CompareExport.exporting || !CompareExport.ffmpegAvailable()) return
+        var paths = []
+        for (var i = 0; i < Engine.fileCount; ++i) {
+            var p = Engine.filePathAt(i)
+            if (p && p.length > 0) paths.push(p)
+        }
+        var cols = 1
+        switch (Engine.layoutMode) {
+        case 1: cols = paths.length; break       // SideBySide 1×N
+        case 2: cols = 2; break                 // 2x2
+        case 3: cols = 3; break                 // 2x3 / 3x3
+        case 4: cols = 3; break
+        default: cols = 1; break                // Single
+        }
+        var rows = Math.max(1, Math.ceil(paths.length / Math.max(1, cols)))
+        var m = compareExportMode
+        // 滑动导出只在 2 路滑动对比激活时有效，否则退回高保真
+        if (m === "slide" && !(compareSliderActive && Engine.fileCount === 2)) m = "hq"
+        CompareExport.startExport(paths, rows, cols, Engine.duration,
+                                  m === "lossless", m === "slide", compareSlideSpeed)
+    }
     // 显示器校准系数：所有手机模式下的渲染尺寸 = phoneFixedWidth × phoneDisplayScale。
     //   预设值（如 iPhone 17 Pro Max = 440×956）保留 CSS px 标准口径，不被污染；
     //   每台显示器的物理 PPI 不同（macOS Retina 不同型号有差异），用一次校准把蓝框
@@ -2153,7 +2182,7 @@ ApplicationWindow {
     }
 
     // ─── 右侧栏（标题栏按钮控制，按 currentTab 路由内容） ─────────
-    // 每个模块的右侧栏内容不同：yuv → 直方图统计；image → 图片信息；play → 视频信息 + 画面靠拢 / 导出对比视频两模块；
+    // 每个模块的右侧栏内容不同：yuv → 直方图统计；image → 图片信息；play → 视频信息（画面靠拢 / 导出对比视频归入顶部「播放对比」菜单）；
     // stream → 码流分析（占位）；home → 空（隐藏）。
     Loader {
         id: rightSidebarLoader
@@ -2551,10 +2580,10 @@ Component {
                 }
             }
 
-            // ── 信息区 + 两个设置模块：统一放进可滚动的 Flickable ──────────
+            // ── 视频信息 / 空态速查：统一放进可滚动的 Flickable ──────────────
             // 顶部 tipsCard / laneSwitcherBox 固定，其下所有内容随右栏一起滚动，
-            // 小窗口也不会把设置区块挤出可视区。信息块给固定高度（内容约 10 行），
-            // 设置区块按 implicitHeight 自适应，两者顺序纵向排列。
+            // 小窗口也不会把内容挤出可视区。信息块给固定高度（内容约 10 行）。
+            // 画面靠拢 / 导出对比视频已归入顶部「播放对比」菜单，不再占右栏。
             Flickable {
                 id: playPanelFlick
                 anchors.top: laneSwitcherBox.bottom
@@ -2682,12 +2711,6 @@ Component {
                         }
                     }
 
-                    // ── 画面靠拢 / 导出对比视频两模块（原「更多」菜单 / 弹窗整合于此）──
-                    PlayCompareSettingsPanel {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: implicitHeight
-                        mainRoot: root
-                    }
                 }
             }
         }
