@@ -2153,7 +2153,7 @@ ApplicationWindow {
     }
 
     // ─── 右侧栏（标题栏按钮控制，按 currentTab 路由内容） ─────────
-    // 每个模块的右侧栏内容不同：yuv → 直方图统计；image → 图片信息；play → 播放对比设置（占位）；
+    // 每个模块的右侧栏内容不同：yuv → 直方图统计；image → 图片信息；play → 视频信息 + 画面靠拢 / 导出对比视频两模块；
     // stream → 码流分析（占位）；home → 空（隐藏）。
     Loader {
         id: rightSidebarLoader
@@ -2434,11 +2434,16 @@ Component {
             // ── 顶部 Tips 强提醒卡片（评分中断恢复指引）──
             // 黄橙高亮 + 左侧色条 + ⚠ 图标：醒目但不用红色（避免误读为错误提示），
             // 无渐变无闪烁，关键操作词（铃铛接受 / 直接开始 / 重新下载）纯色高亮。
+            // 【统一水平网格】右栏所有区块左右统一 12px：tips 卡片 / 通道 pill /
+            // 视频信息 / 空态速查 / 两张设置卡片内容左边缘全部对齐到同一竖线；
+            // 卡片类区块的色条贴自身左边缘（margins:1），故黄/蓝色条 x 相同。
             Rectangle {
                 id: tipsCard
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.right: parent.right
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
                 height: tipsCol.implicitHeight + 22
                 radius: 6
                 color: "#211d10"
@@ -2461,7 +2466,7 @@ Component {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.leftMargin: 16
+                    anchors.leftMargin: 12
                     anchors.rightMargin: 12
                     anchors.topMargin: 10
                     spacing: 6
@@ -2474,7 +2479,7 @@ Component {
                     }
                     Text {
                         Layout.fillWidth: true
-                        width: tipsCard.width - 28
+                        width: tipsCard.width - 24
                         textFormat: Text.RichText
                         wrapMode: Text.WordWrap
                         color: "#c8c8d0"
@@ -2510,7 +2515,7 @@ Component {
                         spacing: 6
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
-                        anchors.leftMargin: 10
+                        anchors.leftMargin: 12
                         Repeater {
                             // 按显示顺序遍历：laneOrderBump 变化时重排 pill 顺序
                             model: Engine.fileCount
@@ -2546,132 +2551,142 @@ Component {
                 }
             }
 
-            // ── 视频信息面板（独立可复用面板块）──
-            // 顶部紧贴切换器（单路时切换器高度为 0，直接顶到 body 顶部），
-            // 底部/左/右全部锚定 parent，自动撑满整个面板剩余高度。
-            // 【公告/教学区改造】未打开视频时，此处改为快捷键速查面板
-            // （原主界面空态的快捷键平铺整体迁入，滚动承载，F1 弹窗保留）。
-            VideoInfoBlock {                visible: Engine.fileCount > 0
-                anchors.top: laneSwitcherBox.bottom
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                anchors.right: parent.right
-                playerIdx: panelRoot.selectedIdx
-                title: "视频信息"
-                showCloseHint: false       // 右侧栏不需要"右键关闭"提示
-                showFileName: true
-                filePath: panelRoot.selectedPath
-                hasContent: true
-            }
-
-            // ── 空态：快捷键速查面板（无视频时占满右栏） ──
+            // ── 信息区 + 两个设置模块：统一放进可滚动的 Flickable ──────────
+            // 顶部 tipsCard / laneSwitcherBox 固定，其下所有内容随右栏一起滚动，
+            // 小窗口也不会把设置区块挤出可视区。信息块给固定高度（内容约 10 行），
+            // 设置区块按 implicitHeight 自适应，两者顺序纵向排列。
             Flickable {
-                visible: Engine.fileCount <= 0
+                id: playPanelFlick
                 anchors.top: laneSwitcherBox.bottom
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
                 anchors.right: parent.right
                 contentWidth: width
-                contentHeight: scCol.implicitHeight + 16
+                contentHeight: playPanelCol.implicitHeight + 8
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                 ColumnLayout {
-                    id: scCol
+                    id: playPanelCol
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    anchors.topMargin: 8
-                    spacing: 10
+                    spacing: 0
 
-                    Text {
-                        text: "快捷键速查"
-                        color: "#e8e8ec"
-                        font.pixelSize: 13
-                        font.bold: true
-                    }
-                    Text {
-                        text: "按 F1 可随时打开此速查弹窗"
-                        color: "#7a7f86"
-                        font.pixelSize: 11
-                    }
-
-                    GridLayout {
+                    // 视频信息面板（独立可复用面板块）：有视频时显示
+                    VideoInfoBlock {
                         Layout.fillWidth: true
-                        columns: 1
-                        columnSpacing: 0
-                        rowSpacing: 12
-
-                        ScSection {
-                            Layout.fillWidth: true
-                            title: qsTr("播放")
-                            ScRow { keys: "Space";    desc: qsTr("暂停 / 继续") }
-                            ScRow { keys: "←  /  →";  desc: qsTr("后退 / 前进 5 秒") }
-                            ScRow { keys: ",  /  .";  desc: qsTr("上一帧 / 下一帧") }
-                            ScRow { keys: "R";        desc: qsTr("回到开头") }
-                        }
-                        ScSection {
-                            Layout.fillWidth: true
-                            title: qsTr("视图")
-                            ScRow { keys: "F"; desc: qsTr("切换全屏") }
-                            ScRow { keys: "V"; desc: qsTr("切换视频信息叠加") }
-                            ScRow { keys: "C"; desc: qsTr("切换通道信息叠加（序号 + 文件名）") }
-                            ScRow { keys: "S"; desc: qsTr("多路视频时切换布局如1xN / 2x2 / 3x3") }
-                            ScRow { keys: "B"; desc: qsTr("滑动对比模式（仅 2 路）") }
-                        }
-                        ScSection {
-                            Layout.fillWidth: true
-                            title: qsTr("倍速")
-                            ScRow { keys: "-";        desc: qsTr("减速一档") }
-                            ScRow { keys: "=  /  +";  desc: qsTr("加速一档") }
-                            ScRow { keys: "0";        desc: qsTr("复位为 1.0×") }
-                        }
-                        ScSection {
-                            Layout.fillWidth: true
-                            title: qsTr("单路 / 多路")
-                            ScRow { keys: "1 … 9"; desc: qsTr("切到第 N 路单路；再次按下回到上次的多路布局") }
-                            ScRow { keys: "⤢ / ⤡"; desc: qsTr("放大 / 还原本路（每路 hover 工具栏，等同数字键）") }
-                            ScRow { keys: "⋯";     desc: qsTr("替换本路视频（hover 显示完整路径）") }
-                            ScRow { keys: "✕";     desc: qsTr("关闭本路视频") }
-                        }
-                        ScSection {
-                            Layout.fillWidth: true
-                            title: qsTr("多组对比（仅当多组对比窗口激活时）")
-                            ScRow { keys: "Ctrl+↑"; desc: qsTr("上一组") }
-                            ScRow { keys: "Ctrl+↓"; desc: qsTr("下一组") }
-                        }
-                        ScSection {
-                            Layout.fillWidth: true
-                            title: qsTr("视图缩放 / 平移（所有路同步）")
-                            ScRow { keys: qsTr("鼠标滚轮");    desc: qsTr("以鼠标位置为锚点缩放（0.2× ~ 8×）") }
-                            ScRow { keys: qsTr("右键拖拽");    desc: qsTr("同步平移所有路（画面跟随鼠标方向）") }
-                            ScRow { keys: qsTr("Ctrl+双击");   desc: qsTr("视图复位（缩放/平移归零）") }
-                            ScRow { keys: "⊙";              desc: qsTr("底部工具栏 视图复位按钮") }
-                        }
+                        Layout.preferredHeight: 300
+                        visible: Engine.fileCount > 0
+                        playerIdx: panelRoot.selectedIdx
+                        title: "视频信息"
+                        showCloseHint: false       // 右侧栏不需要"右键关闭"提示
+                        showFileName: true
+                        filePath: panelRoot.selectedPath
+                        hasContent: true
                     }
 
-                    Item {
+                    // 空态：快捷键速查面板（无视频时占上方）
+                    // 高度由内容 implicitHeight 撑开，不设固定 height，避免与
+                    // Flickable 的 contentHeight 计算不一致导致文字重叠。
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        implicitHeight: 18
+                        visible: Engine.fileCount <= 0
+                        spacing: 10
+
                         Text {
-                            id: scLink
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: "查看全部快捷键 →   (F1)"
-                            color: scLinkMA.containsMouse ? "#6aa8ff" : "#7a7f86"
-                            font.pixelSize: 12
-                            font.underline: scLinkMA.containsMouse
+                            text: "快捷键速查"
+                            color: "#e8e8ec"
+                            font.pixelSize: 13
+                            font.bold: true
                         }
-                        MouseArea {
-                            id: scLinkMA
-                            anchors.fill: scLink
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: shortcutsAboutDialogs.openShortcuts()
+                        Text {
+                            text: "按 F1 可随时打开此速查弹窗"
+                            color: "#7a7f86"
+                            font.pixelSize: 11
                         }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 1
+                            columnSpacing: 0
+                            rowSpacing: 12
+
+                            ScSection {
+                                Layout.fillWidth: true
+                                title: qsTr("播放")
+                                ScRow { keys: "Space";    desc: qsTr("暂停 / 继续") }
+                                ScRow { keys: "←  /  →";  desc: qsTr("后退 / 前进 5 秒") }
+                                ScRow { keys: ",  /  .";  desc: qsTr("上一帧 / 下一帧") }
+                                ScRow { keys: "R";        desc: qsTr("回到开头") }
+                            }
+                            ScSection {
+                                Layout.fillWidth: true
+                                title: qsTr("视图")
+                                ScRow { keys: "F"; desc: qsTr("切换全屏") }
+                                ScRow { keys: "V"; desc: qsTr("切换视频信息叠加") }
+                                ScRow { keys: "C"; desc: qsTr("切换通道信息叠加（序号 + 文件名）") }
+                                ScRow { keys: "S"; desc: qsTr("多路视频时切换布局如1xN / 2x2 / 3x3") }
+                                ScRow { keys: "B"; desc: qsTr("滑动对比模式（仅 2 路）") }
+                            }
+                            ScSection {
+                                Layout.fillWidth: true
+                                title: qsTr("倍速")
+                                ScRow { keys: "-";        desc: qsTr("减速一档") }
+                                ScRow { keys: "=  /  +";  desc: qsTr("加速一档") }
+                                ScRow { keys: "0";        desc: qsTr("复位为 1.0×") }
+                            }
+                            ScSection {
+                                Layout.fillWidth: true
+                                title: qsTr("单路 / 多路")
+                                ScRow { keys: "1 … 9"; desc: qsTr("切到第 N 路单路；再次按下回到上次的多路布局") }
+                                ScRow { keys: "⤢ / ⤡"; desc: qsTr("放大 / 还原本路（每路 hover 工具栏，等同数字键）") }
+                                ScRow { keys: "⋯";     desc: qsTr("替换本路视频（hover 显示完整路径）") }
+                                ScRow { keys: "✕";     desc: qsTr("关闭本路视频") }
+                            }
+                            ScSection {
+                                Layout.fillWidth: true
+                                title: qsTr("多组对比（仅当多组对比窗口激活时）")
+                                ScRow { keys: "Ctrl+↑"; desc: qsTr("上一组") }
+                                ScRow { keys: "Ctrl+↓"; desc: qsTr("下一组") }
+                            }
+                            ScSection {
+                                Layout.fillWidth: true
+                                title: qsTr("视图缩放 / 平移（所有路同步）")
+                                ScRow { keys: qsTr("鼠标滚轮");    desc: qsTr("以鼠标位置为锚点缩放（0.2× ~ 8×）") }
+                                ScRow { keys: qsTr("右键拖拽");    desc: qsTr("同步平移所有路（画面跟随鼠标方向）") }
+                                ScRow { keys: qsTr("Ctrl+双击");   desc: qsTr("视图复位（缩放/平移归零）") }
+                                ScRow { keys: "⊙";              desc: qsTr("底部工具栏 视图复位按钮") }
+                            }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 18
+                            Text {
+                                id: scLink
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: "查看全部快捷键 →   (F1)"
+                                color: scLinkMA.containsMouse ? "#6aa8ff" : "#7a7f86"
+                                font.pixelSize: 12
+                                font.underline: scLinkMA.containsMouse
+                            }
+                            MouseArea {
+                                id: scLinkMA
+                                anchors.fill: scLink
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: shortcutsAboutDialogs.openShortcuts()
+                            }
+                        }
+                    }
+
+                    // ── 画面靠拢 / 导出对比视频两模块（原「更多」菜单 / 弹窗整合于此）──
+                    PlayCompareSettingsPanel {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        mainRoot: root
                     }
                 }
             }

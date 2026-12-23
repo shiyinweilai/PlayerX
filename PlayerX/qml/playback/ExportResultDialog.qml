@@ -28,24 +28,42 @@ Dialog {
     property string _phase: "idle"      // idle | running | success | error
     property string _filePath: ""
     property string _errorText: ""
+    property int    _elapsedSec: 0      // 本次导出已用时（秒）
+    property double _startMs: 0
+
+    // 每秒刷新一次已用时；精度够用，且不会像高频 Timer 那样拖界面。
+    Timer {
+        id: elapsedTimer
+        interval: 1000; repeat: true
+        running: dlg._phase === "running"
+        onTriggered: dlg._elapsedSec = Math.floor((Date.now() - dlg._startMs) / 1000)
+    }
+    function _fmtDuration(sec) {
+        var m = Math.floor(sec / 60), s = sec % 60
+        return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s
+    }
 
     Overlay.modal: Rectangle { color: "#aa000000" }
 
     function showRunning() {
         _filePath = ""
         _errorText = ""
+        _startMs = Date.now()
+        _elapsedSec = 0
         _phase = "running"
         open()
     }
     function showSuccess(filePath) {
         _filePath = filePath || ""
         _errorText = ""
+        _elapsedSec = Math.floor((Date.now() - _startMs) / 1000)
         _phase = "success"
         open()
     }
     function showError(msg) {
         _errorText = msg || qsTr("未知错误")
         _filePath = ""
+        _elapsedSec = Math.floor((Date.now() - _startMs) / 1000)
         _phase = "error"
         open()
     }
@@ -118,7 +136,7 @@ Dialog {
             visible: dlg._phase === "running"
             Text {
                 Layout.fillWidth: true
-                text: qsTr("正在离线拼接并编码，只输出完整一次播放，请稍候…")
+                text: qsTr("正在离线合成并编码，只输出完整一次播放，请稍候…")
                 color: "#c8cbd0"; font.pixelSize: 13
                 wrapMode: Text.WordWrap; lineHeight: 1.3
             }
@@ -142,11 +160,19 @@ Dialog {
                     }
                 }
             }
-            Text {
+            // 左侧已用时、右侧百分比，计时与进度各占一端互不挤占
+            RowLayout {
                 Layout.fillWidth: true
-                text: qsTr("进度 %1%").arg(Math.round(CompareExport.progress * 100))
-                color: "#8ad4ff"; font.pixelSize: 12
-                horizontalAlignment: Text.AlignRight
+                spacing: 8
+                Text {
+                    text: qsTr("已用时 %1").arg(dlg._fmtDuration(dlg._elapsedSec))
+                    color: "#9aa0a6"; font.pixelSize: 12
+                }
+                Item { Layout.fillWidth: true }
+                Text {
+                    text: qsTr("进度 %1%").arg(Math.round(CompareExport.progress * 100))
+                    color: "#8ad4ff"; font.pixelSize: 12
+                }
             }
         }
 
@@ -165,6 +191,12 @@ Dialog {
             color: "#8ad4ff"; font.pixelSize: 12
             font.family: "Menlo, Monaco, Courier New, monospace"
             wrapMode: Text.WrapAnywhere; lineHeight: 1.3
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: dlg._phase === "success" || dlg._phase === "error"
+            text: qsTr("耗时 %1").arg(dlg._fmtDuration(dlg._elapsedSec))
+            color: "#9aa0a6"; font.pixelSize: 12
         }
 
         // ── 失败：错误原因 ────────────────────────────────────────────
