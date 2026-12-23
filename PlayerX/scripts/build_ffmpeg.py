@@ -213,6 +213,76 @@ def build_ffmpeg(target: str, mode: str, log_file: str):
     run(["make", "install"], cwd=build_dir, log_file=log_file)
 
 
+def build_export_cli(target: str, install_dir: str, log_file: str):
+    """产出随 App 分发的导出 CLI（install/bin/ffmpeg + ffprobe）。
+
+    「导出对比视频」用 QProcess 起外部 ffmpeg，用户机上没有这两个 CLI 就完全
+    不可用，因此必须由本脚本统一产出，不再另搞二进制目录。
+
+    为何单独编一份 CLI、而不直接给上面的主 configure 加 --enable-libx264：
+    PlayerX 主程序链接的是 install/lib/*.a（LGPL 构建），libx264 是 GPL，
+    给主 configure 加 --enable-gpl 会把主程序链接的库一起变成 GPL。这里只在
+    独立的 obj_cli 目录里编出两个可执行文件（主程序只是 fork 执行它们，不与之
+    链接），既能用 libx264，又不改变主程序的许可状态。
+
+    产物覆盖 install/bin/ffmpeg 与 install/bin/ffprobe：
+      macOS   → 带 libx264（无损档 H.264 mp4），且 --disable-xlib/libxcb 去掉
+                brew X11 动态依赖，可随 .app 分发；
+      Windows → 主构建产出的 PE 已是静态自包含，且没有可用的 mingw 版
+                libx264，直接保留主构建 CLI（无损档自动回退 mpeg4 mp4）。
+    """
+    if target != "macos":
+        return
+
+    # libx264 静态库来自构建机 brew install x264（零依赖包，只提供 .a/.h/.pc）。
+    # 这是构建期依赖，不进发布包；找不到时只 warn，导出能力自动降级。
+    x264_a = "/opt/homebrew/lib/libx264.a"
+    x264_pc = "/opt/homebrew/lib/pkgconfig/x264.pc"
+    if not (os.path.isfile(x264_a) and os.path.isfile(x264_pc)):
+        warn("未找到 libx264 静态库（brew install x264），导出 CLI 不带 libx264；")
+        warn("无损档将自动回退到高质量 mp4，不影响高保真档与播放功能")
+        return
+
+    # FFmpeg configure 用 pkg-config 得到 -L... -lx264，同目录若同时存在
+    # libx264.dylib 会被链接器优先选中，导致 CLI 带 brew 动态依赖、无法分发。
+    # 造一个只有 .a 的目录并配一份改写 prefix 的 .pc，强制静态链接。
+    x264_dir = os.path.join(FFMPEG_BUILD, "x264-static")
+    pc_dir = os.path.join(x264_dir, "lib", "pkgconfig")
+    inc_dir = os.path.join(x264_dir, "include")
+    for d in (pc_dir, inc_dir):
+        os.makedirs(d, exist_ok=True)
+    shutil.copy2(x264_a, os.path.join(x264_dir, "lib", "libx264.a"))
+    for h in ("x264.h", "x264_config.h"):
+        src = os.path.join("/opt/homebrew/include", h)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(inc_dir, h))
+    import re
+    pc = open(x264_pc, encoding="utf-8").read()
+    pc = re.sub(r"^prefix=.*$", "prefix=" + x264_dir, pc, flags=re.M)
+    with open(os.path.join(pc_dir, "x264.pc"), "w", encoding="utf-8") as f:
+        f.write(pc)
+
+    cli_dir = os.path.join(FFMPEG_BUILD, "obj_cli")
+    os.makedirs(cli_dir, exist_ok=True)
+    cfg = [os.path.join(FFMPEG_SRC, "configure"), f"--prefix={install_dir}",
+           "--disable-libcurl", "--disable-shared", "--enable-static",
+           "--enable-gpl", "--enable-libx264",
+           "--disable-xlib", "--disable-libxcb",
+           "--extra-cflags=-mmacosx-version-min=13.0",
+           "--extra-ldflags=-mmacosx-version-min=13.0"]
+    env = dict(os.environ)
+    env["PKG_CONFIG_PATH"] = pc_dir
+    run(cfg, cwd=cli_dir, log_file=log_file, env=env)
+    run(["make", "-j", str(os.cpu_count() or 1), "ffmpeg", "ffprobe"],
+        cwd=cli_dir, log_file=log_file)
+
+    bin_dir = os.path.join(install_dir, "bin")
+    os.makedirs(bin_dir, exist_ok=True)
+    for name in ("ffmpeg", "ffprobe"):
+        shutil.copy2(os.path.join(cli_dir, name), os.path.join(bin_dir, name))
+    success(f"导出 CLI 已就位（带 libx264，静态自包含）：{bin_dir}")
+
+
 def init_dirs(build_dir: str, install_dir: str, clean: bool):
     if clean:
         for d in (build_dir, install_dir):
@@ -258,6 +328,7 @@ def main():
     info(f"  日志文件: {log_file}")
 
     build_ffmpeg(args.platform, args.mode, log_file)
+    build_export_cli(args.platform, install_dir, log_file)
 
     success(f"FFmpeg 构建完成：{install_dir}")
 

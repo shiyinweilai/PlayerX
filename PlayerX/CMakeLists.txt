@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 # 应用版本号：单点维护处。会通过 APP_VERSION_STR 注入到 C++（Updater 用作
 # currentVersion）和 QML（关于对话框 / 更新弹窗显示）。
 # 发新版本时只改这一行，不要在源码里另写硬编码版本。
-project(PlayerX VERSION 3.2.0 LANGUAGES CXX C)
+project(PlayerX VERSION 3.2.1 LANGUAGES CXX C)
 
 # 在 macOS 上启用 Objective-C++（用于 ScreenProbe 直接调用 NSScreen / 注册
 # NSApplicationDidChangeScreenParametersNotification —— 绕开 Qt screen 子系统
@@ -467,7 +467,35 @@ else()
     )
 endif()
 
-# ─── default_configs/ 内置默认评分配置（出厂配置，跟随软件发布）──
+# ─── 导出对比视频用的 ffmpeg/ffprobe CLI（随 App 分发）────────────────────
+# CompareExportBridge 通过 QProcess 起外部 ffmpeg 做 xstack 拼接与编码，
+# 用户机上没有这两个 CLI 就完全无法导出，因此必须随发布包一起分发。
+# 来源统一为 scripts/build_ffmpeg.py 产出的 ${FFMPEG_INSTALL_DIR}/bin/
+# （macOS 那份由脚本加 --enable-libx264 静态重编、无 brew/X11 动态依赖），
+# 不再另设二进制目录：源码 third_party/ffmpeg → 该 install/bin → App。
+# build.py 打包时 walk 整个产物目录，落到这里的文件会自动进 zip / NSIS 安装包。
+# 用生成器表达式取文件名，Windows 侧的 .exe 由同一规则覆盖。
+if(APPLE)
+    set(_export_cli_src "${FFMPEG_INSTALL_DIR}/bin")
+    set(_export_cli_dst "$<TARGET_BUNDLE_DIR:PlayerX>/Contents/Resources/ffmpeg")
+    set(_export_ffmpeg_name ffmpeg)
+    set(_export_ffprobe_name ffprobe)
+else()
+    set(_export_cli_src "${FFMPEG_INSTALL_DIR}/bin")
+    set(_export_cli_dst "$<TARGET_FILE_DIR:PlayerX>/ffmpeg")
+    set(_export_ffmpeg_name ffmpeg.exe)
+    set(_export_ffprobe_name ffprobe.exe)
+endif()
+add_custom_command(TARGET PlayerX POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_export_cli_dst}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_export_cli_src}/${_export_ffmpeg_name}" "${_export_cli_dst}/${_export_ffmpeg_name}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_export_cli_src}/${_export_ffprobe_name}" "${_export_cli_dst}/${_export_ffprobe_name}"
+    COMMENT "Copying export ffmpeg/ffprobe CLI into app bundle"
+)
+
+# ─── 内置默认评分配置目录（出厂配置，跟随软件发布）──
 # 每模式一份 <mode>.json（subjective / quality / quality_slide / multi_dim / test），
 # 运行时从 Resources/default_configs/ 读取。远程"接受"只写覆盖层
 # （dimsByMode.json / checklistByMode.json / tagByMode.json），永不改写本目录，
@@ -511,5 +539,22 @@ if(APPLE)
 else()
     install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/doc/default_configs"
         DESTINATION bin
+    )
+endif()
+# 导出对比视频用的 CLI：随 App 安装一同分发，否则用户机上导出功能不可用。
+# 来源同样是 scripts/build_ffmpeg.py 的 ${FFMPEG_INSTALL_DIR}/bin/。
+if(APPLE)
+    install(FILES
+        "${FFMPEG_INSTALL_DIR}/bin/ffmpeg"
+        "${FFMPEG_INSTALL_DIR}/bin/ffprobe"
+        DESTINATION "PlayerX.app/Contents/Resources/ffmpeg"
+        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                    GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
+    )
+else()
+    install(FILES
+        "${FFMPEG_INSTALL_DIR}/bin/ffmpeg.exe"
+        "${FFMPEG_INSTALL_DIR}/bin/ffprobe.exe"
+        DESTINATION "bin/ffmpeg"
     )
 endif()

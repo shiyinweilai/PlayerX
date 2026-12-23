@@ -1035,9 +1035,30 @@ ToolBar {
                     color: "#8a8f96"; font.pixelSize: 10
                     verticalAlignment: Text.AlignVCenter
                 }
-                // 导出（导出中禁用点击）；成功改由独立弹窗提醒，不再在菜单内提示
+                // 收集当前并排画面的路径与网格行列（两个导出档共用）
+                function currentGrid() {
+                    var paths = []
+                    for (var i = 0; i < Engine.fileCount; ++i) {
+                        var p = Engine.filePathAt(i)
+                        if (p && p.length > 0) paths.push(p)
+                    }
+                    var cols = 1, rows = 1
+                    var n = paths.length
+                    switch (Engine.layoutMode) {
+                    case 1: cols = n; break                 // SideBySide 1×N
+                    case 2: cols = 2; break                 // 2x2
+                    case 3: cols = 3; break                 // 2x3
+                    case 4: cols = 3; break                 // 3x3
+                    default: cols = 1; break                // Single
+                    }
+                    rows = Math.max(1, Math.ceil(n / cols))
+                    return { paths: paths, rows: rows, cols: cols }
+                }
+
+                // 导出（高保真 mp4）：不做任何无谓像素转换，显式写色彩标记
                 Rectangle {
                     width: parent.width; height: 28; radius: 4
+                    opacity: CompareExport.ffmpegAvailable() ? 1.0 : 0.45
                     color: exportRowHover.hovered ? "#0a64f0" : "transparent"
                     Row {
                         anchors.fill: parent
@@ -1054,25 +1075,47 @@ ToolBar {
                     TapHandler {
                         onTapped: {
                             if (CompareExport.exporting) return
-                            var paths = []
-                            for (var i = 0; i < Engine.fileCount; ++i) {
-                                var p = Engine.filePathAt(i)
-                                if (p && p.length > 0) paths.push(p)
-                            }
-                            var cols = 1, rows = 1
-                            var n = paths.length
-                            switch (Engine.layoutMode) {
-                            case 1: cols = n; break                 // SideBySide 1×N
-                            case 2: cols = 2; break                 // 2x2
-                            case 3: cols = 3; break                 // 2x3
-                            case 4: cols = 3; break                 // 3x3
-                            default: cols = 1; break                // Single
-                            }
-                            rows = Math.max(1, Math.ceil(n / cols))
-                            CompareExport.startExport(paths, rows, cols, Engine.duration)
+                            if (!CompareExport.ffmpegAvailable()) return
+                            var g = moreListCol.currentGrid()
+                            CompareExport.startExport(g.paths, g.rows, g.cols, Engine.duration)
                             morePopup.close()
                         }
                     }
+                    ToolTip.visible: exportRowHover.hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: CompareExport.ffmpegAvailable()
+                                  ? qsTr("高保真 mp4：不改原始像素、显式色彩标记，兼容性好")
+                                  : qsTr("未找到内置 ffmpeg，导出不可用")
+                }
+                // 完整还原（无损）：libx264 -qp 0 数学无损，逐像素一致（mp4，体积较大）
+                Rectangle {
+                    width: parent.width; height: 28; radius: 4
+                    opacity: CompareExport.ffmpegAvailable() ? 1.0 : 0.45
+                    color: losslessRowHover.hovered ? "#0a64f0" : "transparent"
+                    Row {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 6
+                        Text { width: 14; anchors.verticalCenter: parent.verticalCenter
+                            text: "◇"; color: "#8fe5c0"; font.pixelSize: 13
+                            verticalAlignment: Text.AlignVCenter }
+                        Text { anchors.verticalCenter: parent.verticalCenter
+                            text: "完整还原（无损）"
+                            color: "#8fe5c0"; font.pixelSize: 13
+                            verticalAlignment: Text.AlignVCenter }
+                    }
+                    HoverHandler { id: losslessRowHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler {
+                        onTapped: {
+                            if (CompareExport.exporting) return
+                            if (!CompareExport.ffmpegAvailable()) return
+                            var g = moreListCol.currentGrid()
+                            CompareExport.startExport(g.paths, g.rows, g.cols, Engine.duration, true)
+                            morePopup.close()
+                        }
+                    }
+                    ToolTip.visible: losslessRowHover.hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: qsTr("无损 mp4：逐像素与原始视频一致，标准 H.264 码流（文件较大）")
                 }
             }
         }

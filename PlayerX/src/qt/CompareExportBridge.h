@@ -38,9 +38,11 @@ public:
     //   paths    ：各路视频的绝对路径（顺序与屏幕上的 lane 顺序一致）
     //   rows/cols：网格行列（与当前布局一致）
     //   duration ：导出时长（秒），即完整播放一次；<=0 时不加 -t
-    // 立即返回是否成功启动；最终结果通过 exportFinished 信号回报。
+    //   lossless ：true=「完整还原」档，libx264 -qp 0 数学无损（mp4），
+    //              逐像素与原视频一致；ffmpeg 无 libx264 时回退 ffv1/mkv；
+    //              false=高保真 mp4 档（默认，兼容性好，去掉所有无谓像素转换）
     Q_INVOKABLE bool startExport(const QStringList& paths, int rows, int cols,
-                                 double duration);
+                                 double duration, bool lossless = false);
 
     // 取消进行中的导出（若用户点了返回/清空时调用，避免野进程）。
     Q_INVOKABLE void cancelExport();
