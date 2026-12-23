@@ -13,11 +13,13 @@
 namespace {
 
 // 与项目其它导出一致：时间戳命名，避免覆盖
-QString makeOutPath(const QString& dir) {
+QString makeOutPath(const QString& dir, bool slideMode) {
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
-    QString p = QDir(dir).filePath(QStringLiteral("compare_%1.mp4").arg(stamp));
+    const QString prefix = slideMode ? QStringLiteral("compare_slide_") : QStringLiteral("compare_");
+    QString p = QDir(dir).filePath(prefix + stamp + QStringLiteral(".mp4"));
     for (int i = 2; QFileInfo::exists(p) && i < 100; ++i)
-        p = QDir(dir).filePath(QStringLiteral("compare_%1_%2.mp4").arg(stamp).arg(i));
+        p = QDir(dir).filePath(prefix + stamp + QStringLiteral("_%1.mp4").arg(i));
+    return p;
     return p;
 }
 
@@ -109,9 +111,14 @@ bool CompareExportBridge::ffmpegAvailable() const {
 }
 
 bool CompareExportBridge::startExport(const QStringList& paths, int rows, int cols,
-                                      double duration, bool lossless) {
+                                      double duration, bool lossless,
+                                      bool slideMode, double slideSpeed) {
     if (m_exporting) return false;              // 一次只允许一个导出进程
     if (paths.isEmpty() || rows < 1 || cols < 1) return false;
+
+    // 滑动模式只对恰好两路有意义：与界面"滑动对比（仅 2 路）"保持一致。
+    // 非 2 路时静默退回普通的 xstack 并排导出，不报错打断用户。
+    if (slideMode && paths.size() != 2) slideMode = false;
 
     const QString ffmpeg = findFfmpeg();
     if (ffmpeg.isEmpty()) {
@@ -187,13 +194,19 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
 
     QStringList args;
     args << QStringLiteral("-hide_banner") << QStringLiteral("-loglevel") << QStringLiteral("error")
-         << QStringLiteral("-y");
+         << QStringLiteral("-y")
+         // 让 ffmpeg 定时把 out_time_ms 写到 stdout，QML 侧据此显示真实进度条。
+         // 不加 -nostats：progress 与 stats 是两套独立输出，互不干扰。
+         << QStringLiteral("-progress") << QStringLiteral("pipe:1");
     for (const QString& p : paths)
         args << QStringLiteral("-i") << p;
 
     // ── filtergraph：能不做转换就不做 ────────────────────────────────────
     // 同尺寸 + 同 pix_fmt（本项目对比场景的常态）→ 每路只做 setsar=1，
     // 直接喂给 xstack，像素值完全不变。只有尺寸不一致才补 scale/pad。
+    // 滑动模式：两路各自铺满同一画面，用 blend 按"随时间来回扫的分割线"
+    // 取左路/右路，中间画一条 2px 白线 —— 与界面 SliderCompareItem 的语义
+    // 一致（左半取左路、右半取右路、分割线 1 物理像素白线）。
     QStringList chains;
     QStringList labels;
     for (int i = 0; i < n; ++i) {
@@ -208,14 +221,40 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
                       .arg(i).arg(cellW).arg(cellH).arg(lab);
         }
     }
-    // xstack 布局：按行列顺序从左到右、从上到下排布
-    QStringList layout;
-    for (int i = 0; i < n; ++i) {
-        const int r = i / cols, c = i % cols;
-        layout << QStringLiteral("%1_%2").arg(c * cellW).arg(r * cellH);
+    if (slideMode) {
+        // 单程耗时 S（秒）：分割线位置 = W * (1 - |2*mod(T,2S)/(2S) - 1|)，
+        // 即三角波：T=0 在 x=0，T=S 到 x=W（最右），T=2S 回到 x=0，如此往复。
+        // 默认从左到右滑动再滑动回来、来回往复，正是滑动对比最直观的展示。
+        // 用 blend 分别指定三个平面的表达式：Y 平面画 3px 白线（清晰可见），
+        // U/V 平面直接按分割取值，避免把 255 写进色度平面造成色偏。
+        // 注意 blend 表达式里 W 是"当前平面宽"：色度平面 W 为亮度宽的一半，
+        // 因此 W*TRI 自动按比例落在正确的色度分割位置，无需再乘 SW。
+        const double S = slideSpeed > 0 ? slideSpeed : 2.0;
+        const QString P = QString::number(2.0 * S, 'f', 3);
+        // 三角波 TRI：T=0 为 0（分割线在 x=0，左路仅占一线，画面几乎全为
+        // B=右路），T=S 为 1（分割线到 x=W，画面全为 A=左路），T=2S 又回到
+        // 0。即分割线从左到右滑动、再滑动回来，来回往复，正是用户要求的
+        // 滑动对比展示方式。
+        const QString tri = QStringLiteral("(1-abs(2*mod(T,%1)/%1-1))").arg(P);
+        // Y 平面：分割线画 3px 白线 + 两侧各 1px 黑描边（共 5px）。
+        // 硬件编码器在 8Mbps 下会把 3px 纯白线压到与周围亮度几乎一致，
+        // 加黑描边形成明暗对比后，有损档下分割线依然清晰可辨。
+        const QString exprY = QStringLiteral(
+            "if(lt(abs(X-W*%1),1.5),255,if(lt(abs(X-W*%1),2.5),16,"
+            "if(lte(X,W*%1),A,B)))").arg(tri, tri, tri);
+        const QString exprUV = QStringLiteral("if(lte(X,W*%1),A,B)").arg(tri);
+        chains << QStringLiteral("%1blend=c0_expr='%2':c1_expr='%3':c2_expr='%3'[v]")
+                  .arg(labels.join(QString()), exprY, exprUV);
+    } else {
+        // xstack 布局：按行列顺序从左到右、从上到下排布
+        QStringList layout;
+        for (int i = 0; i < n; ++i) {
+            const int r = i / cols, c = i % cols;
+            layout << QStringLiteral("%1_%2").arg(c * cellW).arg(r * cellH);
+        }
+        chains << QStringLiteral("%1xstack=inputs=%2:layout=%3:fill=black[v]")
+                  .arg(labels.join(QString()), QString::number(n), layout.join(QStringLiteral("|")));
     }
-    chains << QStringLiteral("%1xstack=inputs=%2:layout=%3:fill=black[v]")
-              .arg(labels.join(QString()), QString::number(n), layout.join(QStringLiteral("|")));
 
     args << QStringLiteral("-filter_complex") << chains.join(QStringLiteral(";"))
          << QStringLiteral("-map") << QStringLiteral("[v]");
@@ -254,7 +293,9 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
                  << QStringLiteral("-movflags") << QStringLiteral("+faststart");
         }
     } else {
-        const double outPixels = double(cellW) * double(cellH) * double(rows) * double(cols);
+        // 滑动模式输出单路尺寸；并排模式输出整个网格。
+        const double areaScale = slideMode ? 1.0 : double(rows) * double(cols);
+        const double outPixels = double(cellW) * double(cellH) * areaScale;
         const long long bps = qBound<long long>(8000000LL,
                                 qint64(outPixels * 1.5), 80000000LL);
         encoderArgs(args, bps);
@@ -270,11 +311,32 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
              << QStringLiteral("-color_range")    << colorRange;
     }
 
-    m_outPath = makeOutPath(downloadsDir());
+    m_outPath = makeOutPath(downloadsDir(), slideMode);
     args << m_outPath;
+
+    m_targetDuration = duration > 0 ? duration : 0.0;
+    m_progress = 0.0;
+    m_progressBuf.clear();
+    emit progressChanged();
 
     m_proc = new QProcess(this);
     QProcess* proc = m_proc;
+    // ffmpeg -progress pipe:1 每 ~0.5s 输出一段 key=value，其中 out_time_ms
+    // 是已编码到的微秒数。按目标时长换算成 0~1 的进度，驱动弹窗进度条。
+    connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc]() {
+        m_progressBuf += QString::fromLocal8Bit(proc->readAllStandardOutput());
+        int nl;
+        while ((nl = m_progressBuf.indexOf(QLatin1Char('\n'))) >= 0) {
+            const QString line = m_progressBuf.left(nl).trimmed();
+            m_progressBuf.remove(0, nl + 1);
+            if (!line.startsWith(QLatin1String("out_time_ms="))) continue;
+            bool ok = false;
+            const qint64 us = line.mid(12).toLongLong(&ok);
+            if (!ok || m_targetDuration <= 0) continue;
+            const double p = qBound(0.0, double(us) / 1e6 / m_targetDuration, 1.0);
+            if (p > m_progress) { m_progress = p; emit progressChanged(); }
+        }
+    });
     connect(proc, &QProcess::errorOccurred, this,
             [this](QProcess::ProcessError) {
                 finish(false, QStringLiteral("ffmpeg 启动失败"));
@@ -305,6 +367,8 @@ void CompareExportBridge::cancelExport() {
         proc->waitForFinished(1000);
     }
     proc->deleteLater();
+    m_progress = 0.0;
+    emit progressChanged();
     if (m_exporting) {
         m_exporting = false;
         emit exportingChanged();
@@ -319,6 +383,8 @@ void CompareExportBridge::finish(bool ok, const QString& msg) {
         m_proc = nullptr;
     }
     m_exporting = false;
+    m_progress = ok ? 1.0 : 0.0;
+    emit progressChanged();
     emit exportingChanged();
     emit exportFinished(ok, msg);
 }

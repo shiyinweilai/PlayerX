@@ -28,8 +28,11 @@ public:
     ~CompareExportBridge() override;
 
     Q_PROPERTY(bool exporting READ exporting NOTIFY exportingChanged)
+    // 导出进度 0.0~1.0（由 ffmpeg -progress 的 out_time_ms / 目标时长推算）
+    Q_PROPERTY(double progress READ progress NOTIFY progressChanged)
 
     bool exporting() const { return m_exporting; }
+    double progress() const { return m_progress; }
 
     // 探测 ffmpeg 可执行文件是否可用（供 QML 决定按钮是否可用）。
     Q_INVOKABLE bool ffmpegAvailable() const;
@@ -39,16 +42,22 @@ public:
     //   rows/cols：网格行列（与当前布局一致）
     //   duration ：导出时长（秒），即完整播放一次；<=0 时不加 -t
     //   lossless ：true=「完整还原」档，libx264 -qp 0 数学无损（mp4），
-    //              逐像素与原视频一致；ffmpeg 无 libx264 时回退 ffv1/mkv；
+    //              逐像素与原视频一致；ffmpeg 无 libx264 时回退 mpeg4 mp4；
     //              false=高保真 mp4 档（默认，兼容性好，去掉所有无谓像素转换）
+    //   slideMode：true=「滑动模式导出」，仅 2 路有效。输出单路尺寸的一路视频，
+    //              分割线随时间从左到右、再滑动回来，来回往复，以体现滑动
+    //              对比差异（对应界面上的"滑动对比"模式）；false=原 xstack 并排。
+    //   slideSpeed：分割线单程耗时（秒），越小越快；<=0 时用默认 2.0 秒。
     Q_INVOKABLE bool startExport(const QStringList& paths, int rows, int cols,
-                                 double duration, bool lossless = false);
+                                 double duration, bool lossless = false,
+                                 bool slideMode = false, double slideSpeed = 2.0);
 
     // 取消进行中的导出（若用户点了返回/清空时调用，避免野进程）。
     Q_INVOKABLE void cancelExport();
 
 signals:
     void exportingChanged();
+    void progressChanged();
     // ok=true 时 path 为实际输出文件绝对路径；ok=false 时 path 为错误描述
     void exportFinished(bool ok, const QString& path);
 
@@ -60,6 +69,9 @@ private:
 
     QProcess* m_proc = nullptr;
     bool      m_exporting = false;
+    double    m_progress = 0.0;
+    double    m_targetDuration = 0.0;   // 本次导出的目标秒数，用于换算进度
+    QString   m_progressBuf;            // -progress pipe:1 的行缓冲
     QString   m_outPath;
 };
 

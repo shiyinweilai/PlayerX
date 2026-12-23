@@ -22,12 +22,20 @@ ToolBar {
     property var ratingToast: null
     property var exportResultDialog: null
 
-    // 播放对比导出结果（失败原因仅供悬停查看；成功改由独立弹窗提醒）
+    // 监听独立导出桥接：开始 → 弹共用进度面板，成功 → 同面板切成功态，
+    // 失败 → 同面板切失败态。普通导出 / 完整还原 / 滑动导出共用这一套。
     property string _exportResultText: ""
 
-    // 监听独立导出桥接的完成信号：成功弹独立结果弹窗，失败保留原因供悬停查看
+    // 滑动模式导出：分割线单程耗时（秒），越小越快；默认 5.0（从左到右再回来，来回往复）
+    property real slideExportSpeed: 5.0
+    readonly property string slideSpeedLabel: topBar.slideExportSpeed + " 秒"
+
     Connections {
         target: CompareExport
+        function onExportingChanged() {
+            if (CompareExport.exporting && topBar.exportResultDialog)
+                topBar.exportResultDialog.showRunning()
+        }
         function onExportFinished(ok, path) {
             if (ok) {
                 topBar._exportResultText = ""
@@ -35,6 +43,7 @@ ToolBar {
             } else {
                 topBar._exportResultText = path
                 console.log("[CompareExport] 导出失败:", path)
+                if (topBar.exportResultDialog) topBar.exportResultDialog.showError(path)
             }
         }
     }
@@ -972,6 +981,7 @@ ToolBar {
             // 关闭时打时间戳，供 moreBtn.onClicked 吃掉紧随其后的"外部关闭"连击
             onClosed: {
                 if (moreBtn) moreBtn._menuClosedAtMs = Date.now()
+                slideSpeedPopup.close()
             }
             function openAt(anchorBtn) {
                 var p = anchorBtn.mapToItem(parent, 0, 0)
@@ -988,6 +998,10 @@ ToolBar {
             contentItem: Column {
                 id: moreListCol
                 spacing: 0
+
+                // 滑动模式导出仅在"仅 2 路且已进入滑动对比"时可用
+                readonly property bool slideAvailable: root && root.compareSliderActive
+                                                       && Engine.fileCount === 2
 
                 // 分区标题：画面靠拢
                 Text {
@@ -1064,10 +1078,10 @@ ToolBar {
                         anchors.fill: parent
                         anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 6
                         Text { width: 14; anchors.verticalCenter: parent.verticalCenter
-                            text: CompareExport.exporting ? "…" : "⬇"; color: "#e8e8ec"; font.pixelSize: 13
+                            text: "⬇"; color: "#e8e8ec"; font.pixelSize: 13
                             verticalAlignment: Text.AlignVCenter }
                         Text { anchors.verticalCenter: parent.verticalCenter
-                            text: CompareExport.exporting ? "导出中" : "导出"
+                            text: "导出"
                             color: "#e8e8ec"; font.pixelSize: 13
                             verticalAlignment: Text.AlignVCenter }
                     }
@@ -1116,6 +1130,141 @@ ToolBar {
                     ToolTip.visible: losslessRowHover.hovered
                     ToolTip.delay: 400
                     ToolTip.text: qsTr("无损 mp4：逐像素与原始视频一致，标准 H.264 码流（文件较大）")
+                }
+
+                // ── 滑动模式导出（仅 2 路且已进入滑动对比时显示）──────────
+                // 复刻界面滑动对比：输出单路尺寸的一路视频，分割线从左到右、
+                // 再滑动回来，来回往复，直观体现两路差异。
+                Rectangle { width: parent.width; height: 1; color: "#33ffffff"
+                            visible: moreListCol.slideAvailable }
+                Text {
+                    width: parent.width; height: 22
+                    leftPadding: 8
+                    visible: moreListCol.slideAvailable
+                    text: "滑动模式导出"
+                    color: "#8a8f96"; font.pixelSize: 10
+                    verticalAlignment: Text.AlignVCenter
+                }
+                Rectangle {
+                    width: parent.width; height: 28; radius: 4
+                    visible: moreListCol.slideAvailable
+                    opacity: CompareExport.ffmpegAvailable() ? 1.0 : 0.45
+                    color: slideRowHover.hovered ? "#0a64f0" : "transparent"
+                    Row {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 6
+                        Text { width: 14; anchors.verticalCenter: parent.verticalCenter
+                            text: "⇆"; color: "#8fe5c0"; font.pixelSize: 13
+                            verticalAlignment: Text.AlignVCenter }
+                        Text { anchors.verticalCenter: parent.verticalCenter
+                            text: "滑动导出"
+                            color: "#8fe5c0"; font.pixelSize: 13
+                            verticalAlignment: Text.AlignVCenter }
+                    }
+                    HoverHandler { id: slideRowHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler {
+                        onTapped: {
+                            if (CompareExport.exporting) return
+                            if (!CompareExport.ffmpegAvailable()) return
+                            var g = moreListCol.currentGrid()
+                            CompareExport.startExport(g.paths, g.rows, g.cols, Engine.duration,
+                                                      false, true, topBar.slideExportSpeed)
+                            morePopup.close()
+                        }
+                    }
+                    ToolTip.visible: slideRowHover.hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: qsTr("分割线从左到右再回来，来回往复（单程 %1 秒）").arg(topBar.slideExportSpeed)
+                }
+                // 滑动速度配置入口：点击展开二级菜单选档，当前值直接显示在本行，
+                // 主菜单不再平铺 4 个档位（默认 5 秒，其余时长收进子菜单）。
+                Rectangle {
+                    id: slideSpeedEntry
+                    width: parent.width; height: 28; radius: 4
+                    visible: moreListCol.slideAvailable
+                    color: slideSpeedEntryHover.hovered ? "#0a64f0" : "transparent"
+                    Row {
+                        anchors.fill: parent
+                        anchors.leftMargin: 20; anchors.rightMargin: 8; spacing: 6
+                        Text { anchors.verticalCenter: parent.verticalCenter
+                            text: "滑动速度"; color: "#c8ccd2"; font.pixelSize: 12
+                            verticalAlignment: Text.AlignVCenter }
+                        Text { anchors.verticalCenter: parent.verticalCenter
+                            text: topBar.slideSpeedLabel; color: "#8ad4ff"; font.pixelSize: 12
+                            verticalAlignment: Text.AlignVCenter }
+                    }
+                    Text {
+                        anchors.right: parent.right; anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "›"; color: "#8a8f96"; font.pixelSize: 15
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    HoverHandler { id: slideSpeedEntryHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: slideSpeedPopup.openAt(slideSpeedEntry) }
+                }
+            }
+        }
+
+        // 二级菜单：滑动速度档位（默认 5 秒，其余时长在此设置）
+        Popup {
+            id: slideSpeedPopup
+            implicitWidth: 176
+            implicitHeight: speedCol.implicitHeight + 12
+            padding: 6
+            modal: false
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            function openAt(anchorItem) {
+                var p = anchorItem.mapToItem(parent, 0, 0)
+                x = p.x + anchorItem.width + 2
+                y = p.y - 6
+                open()
+            }
+            background: Rectangle {
+                color: "#cc1a1a1f"
+                border.color: "#33ffffff"
+                border.width: 1
+                radius: 6
+            }
+            contentItem: Column {
+                id: speedCol
+                spacing: 0
+                Text {
+                    width: parent.width; height: 22; leftPadding: 8
+                    text: "单程耗时"; color: "#8a8f96"; font.pixelSize: 10
+                    verticalAlignment: Text.AlignVCenter
+                }
+                Repeater {
+                    model: [
+                        { label: "默认 (5 秒)",   val: 5.0 },
+                        { label: "慢速 (8 秒)",   val: 8.0 },
+                        { label: "中速 (4 秒)",   val: 4.0 },
+                        { label: "快速 (2 秒)",   val: 2.0 },
+                        { label: "极快 (1 秒)",   val: 1.0 }
+                    ]
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool isCurrent: Math.abs(topBar.slideExportSpeed - modelData.val) < 1e-3
+                        width: parent.width; height: 28; radius: 4
+                        color: speedRowHover.hovered ? "#0a64f0" : "transparent"
+                        Row {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 6
+                            Text { width: 14; anchors.verticalCenter: parent.verticalCenter
+                                text: isCurrent ? "✓" : ""; color: "#e8e8ec"; font.pixelSize: 13
+                                verticalAlignment: Text.AlignVCenter }
+                            Text { anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.label; color: "#e8e8ec"; font.pixelSize: 13
+                                verticalAlignment: Text.AlignVCenter }
+                        }
+                        HoverHandler { id: speedRowHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler {
+                            onTapped: {
+                                topBar.slideExportSpeed = modelData.val
+                                slideSpeedPopup.close()
+                            }
+                        }
+                    }
                 }
             }
         }
