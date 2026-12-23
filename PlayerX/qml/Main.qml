@@ -490,6 +490,11 @@ ApplicationWindow {
         root: root
     }
 
+    // 播放对比「导出对比视频」成功弹窗（仅成功时弹出，独立模态，不占工具栏）
+    ExportResultDialog {
+        id: exportResultDialog
+    }
+
     // 简易 toast：右下角短暂提示（用于"已是最新版本"等轻量信息）
     UpdateToast {
         id: updateToast
@@ -2033,6 +2038,7 @@ ApplicationWindow {
         dimReloadTimer: _dimReloadTimer
         ratingsDialog: ratingsDialog
         ratingToast: videoArea.ratingToast
+        exportResultDialog: exportResultDialog
         toggleCompareSliderFn: function() { RatingLogic._toggleCompareSlider() }
     }
 

@@ -125,6 +125,8 @@ src/image/ImageComposeBridge.cpp
     src/stream/RBFrameOrderMapper.cpp
     src/stream/RBRefStructureParser.cpp
     src/stream/RBSyntaxAnalyzer.cpp
+    # 播放对比「导出对比视频」（独立模块，ffmpeg CLI 离线拼接，不触达播放内核）
+    src/qt/CompareExportBridge.cpp
     # 异步文件下载器（供 QML 测试源下载使用，不阻塞 UI 线程）
     src/qt/FileDownloader.cpp
     # 平台原生多选文件夹对话框：仅 macOS 走 NSOpenPanel。
@@ -240,6 +242,7 @@ qt_add_qml_module(PlayerX
         qml/playback/ClearHistoryConfirmDialog.qml
         qml/playback/QuickUploadConfirmDialog.qml
         qml/playback/QuickUploadResultDialog.qml
+        qml/playback/ExportResultDialog.qml
         qml/playback/QuickUploadOverwriteDialog.qml
         qml/FileDialogs.qml
         qml/playback/GlobalShortcuts.qml

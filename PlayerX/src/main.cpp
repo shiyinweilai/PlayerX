@@ -41,6 +41,7 @@
 
 #include "qt/EngineBridge.h"
 #include "qt/FileDownloader.h"
+#include "qt/CompareExportBridge.h"
 #include "qt/FsUtils.h"
 #include "qt/RatingStore.h"
 #include "qt/ReferenceStore.h"
@@ -304,6 +305,10 @@ int main(int argc, char* argv[]) {
     // 图片分析「拼图」桥接（仅 ImageView 使用，零耦合）
     ImageComposeBridge imageComposeBridge;
 
+    // 播放对比「导出对比视频」桥接（独立模块，只接收 QML 传入的路径与行列，
+    // 用 ffmpeg CLI 离线拼接；不持有 Engine、不改循环播放等任何现有状态）
+    CompareExportBridge compareExportBridge;
+
     // NoticeBarBridge：标题栏公告条显隐（macOS 生效，其它平台空操作）
     NoticeBarBridge noticeBarBridge;
 
@@ -321,6 +326,7 @@ int main(int argc, char* argv[]) {
     engine.rootContext()->setContextProperty("StreamBridge", &streamBridge);
     engine.rootContext()->setContextProperty("ImageBridge",  &imageBridge);
     engine.rootContext()->setContextProperty("ImageCompose", &imageComposeBridge);
+    engine.rootContext()->setContextProperty("CompareExport", &compareExportBridge);
     // 标题栏公告条显隐控制（QML 按当前 tab 调用；非 mac 平台为空操作）。
     engine.rootContext()->setContextProperty("NoticeBar",    &noticeBarBridge);
     // 全局光标位置探针（窗口边缘拖拽缩放用）

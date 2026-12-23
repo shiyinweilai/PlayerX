@@ -20,6 +20,24 @@ ToolBar {
     property var dimReloadTimer: null
     property var ratingsDialog: null
     property var ratingToast: null
+    property var exportResultDialog: null
+
+    // 播放对比导出结果（失败原因仅供悬停查看；成功改由独立弹窗提醒）
+    property string _exportResultText: ""
+
+    // 监听独立导出桥接的完成信号：成功弹独立结果弹窗，失败保留原因供悬停查看
+    Connections {
+        target: CompareExport
+        function onExportFinished(ok, path) {
+            if (ok) {
+                topBar._exportResultText = ""
+                if (topBar.exportResultDialog) topBar.exportResultDialog.showSuccess(path)
+            } else {
+                topBar._exportResultText = path
+                console.log("[CompareExport] 导出失败:", path)
+            }
+        }
+    }
 
     // 【铃铛失效根因修复】MainLogic.js 没有加 `.pragma library`，按 QML 规范，
     // 每个 import 它的 QML 文件都会拿到一份独立的模块状态副本（各自的 _root /
@@ -942,47 +960,120 @@ ToolBar {
             }
         }
 
-        // ── 画面靠拢按钮（放在"参考图侧边栏"🖼 按钮右侧）──────────────────
-        // 多路竖屏对比时，画面各自在宽 cell 里 contain 居中，中间出现大片黑边。
-        // 点击循环切换 关闭 → 适度(0.5) → 贴紧(1.0) → 关闭，直接写
-        // root.gatherStrength（VideoCellDelegate 的 videoBox 按视频真实渲染
-        // 宽度算出单侧黑边后整体平移，HUD 跟着一起移动）。
-        // 只平移画面、不改布局/比例；关闭时行为与改造前完全一致。
-        Button {
-            id: gatherBtn
-            Layout.preferredWidth: 44
-            Layout.preferredHeight: 28
-            Layout.alignment: Qt.AlignVCenter
-            hoverEnabled: true
-            readonly property bool _on: root.gatherStrength > 0
-            onClicked: {
-                var s = root.gatherStrength
-                if (s <= 0) root.gatherStrength = 0.5
-                else if (s < 0.999) root.gatherStrength = 1.0
-                else root.gatherStrength = 0
+        // 「更多」弹出菜单：画面靠拢三档 + 导出对比视频（两个子集）
+        Popup {
+            id: morePopup
+            implicitWidth: 190
+            implicitHeight: moreListCol.implicitHeight + 12
+            padding: 6
+            modal: false
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            // 关闭时打时间戳，供 moreBtn.onClicked 吃掉紧随其后的"外部关闭"连击
+            onClosed: {
+                if (moreBtn) moreBtn._menuClosedAtMs = Date.now()
             }
-            ToolTip.visible: hovered
-            ToolTip.delay: 400
-            ToolTip.text: (root.gatherStrength <= 0)
-                          ? "画面靠拢：关闭（点击开启，压缩多路竖屏之间的黑边）"
-                          : ("画面靠拢：" + (root.gatherStrength >= 0.999 ? "贴紧" : "适度")
-                             + "（点击切换档位）")
+            function openAt(anchorBtn) {
+                var p = anchorBtn.mapToItem(parent, 0, 0)
+                x = p.x
+                y = p.y - implicitHeight - 2
+                open()
+            }
             background: Rectangle {
-                color: gatherBtn.down ? "#4a4a55"
-                      : gatherBtn.hovered ? "#33333a"
-                      : (gatherBtn._on ? "#2a2a32" : "#202024")
-                border.color: gatherBtn._on ? "#0fa085" : "#3a3a42"
+                color: "#cc1a1a1f"
+                border.color: "#33ffffff"
                 border.width: 1
-                radius: 5
+                radius: 6
             }
-            contentItem: Text {
-                text: (root.gatherStrength <= 0) ? "⇤⇥"
-                    : (root.gatherStrength >= 0.999) ? "⇥⇤" : "⇤·⇥"
-                color: gatherBtn._on ? "#7fe5cc" : "#e8e8ec"
-                font.pixelSize: 13
-                font.bold: true
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
+            contentItem: Column {
+                id: moreListCol
+                spacing: 0
+
+                // 分区标题：画面靠拢
+                Text {
+                    width: parent.width; height: 22
+                    leftPadding: 8
+                    text: "画面靠拢"
+                    color: "#8a8f96"; font.pixelSize: 10
+                    verticalAlignment: Text.AlignVCenter
+                }
+                // 三档（关闭 / 适度 0.5 / 贴紧 1.0），当前档打勾
+                Repeater {
+                    model: [
+                        { label: "关闭（默认）",        val: 0.0 },
+                        { label: "适度 (0.5)",          val: 0.5 },
+                        { label: "贴紧 (1.0)",          val: 1.0 }
+                    ]
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool isCurrent: Math.abs(root.gatherStrength - modelData.val) < 1e-3
+                                                          || (modelData.val === 0.0 && root.gatherStrength <= 0)
+                        width: parent.width; height: 28; radius: 4
+                        color: moreRowHover.hovered ? "#0a64f0" : "transparent"
+                        Row {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 6
+                            Text { width: 14; anchors.verticalCenter: parent.verticalCenter
+                                text: isCurrent ? "✓" : ""; color: "#e8e8ec"; font.pixelSize: 13
+                                verticalAlignment: Text.AlignVCenter }
+                            Text { anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.label; color: "#e8e8ec"; font.pixelSize: 13
+                                verticalAlignment: Text.AlignVCenter }
+                        }
+                        HoverHandler { id: moreRowHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: { root.gatherStrength = modelData.val; morePopup.close() } }
+                    }
+                }
+
+                Rectangle { width: parent.width; height: 1; color: "#33ffffff" }
+
+                // 分区标题：导出对比视频
+                Text {
+                    width: parent.width; height: 22
+                    leftPadding: 8
+                    text: "导出对比视频"
+                    color: "#8a8f96"; font.pixelSize: 10
+                    verticalAlignment: Text.AlignVCenter
+                }
+                // 导出（导出中禁用点击）；成功改由独立弹窗提醒，不再在菜单内提示
+                Rectangle {
+                    width: parent.width; height: 28; radius: 4
+                    color: exportRowHover.hovered ? "#0a64f0" : "transparent"
+                    Row {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 6
+                        Text { width: 14; anchors.verticalCenter: parent.verticalCenter
+                            text: CompareExport.exporting ? "…" : "⬇"; color: "#e8e8ec"; font.pixelSize: 13
+                            verticalAlignment: Text.AlignVCenter }
+                        Text { anchors.verticalCenter: parent.verticalCenter
+                            text: CompareExport.exporting ? "导出中" : "导出"
+                            color: "#e8e8ec"; font.pixelSize: 13
+                            verticalAlignment: Text.AlignVCenter }
+                    }
+                    HoverHandler { id: exportRowHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler {
+                        onTapped: {
+                            if (CompareExport.exporting) return
+                            var paths = []
+                            for (var i = 0; i < Engine.fileCount; ++i) {
+                                var p = Engine.filePathAt(i)
+                                if (p && p.length > 0) paths.push(p)
+                            }
+                            var cols = 1, rows = 1
+                            var n = paths.length
+                            switch (Engine.layoutMode) {
+                            case 1: cols = n; break                 // SideBySide 1×N
+                            case 2: cols = 2; break                 // 2x2
+                            case 3: cols = 3; break                 // 2x3
+                            case 4: cols = 3; break                 // 3x3
+                            default: cols = 1; break                // Single
+                            }
+                            rows = Math.max(1, Math.ceil(n / cols))
+                            CompareExport.startExport(paths, rows, cols, Engine.duration)
+                            morePopup.close()
+                        }
+                    }
+                }
             }
         }
 
@@ -1154,6 +1245,27 @@ ToolBar {
             Layout.bottomMargin: 6
             visible: Engine.fileCount > 0
         }
+        // ──「更多」按钮（放在音量按钮左侧，进入右侧播放控件组）──────────────
+        // 把「画面靠拢」三档与「导出对比视频」收纳为自绘弹出菜单的两个子集；
+        // 用 FlatButton 与右侧播放控件保持完全一致的扁平胶囊风格。
+        FlatButton {
+            id: moreBtn
+            text: "更多"
+            visible: Engine.fileCount > 0
+            Layout.preferredWidth: visible ? 56 : 0
+            Layout.alignment: Qt.AlignVCenter
+            // 与 speedToolbarBtn._menuClosedAtMs 完全同款：点「更多」本身会被
+            // CloseOnPressOutside 先关掉弹窗，随后 press 又派发到这里；闸门吃掉
+            // 这次连击，表现即"再点一次收起"。
+            property double _menuClosedAtMs: 0
+            onClicked: {
+                if (Date.now() - _menuClosedAtMs < 250) return
+                morePopup.openAt(moreBtn)
+            }
+            ToolTip.visible: hovered && topBar._exportResultText.length > 0
+            ToolTip.delay: 400
+            ToolTip.text: topBar._exportResultText
+        }
         // ── 音频（简约）：静音切换 + 音量滑条 ────────────────────────────
         // 只放当前激活路的声音，避免多路对比混音；无音轨时按钮置灰。
         // 图标自绘：不用系统 emoji（不同平台观感不一），喇叭 + 静音斜杠用 Canvas 画。
@@ -1244,7 +1356,7 @@ ToolBar {
             padding: 8
             modal: false
             focus: true
-            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
             function openAt(anchorBtn) {
                 var p = anchorBtn.mapToItem(parent, 0, 0)
                 x = p.x
