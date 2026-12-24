@@ -315,6 +315,58 @@ QVariantMap ImageCanvasBridge::snapOffset(int index, qreal proposedX,
     return result;
 }
 
+// 拖动过程中的吸附提示：只回答"候选位置命中了哪些引导线"，不产生位移。
+// 返回 { guideX, guideY }，未命中为 -1。图层位置始终严格等于鼠标位移，
+// 因此不会出现"进入容差被吸走、离开容差被弹回"的来回跳动。
+QVariantMap ImageCanvasBridge::snapGuides(int index, qreal proposedX,
+                                          qreal proposedY, qreal viewScale) const {
+    QVariantMap result;
+    result["guideX"] = -1.0; result["guideY"] = -1.0;
+    if (index < 0 || index >= m_layers.size() || viewScale <= 0) return result;
+    const QVariantMap b = boxOf(index);
+    const qreal w = b.value("w").toDouble(), h = b.value("h").toDouble();
+    const qreal tolerance = m_snapDistance / viewScale;
+
+    auto nearest = [tolerance](const QVariantList& guides, qreal a, qreal len) -> qreal {
+        qreal bestTarget = -1.0, bestMove = 0.0;
+        const qreal edges[3] = { a, a + len / 2.0, a + len };
+        for (qreal gv : edges) {
+            for (const QVariant& tv : guides) {
+                const qreal target = tv.toDouble();
+                const qreal move = std::abs(target - gv);
+                if (move > tolerance) continue;
+                if (bestTarget < 0.0 || move < bestMove) { bestMove = move; bestTarget = target; }
+            }
+        }
+        return bestTarget;
+    };
+    result["guideX"] = nearest(guideValues(true, index), proposedX, w);
+    result["guideY"] = nearest(guideValues(false, index), proposedY, h);
+    return result;
+}
+
+// 松手吸附：把第 index 层就近对齐到引导线（单次执行，不参与拖动过程）。
+// 返回 { snapped, x, y }；未启用吸附或未命中时 snapped=false 且位置不变。
+QVariantMap ImageCanvasBridge::snapLayer(int index) {
+    QVariantMap out;
+    out["snapped"] = false;
+    if (index < 0 || index >= m_layers.size()) return out;
+    const QVariantMap b = boxOf(index);
+    const qreal x = b.value("x").toDouble(), y = b.value("y").toDouble();
+    out["x"] = x; out["y"] = y;
+    if (!m_snapEnabled) return out;
+
+    const QVariantMap g = snapOffset(index, x, y, 1.0);
+    const qreal nx = g.value("x").toDouble(), ny = g.value("y").toDouble();
+    const bool hit = g.value("guideX").toDouble() >= 0.0
+                  || g.value("guideY").toDouble() >= 0.0;
+    if (hit && (std::abs(nx - x) > 0.01 || std::abs(ny - y) > 0.01)) {
+        setLayer(index, { { "x", nx }, { "y", ny } });
+        out["x"] = nx; out["y"] = ny; out["snapped"] = true;
+    }
+    return out;
+}
+
 void ImageCanvasBridge::alignLayer(int index, const QString& alignment,
                                    const QString& target) {
     QVariantMap b = boxOf(index);

@@ -97,6 +97,15 @@ public:
     Q_INVOKABLE QVariantMap snapOffset(int index, qreal proposedX, qreal proposedY,
                                        qreal viewScale = 1.0) const;
 
+    // 拖动中的吸附提示：只返回命中的引导线 { guideX, guideY }（未命中为 -1），
+    // 不产生任何位移。返回 { guideX, guideY }
+    Q_INVOKABLE QVariantMap snapGuides(int index, qreal proposedX, qreal proposedY,
+                                       qreal viewScale = 1.0) const;
+
+    // 松手吸附：把图层就近对齐到引导线，仅在拖拽结束时调用一次。
+    // 返回 { snapped, x, y }
+    Q_INVOKABLE QVariantMap snapLayer(int index);
+
     // LayerAlignment：alignment ∈ left|hcenter|right|top|vcenter|bottom
     // target 为 "canvas" | "layers"（所有选中层的包围盒）| 具体图层 index
     Q_INVOKABLE void alignLayer(int index, const QString& alignment,

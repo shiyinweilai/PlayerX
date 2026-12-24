@@ -4,11 +4,19 @@
 // 图层是画布内可自由拖动/缩放的素材框。
 //
 // 交互（全部为按住拖拽的连续操作）：
-//   · 按住图片主体拖动 → 改变图层在画布中的位置；
+//   · 按住图片主体拖动 → 改变图层在画布中的位置（全程严格跟随鼠标）；
 //   · 拖四角手柄      → 对角缩放（对边固定，Shift 锁宽高比）；
 //   · 拖四边手柄      → 单边缩放/裁剪；
 //   · 底部栏          → 旋转 / 翻转 / 等比缩放 / 重置；
 //   · 滚轮            → 以指针为锚点缩放选中图层。
+//
+// 拖拽与吸附的设计约束（与剪映等剪辑软件一致）：
+//   1. 接收拖拽的 MouseArea 固定铺满画布，绝不绑定图层几何。若让它跟随图层
+//      移动，鼠标相对它的局部坐标不再反映真实位移，位置只能靠绑定刷新的时序差
+//      推进，会抖动。
+//   2. 拖动过程中图层位置 = 按下时位置 + 鼠标累计位移，吸附只显示引导线、
+//      不参与位置计算；否则会"进入容差被吸走、离开容差被弹回"来回横跳。
+//   3. 松手时才执行一次吸附对齐。
 //
 // 重要实现约束：Repeater 的 model 是「层数」而不是 ImageCanvas.layers。
 // 若直接绑定 layers，每次 setLayer() 都会 emit layersChanged → Repeater 销毁
@@ -231,38 +239,84 @@ Item {
         }
     }
 
-    // ── 拖拽交互层（根级，坐标即视口坐标，不随 delegate 移动）──
-    // 拖动图片主体：改变位置
+    // ── 拖拽交互层（根级，固定铺满画布，坐标即视口坐标）──
+    // 重要：这块区域绝不能绑定图层几何。若让它跟随图层移动，鼠标相对它的局部
+    // 坐标就不再反映真实位移，图层位置只能靠"绑定刷新慢一帧"的时序差推进，
+    // 表现为拖动抖动、与吸附叠加后来回横跳（残影/闪烁的根因）。
+    // 这里始终固定在 (0,0)，位移 = 当前鼠标画布坐标 - 按下时画布坐标，与帧时序无关。
     MouseArea {
         id: moveArea
-        x: sel ? sel.x : -100
-        y: sel ? sel.y : -100
-        width: sel ? sel.w : 0
-        height: sel ? sel.h : 0
+        anchors.fill: parent
         z: 50
         hoverEnabled: true
-        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+        cursorShape: pressed ? Qt.ClosedHandCursor
+                            : (moveArea._overLayer ? Qt.OpenHandCursor : Qt.ArrowCursor)
         preventStealing: true
-        visible: selected >= 0 && !!sel
+        enabled: selected >= 0 && !!sel
+
+        // 鼠标是否悬停在选中图层上方（仅用于光标形状）
+        readonly property bool _overLayer: !!sel && containsMouse
+            && mouseX >= sel.x && mouseX <= sel.x + sel.w
+            && mouseY >= sel.y && mouseY <= sel.y + sel.h
+
+        // 按下时的锚点（全部为画布坐标）
         property real sx: 0; property real sy: 0
         property real ox: 0; property real oy: 0
         onPressed: (m) => {
-            if (!sel) return
-            sx = m.x; sy = m.y; ox = sel.x; oy = sel.y
+            // 只响应落在选中图层内的按下；点在空白处则取消选中（与底层空白区行为一致）
+            if (!sel || m.x < sel.x || m.x > sel.x + sel.w
+                     || m.y < sel.y || m.y > sel.y + sel.h) {
+                clearSelection()
+                m.accepted = false
+                return
+            }
+            moveArea.sx = m.x; moveArea.sy = m.y
+            moveArea.ox = sel.x; moveArea.oy = sel.y
             clearGuides()
         }
         onPositionChanged: (m) => {
             if (!pressed || !sel) return
-            const r = ImageCanvas.snapEnabled
-                ? ImageCanvas.snapOffset(selected, ox + (m.x - sx), oy + (m.y - sy), 1.0)
-                : ({ x: ox + (m.x - sx), y: oy + (m.y - sy), guideX: -1, guideY: -1 })
-            ImageCanvas.setLayer(selected, { x: r.x, y: r.y })
-            ImageCanvas.clampLayer(selected)
-            _guides = { x: r.guideX !== undefined ? r.guideX : -1,
-                        y: r.guideY !== undefined ? r.guideY : -1 }
-            _distances = ImageCanvas.distanceLines(selected)
+            _updateDrag(m.x, m.y)
         }
-        onReleased: clearGuides()
+        // 松手时才执行吸附：把图层就近对齐到引导线（与剪映等剪辑软件一致，
+        // 拖动全程只跟随鼠标，绝不在拖动过程中被吸附拉走）。
+        onReleased: {
+            _finishDrag()
+            clearGuides()
+        }
+        onCanceled: clearGuides()
+        // 滚轮缩放选中图层（此区域铺满画布，滚轮事件在此处理）
+        onWheel: (w) => {
+            if (selected < 0) { w.accepted = false; return }
+            const f = w.angleDelta.y > 0 ? 1.1 : 1 / 1.1
+            ImageCanvas.scaleLayer(selected, f)
+            w.accepted = true
+        }
+    }
+
+    // 拖拽更新：入参为画布坐标。真实鼠标事件与诊断探针共用此函数。
+    // 图层位置严格等于「按下时位置 + 鼠标累计位移」，吸附只提供引导线提示，
+    // 不参与位置计算 —— 从根上消除"进入容差被吸走、离开容差被弹回"的抖动。
+    function _updateDrag(cx, cy) {
+        if (!sel) return
+        const nx = moveArea.ox + (cx - moveArea.sx)
+        const ny = moveArea.oy + (cy - moveArea.sy)
+        ImageCanvas.setLayer(selected, { x: nx, y: ny })
+        ImageCanvas.clampLayer(selected)
+        let gx = -1, gy = -1
+        if (ImageCanvas.snapEnabled) {
+            const g = ImageCanvas.snapGuides(selected, nx, ny, 1.0)
+            gx = g.guideX !== undefined ? g.guideX : -1
+            gy = g.guideY !== undefined ? g.guideY : -1
+        }
+        _guides = { x: gx, y: gy }
+        _distances = ImageCanvas.distanceLines(selected)
+    }
+
+    // 松手吸附：仅调用一次，把图层对齐到最近引导线。
+    function _finishDrag() {
+        if (selected < 0) return
+        ImageCanvas.snapLayer(selected)
     }
 
     // ── 8 个缩放手柄（四角 + 四边中点）──
