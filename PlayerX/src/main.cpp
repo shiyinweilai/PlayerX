@@ -57,6 +57,7 @@
 #include "image/ImageDisplayItem.h"
 #include "image/ImageSliderCompareItem.h"
 #include "image/ImageComposeBridge.h"
+#include "image/ImageCanvasBridge.h"
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -305,6 +306,9 @@ int main(int argc, char* argv[]) {
     // 图片分析「拼图」桥接（仅 ImageView 使用，零耦合）
     ImageComposeBridge imageComposeBridge;
 
+    // 图片分析「自由画布」图层桥接（按 Compositor 能力模型，Qt 实现）
+    ImageCanvasBridge imageCanvasBridge;
+
     // 播放对比「导出对比视频」桥接（独立模块，只接收 QML 传入的路径与行列，
     // 用 ffmpeg CLI 离线拼接；不持有 Engine、不改循环播放等任何现有状态）
     CompareExportBridge compareExportBridge;
@@ -326,6 +330,7 @@ int main(int argc, char* argv[]) {
     engine.rootContext()->setContextProperty("StreamBridge", &streamBridge);
     engine.rootContext()->setContextProperty("ImageBridge",  &imageBridge);
     engine.rootContext()->setContextProperty("ImageCompose", &imageComposeBridge);
+    engine.rootContext()->setContextProperty("ImageCanvas", &imageCanvasBridge);
     engine.rootContext()->setContextProperty("CompareExport", &compareExportBridge);
     // 标题栏公告条显隐控制（QML 按当前 tab 调用；非 mac 平台为空操作）。
     engine.rootContext()->setContextProperty("NoticeBar",    &noticeBarBridge);

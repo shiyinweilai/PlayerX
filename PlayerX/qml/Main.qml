@@ -495,6 +495,52 @@ ApplicationWindow {
         id: exportResultDialog
     }
 
+    // ── 导出设置对话框（顶部菜单带省略号的入口打开）──────────────────
+    // 居中模态、带遮罩、不透明底，与 ExportResultDialog 同风格；参数一屏可见，
+    // 对话框保留可反复导出。两者共用 common/ExportPanelFrame.qml 骨架，互斥显示。
+    ImageComposeExportPanel {
+        id: composeExportPanel
+        panelVisible: root.composeExportPanelVisible && root.currentTab === "image"
+                     && ImageBridge.slotCount > 0
+        composeGap: imageViewComp.composeGap
+        composeTight: imageViewComp.composeTight
+        composeLabel: imageViewComp.composeLabel
+        exportFormat: imageViewComp.exportFormat
+        exportStatus: imageViewComp.exportStatus
+        exportPath: imageViewComp._lastExportPath
+        onGapSelected: function(gap) { imageViewComp.composeGap = Math.round(gap) }
+        onTightSelected: function(tight) { imageViewComp.composeTight = tight }
+        onLabelSelected: function(mode) { imageViewComp.composeLabel = mode }
+        onFormatSelected: function(fmt) { imageViewComp.exportFormat = fmt }
+        onCloseRequested: root.composeExportPanelVisible = false
+        onExportRequested: {
+            imageViewComp._exportCompose()
+            if (imageViewComp.exportStatus.length > 0) {
+                updateToast.text = imageViewComp.exportStatus
+            } else {
+                updateToast.text = "拼图已导出到 Downloads/" + imageViewComp._fileBasename(imageViewComp._lastExportPath)
+            }
+            updateToast.open()
+        }
+    }
+
+    CompareVideoExportPanel {
+        id: compareExportPanel
+        panelVisible: root.compareExportPanelVisible && root.currentTab === "play"
+                     && Engine.fileCount > 0
+        slideAvailable: root.compareSliderActive && Engine.fileCount === 2
+        refsAvailable: root.hasRefImages
+        canExport: CompareExport.ffmpegAvailable() && !CompareExport.exporting
+                   && Engine.fileCount > 0
+        exporting: CompareExport.exporting
+        exportProgress: CompareExport.progress
+        onCloseRequested: root.compareExportPanelVisible = false
+        onExportRequested: root.doCompareExport()
+        // 面板内改参数同步回 root（root 是 session 内记忆的默认档）
+        onExportModeChanged: root.compareExportMode = exportMode
+        onSlideSpeedChanged: root.compareSlideSpeed = slideSpeed
+    }
+
     // 简易 toast：右下角短暂提示（用于"已是最新版本"等轻量信息）
     UpdateToast {
         id: updateToast
@@ -1644,6 +1690,27 @@ ApplicationWindow {
     property string compareExportMode: "with_refs" // hq | lossless | slide | with_refs
     property real   compareSlideSpeed: 5.0       // 滑动单程耗时（秒）
 
+    property bool composeExportPanelVisible: false
+    property bool compareExportPanelVisible: false
+    function openComposeExportPanel() {
+        // macOS 原生 NSMenu 关闭过程中同步改 UI（切 tab / 弹面板）容易被
+        // 菜单 tracking session 吞掉，延后到下一个事件循环再执行最稳。
+        Qt.callLater(function() {
+            root.currentTab = "image"
+            compareExportPanelVisible = false
+            composeExportPanelVisible = true
+        })
+    }
+    function openCompareExportPanel() {
+        Qt.callLater(function() {
+            root.currentTab = "play"
+            composeExportPanelVisible = false
+            compareExportPanel.exportMode = compareExportMode
+            compareExportPanel.slideSpeed = compareSlideSpeed
+            compareExportPanelVisible = true
+        })
+    }
+
     // 收集当前侧栏里实际显示的参考图本地路径（按槽位 1..N 顺序）。
     // 与「含参考图」导出档配套：这些静帧会被拼成输出画面左侧的一列。
     function _currentRefImages() {
@@ -1666,8 +1733,9 @@ ApplicationWindow {
     // 由菜单调用：按当前网格拼好路径与行列，落到 CompareExport。
     // mode 可选：传入某一档时按该档导出并把它记为默认；不传则用当前默认档。
     // 之所以允许「点方式项直接导出」：macOS 走系统 NSMenu，点任意项后菜单
-    // 必然关闭，无法保持打开去再点一次「立即导出」，故把配置与执行合一。
-    function doCompareExport(mode) {
+    // 由导出面板调用：参数（方式 / 滑动速度）从面板属性读取，配好后一次性执行。
+    // 面板会保留，方便改参数再导；菜单里不再摊任何导出子菜单。
+    function doCompareExport() {
         if (CompareExport.exporting || !CompareExport.ffmpegAvailable()) return
         var paths = []
         for (var i = 0; i < Engine.fileCount; ++i) {
@@ -1683,16 +1751,17 @@ ApplicationWindow {
         default: cols = 1; break                // Single
         }
         var rows = Math.max(1, Math.ceil(paths.length / Math.max(1, cols)))
-        var m = mode || compareExportMode
+        var m = compareExportPanel ? compareExportPanel.exportMode : "with_refs"
+        var speed = compareExportPanel ? compareExportPanel.slideSpeed : 5.0
         // 滑动导出只在 2 路滑动对比激活时有效，否则退回高保真
         if (m === "slide" && !(compareSliderActive && Engine.fileCount === 2)) m = "hq"
         // 含参考图档必须有实际显示的参考图，否则退回高保真
         var refs = (m === "with_refs") ? _currentRefImages() : []
         if (m === "with_refs" && refs.length === 0) m = "hq"
-        // 记住本次实际使用的档，供一级菜单「立即导出…」与 ✓ 显示
         compareExportMode = m
+        compareSlideSpeed = speed
         CompareExport.startExport(paths, rows, cols, Engine.duration,
-                                  m === "lossless", m === "slide", compareSlideSpeed,
+                                  m === "lossless", m === "slide", speed,
                                   refs)
     }
     // 显示器校准系数：所有手机模式下的渲染尺寸 = phoneFixedWidth × phoneDisplayScale。
@@ -3155,6 +3224,9 @@ Component {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         visible: root.currentTab === "image"
+        // 高于普通子项但低于侧栏(200)/滚轮拦截层(199)：悬浮模式下拦截层自动
+        // 隐藏，画面铺满整行时右侧区域不再被吞事件；挤占模式下画布已让出 320px。
+        z: 198
         currentSlot: 0
         onSwitchTab: function(tab) { root.currentTab = tab }
     }

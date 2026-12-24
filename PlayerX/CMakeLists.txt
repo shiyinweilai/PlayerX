@@ -117,6 +117,7 @@ src/image/rb_avif_decoder.cpp
 src/image/ImageDisplayItem.cpp
 src/image/ImageSliderCompareItem.cpp
 src/image/ImageComposeBridge.cpp
+src/image/ImageCanvasBridge.cpp
     # 码流分析工具（独立模块，依赖 RBDemuxer 复用做预扫描）
     # P1 块级分析：H.264 复用 FFmpeg 原生 enc_params side data（无需打补丁），
     #   HEVC 走 CTU 降级；见 src/stream/RBBlockAnalyzer.h 顶部说明。
@@ -243,6 +244,11 @@ qt_add_qml_module(PlayerX
         qml/playback/QuickUploadConfirmDialog.qml
         qml/playback/QuickUploadResultDialog.qml
         qml/playback/ExportResultDialog.qml
+        # 导出设置浮层面板骨架 + 两个面板（菜单只留单入口）
+        qml/common/ExportPanelFrame.qml
+        qml/playback/CompareVideoExportPanel.qml
+        qml/image/ImageComposeExportPanel.qml
+        qml/image/ImageCanvasView.qml
         qml/playback/QuickUploadOverwriteDialog.qml
         qml/FileDialogs.qml
         qml/playback/GlobalShortcuts.qml

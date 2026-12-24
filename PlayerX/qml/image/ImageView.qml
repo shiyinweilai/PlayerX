@@ -39,6 +39,8 @@ Item {
 
     // ── 滑动对比模式 ──
     property bool sliderCompareActive: false
+    // 画布模式当前选中的图层 index（-1 = 无选中，底部按钮作用于全部图层）
+    property int canvasSelectedIndex: -1
     property real splitRatio: 0.5
 
     // ── 内嵌信息条显隐（C 快捷键切换，默认显示）──
@@ -51,11 +53,12 @@ Item {
     property string renderMode: "standard"
 
     // ── 布局模式（顶部菜单切换）──
-    //   "auto"       → 自动：1路单显，多路网格（默认）
+    //   "auto"       → 自动：1路单显，多路网格
     //   "carousel"   → 轮播：单通道逐张显示，左右键切换
     //   "horizontal" → 横排：所有图片水平排列，可滚动
     //   "grid"       → 网格：块状排列，列数可调
-    property string layoutMode: "auto"
+    //   "canvas"     → 自由画布：图层自由拖动/吸附/对齐（默认，Compositor 能力模型）
+    property string layoutMode: "canvas"
     property int gridColumns: 0      // 0=自动，>0=固定列数
     property int carouselIndex: 0    // 轮播当前位置
     // 切入轮播时把轮播位置对齐到当前选中的通道，避免切过去后跳到第一张
@@ -66,6 +69,9 @@ Item {
 
     // ── 拼图导出参数（配置入口已归入顶部「图片分析 ▸ 拼图导出」菜单）──
     property int composeGap: 0
+    // 紧贴：按每行最大高 / 每列最大宽排布、图片左上对齐，尺寸不一致时
+    // 不再出现"统一大单元格居中"造成的大块留白（像常见拼图一样）。
+    property bool composeTight: false
     property int composeLabel: 0
     property string exportFormat: "png"
     property string exportStatus: ""
@@ -743,6 +749,8 @@ Item {
                     }
                     // carousel: 单通道轮播
                     if (mode === "carousel") return singleImageComp
+                    // canvas: 自由画布（图层自由摆放/吸附/对齐，Compositor 能力模型）
+                    if (mode === "canvas") return canvasComp
                     // horizontal: 横排滚动
                     if (mode === "horizontal") return horizontalScrollComp
                     // grid: 固定列数网格
@@ -986,7 +994,31 @@ Item {
                 }
             }
 
+            // 自由画布（Compositor 能力模型：图层自由摆放 + 吸附 + 对齐）
+            Component {
+                id: canvasComp
+                ImageCanvasView {
+                    anchors.fill: parent
+                    slotImageFunc: function(slot) { return imageView._slotImage(slot) }
+                    renderMode: imageView.renderMode
+                    infoVisible: imageView.imageInfoVisible
+                    labelMode: imageView.composeLabel
+                    exportFormat: imageView.exportFormat
+                    onExportPathChanged: function(path) { imageView._lastExportPath = path }
+                    onExportStatusChanged: function(st) { imageView.exportStatus = st }
+                    onSelectedSlotChanged: function(slot) { imageView.currentSlot = slot }
+                    onSelectedIndexChanged: function(idx) { imageView.canvasSelectedIndex = idx }
+                }
+            }
+
             // 多路网格显示（2x2 / 3x3 自适应，或按 gridColumns 固定列数）
+            //
+            // 【与导出拼图几何对齐】画面网格直接复用 ImageComposeBridge.compose
+            // 的排布算法：按每列最大宽 / 每行最大高（紧贴），或统一最大宽高
+            // （统一单元格）计算源像素域的行列尺寸，再乘统一 fitScale 缩到视口
+            // 内。这样拖间距与切紧贴时，画面实时反映导出的对齐方式，不会出现
+            // "导出没问题但画面还有大黑边"的视觉错位。间距最小 0（紧贴），
+            // 不允许重叠。
             Component {
                 id: gridImageComp
                 Item {
@@ -998,6 +1030,78 @@ Item {
                         return 3
                     }
                     property int rows: Math.ceil(ImageBridge.slotCount / cols)
+                    // 画面间距只取非负值；紧贴模式下强制 0（最小间距）。
+                    // 与导出一致：不允许重叠，靠近的极限就是紧贴。
+                    readonly property real effGap: imageView.composeTight ? 0
+                                                  : Math.max(0, imageView.composeGap)
+
+                    // 源像素域：某 slot 的原图宽高（取不到时退化为均等）
+                    function slotW(i) {
+                        if (!ImageBridge.hasFile(i)) return 0
+                        const v = ImageBridge.imageInfo(i).width
+                        return v ? Number(v) : 0
+                    }
+                    function slotH(i) {
+                        if (!ImageBridge.hasFile(i)) return 0
+                        const v = ImageBridge.imageInfo(i).height
+                        return v ? Number(v) : 0
+                    }
+
+                    // 列宽 / 行高（源像素域），与 C++ compose 完全一致
+                    property var colW: {
+                        const a = []
+                        for (let c = 0; c < cols; ++c) a.push(0)
+                        let mx = 0
+                        for (let i = 0; i < ImageBridge.slotCount; ++i) {
+                            const w = slotW(i); mx = Math.max(mx, w)
+                            const c = i % cols
+                            if (c < cols) a[c] = Math.max(a[c], w)
+                        }
+                        if (!imageView.composeTight) for (let c = 0; c < cols; ++c) a[c] = mx
+                        for (let c = 0; c < cols; ++c) if (a[c] <= 0) a[c] = mx || 1
+                        return a
+                    }
+                    property var rowH: {
+                        const a = []
+                        for (let r = 0; r < rows; ++r) a.push(0)
+                        let mx = 0
+                        for (let i = 0; i < ImageBridge.slotCount; ++i) {
+                            const h = slotH(i); mx = Math.max(mx, h)
+                            const r = Math.floor(i / cols)
+                            if (r < rows) a[r] = Math.max(a[r], h)
+                        }
+                        if (!imageView.composeTight) for (let r = 0; r < rows; ++r) a[r] = mx
+                        for (let r = 0; r < rows; ++r) if (a[r] <= 0) a[r] = mx || 1
+                        return a
+                    }
+                    // 源像素域总尺寸（gap >= 0，0 即为紧贴边界）
+                    property real srcW: {
+                        let s = 0
+                        for (let c = 0; c < cols; ++c) s += colW[c]
+                        return s + (cols - 1) * effGap
+                    }
+                    property real srcH: {
+                        let s = 0
+                        for (let r = 0; r < rows; ++r) s += rowH[r]
+                        return s + (rows - 1) * effGap
+                    }
+                    // 统一缩放：把整张拼图等比 fit 进视口（不放大）
+                    property real fitScale: Math.min(1.0,
+                        Math.min(width / Math.max(1, srcW), height / Math.max(1, srcH)))
+                    // 居中于视口
+                    property real originX: (width - srcW * fitScale) / 2
+                    property real originY: (height - srcH * fitScale) / 2
+                    // 第 c 列 / 第 r 行左上角在画面中的坐标
+                    function colX(c) {
+                        let x = 0
+                        for (let k = 0; k < c; ++k) x += colW[k] + effGap
+                        return originX + x * fitScale
+                    }
+                    function rowY(r) {
+                        let y = 0
+                        for (let k = 0; k < r; ++k) y += rowH[k] + effGap
+                        return originY + y * fitScale
+                    }
 
                     Repeater {
                         model: ImageBridge.slotCount
@@ -1005,12 +1109,13 @@ Item {
                             id: gridCell
                             required property int index
                             property bool toolsHovered: false
-                            // 单元格几何接入 composeGap：拖间距时画面实时联动，
-                            // 与导出拼图 ImageCompose.compose 的 gap 语义一致（单元格间留白）。
-                            readonly property real cellW: (parent.width - (parent.cols - 1) * imageView.composeGap) / parent.cols
-                            readonly property real cellH: (parent.height - (parent.rows - 1) * imageView.composeGap) / parent.rows
-                            x: (index % parent.cols) * (cellW + imageView.composeGap)
-                            y: Math.floor(index / parent.cols) * (cellH + imageView.composeGap)
+                            readonly property int ci: index % parent.cols
+                            readonly property int ri: Math.floor(index / parent.cols)
+                            // cell 尺寸 = 该行/列源尺寸 × fitScale，与导出几何一致
+                            readonly property real cellW: parent.colW[ci] * parent.fitScale
+                            readonly property real cellH: parent.rowH[ri] * parent.fitScale
+                            x: parent.colX(ci)
+                            y: parent.rowY(ri)
                             width: cellW
                             height: cellH
                             color: "#0a0a0e"
@@ -1213,15 +1318,18 @@ Item {
                     Row {
                         id: contentRow
                         height: hFlickable.height
-                        // 间距与导出拼图的 gap 一致，拖间距时画面实时联动
-                        spacing: imageView.composeGap
+                        // 间距与导出拼图的 gap 一致，拖间距时画面实时联动。
+                        // 间距最小 0（紧贴），不允许重叠；紧贴模式下画面不留间距。
+                        spacing: imageView.composeTight ? 0
+                               : Math.max(0, imageView.composeGap)
 
                         Repeater {
                             model: ImageBridge.slotCount
                             delegate: Rectangle {
                                 id: hCell
                                 required property int index
-                                width: ImageBridge.slotCount > 0 ? (hFlickable.width - (ImageBridge.slotCount - 1) * imageView.composeGap) / ImageBridge.slotCount : hFlickable.width
+                                readonly property real effGap: imageView.composeTight ? 0 : Math.max(0, imageView.composeGap)
+                                width: ImageBridge.slotCount > 0 ? (hFlickable.width - (ImageBridge.slotCount - 1) * effGap) / ImageBridge.slotCount : hFlickable.width
                                 height: contentRow.height
                                 color: "#0a0a0e"
                                 border.color: "#1a1a20"
@@ -1865,13 +1973,39 @@ Item {
     function _flipV(slot) { imageView._ensureTransform(slot); var t = imageView._transforms[slot]; imageView._setTransform(slot, "flipV", !t.flipV) }
 
     // ── 全局操作（同时控制所有通道）──
-    function _zoomInAll()  { for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomIn(i) }
-    function _zoomOutAll() { for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomOut(i) }
-    function _zoomResetAll() { for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomReset(i) }
-    function _rotateCWAll()  { for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._rotateCW(i) }
-    function _rotateCCWAll() { for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._rotateCCW(i) }
-    function _flipHAll() { for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._flipH(i) }
-    function _flipVAll() { for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._flipV(i) }
+    // 画布模式下 _transforms 不被消费，改由 ImageCanvas 的图层几何承接，
+    // 保证底部栏按钮在所有布局下都起效。
+    function _canvasMode() { return imageView.layoutMode === "canvas" }
+    // 画布模式：优先作用于选中图层；无选中时作用于全部（与"总控"语义一致）
+    function _canvasTarget() { return imageView.canvasSelectedIndex }
+    function _zoomInAll()  {
+        if (imageView._canvasMode()) { ImageCanvas.scaleLayer(imageView._canvasTarget(), 1.25); return }
+        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomIn(i)
+    }
+    function _zoomOutAll() {
+        if (imageView._canvasMode()) { ImageCanvas.scaleLayer(imageView._canvasTarget(), 1 / 1.25); return }
+        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomOut(i)
+    }
+    function _zoomResetAll() {
+        if (imageView._canvasMode()) { ImageCanvas.resetLayer(imageView._canvasTarget()); return }
+        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomReset(i)
+    }
+    function _rotateCWAll()  {
+        if (imageView._canvasMode()) { ImageCanvas.rotateLayer(imageView._canvasTarget(), 90); return }
+        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._rotateCW(i)
+    }
+    function _rotateCCWAll() {
+        if (imageView._canvasMode()) { ImageCanvas.rotateLayer(imageView._canvasTarget(), -90); return }
+        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._rotateCCW(i)
+    }
+    function _flipHAll() {
+        if (imageView._canvasMode()) { ImageCanvas.flipLayer(imageView._canvasTarget(), true); return }
+        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._flipH(i)
+    }
+    function _flipVAll() {
+        if (imageView._canvasMode()) { ImageCanvas.flipLayer(imageView._canvasTarget(), false); return }
+        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._flipV(i)
+    }
 
     // ── 变换版本号（驱动 QML 绑定刷新）──
     property int _transformVer: 0
@@ -2086,9 +2220,10 @@ Item {
         if (imgs.length === 0) { imageView.exportStatus = "没有可导出的图片"; return }
         const rc = imageView._composeRowsCols()
         const result = ImageCompose.compose(imgs, rc.rows, rc.cols,
-                                           imageView.composeGap,
+                                           imageView.composeTight ? 0 : imageView.composeGap,
                                            "#0a0a0e",
-                                           imageView.composeLabel)
+                                           imageView.composeLabel,
+                                           imageView.composeTight)
         if (!result || result.width === 0) { imageView.exportStatus = "拼图生成失败"; return }
         // 直接导出到 Downloads，文件名用时间戳；成功后左侧出现「打开」按钮
         const path = ImageCompose.exportToDownloads(result, imageView.exportFormat)

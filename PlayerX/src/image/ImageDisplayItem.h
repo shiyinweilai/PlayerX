@@ -46,6 +46,13 @@ class ImageDisplayItem : public QQuickPaintedItem {
     Q_PROPERTY(bool flipH READ flipH WRITE setFlipH NOTIFY transformChanged)
     Q_PROPERTY(bool flipV READ flipV WRITE setFlipV NOTIFY transformChanged)
     Q_PROPERTY(QString renderMode READ renderMode WRITE setRenderMode NOTIFY renderModeChanged)
+    // 画布模式：忽略 fitScale/imgScale，直接按「框的物理像素」精确出图，
+    // 保证图层几何（缩放/旋转/翻转）与显示内容严格一致且仍是 1:1 贴图。
+    Q_PROPERTY(bool fillBox READ fillBox WRITE setFillBox NOTIFY fillBoxChanged)
+    // 画布裁剪：内容按 contentW/H（逻辑像素）绘制，可超出图层框，
+    // 由外层 QML Item 的 clip 裁掉框外部分。
+    Q_PROPERTY(qreal contentW READ contentW WRITE setContentW NOTIFY contentChanged)
+    Q_PROPERTY(qreal contentH READ contentH WRITE setContentH NOTIFY contentChanged)
 
 public:
     explicit ImageDisplayItem(QQuickItem* parent = nullptr)
@@ -151,20 +158,31 @@ public:
         //    仅当图片物理尺寸超过视图可用物理像素时，才按比例自适应缩小。
         //    上限钳到 1.0 —— 小图保持原始像素不被拉伸变糊，也符合物理像素
         //    级渲染的清晰度要求；用户主动缩放仍由 m_imgScale 叠加生效。
-        const double fitScale = std::min(1.0,
-            std::min(double(areaW) / double(fitW),
-                     double(areaH) / double(fitH)));
-        const double actual = fitScale * m_imgScale;
+        // 画布模式：框的物理像素即目标尺寸，CPU 端精确缩放后 1:1 贴，
+        // 不再叠加 fitScale 上限（否则小框会显示成原图尺寸导致裁切）。
+        double actual;
+        if (m_fillBox) {
+            // 内容尺寸（逻辑像素）→ 物理像素，再换算成源图缩放系数
+            const qreal cw = m_contentW > 0 ? m_contentW : dstRect.width();
+            actual = (cw * dpr) / double(iw);
+        } else {
+            const double fitScale = std::min(1.0,
+                std::min(double(areaW) / double(fitW),
+                         double(areaH) / double(fitH)));
+            actual = fitScale * m_imgScale;
+        }
         const int dstW = std::max(1, int(std::round(iw * actual)));
         const int dstH = std::max(1, int(std::round(ih * actual)));
 
         // ④ CPU 端缩放到物理像素目标尺寸（缓存，避免每帧重算）
         if (m_cacheW != dstW || m_cacheH != dstH
-            || m_cacheMode != m_renderMode || m_cacheSrcKey != m_image.cacheKey()) {
+            || m_cacheMode != m_renderMode || m_cacheFill != m_fillBox
+            || m_cacheSrcKey != m_image.cacheKey()) {
             m_scaled     = scaleToPhysical(m_image, dstW, dstH);
             m_cacheW     = dstW;
             m_cacheH     = dstH;
             m_cacheMode  = m_renderMode;
+            m_cacheFill  = m_fillBox;
             m_cacheSrcKey = m_image.cacheKey();
         }
         if (m_scaled.isNull()) return;
@@ -205,6 +223,11 @@ public:
     // ── getters / setters ──
     QImage image() const { return m_image; }
     void setImage(const QImage& img) {
+        // 同一张图（cacheKey 相同）不失效缩放缓存、不触发 update。
+        // 画布拖拽时 QML 绑定可能反复赋同一个 QImage，若不早退会每帧
+        // 重新 CPU 缩放整张原图，表现为拖动闪屏。
+        if (!m_image.isNull() && !img.isNull()
+            && m_image.cacheKey() == img.cacheKey()) return;
         m_image = img;
         m_cacheW = m_cacheH = -1;
         update();
@@ -254,12 +277,31 @@ public:
         m_renderMode = v; m_cacheW = m_cacheH = -1; update(); emit renderModeChanged();
     }
 
+    bool fillBox() const { return m_fillBox; }
+    void setFillBox(bool v) {
+        if (m_fillBox == v) return;
+        m_fillBox = v; m_cacheW = m_cacheH = -1; update(); emit fillBoxChanged();
+    }
+
+    qreal contentW() const { return m_contentW; }
+    void setContentW(qreal v) {
+        if (qFuzzyCompare(m_contentW + 1.0, v + 1.0)) return;
+        m_contentW = v; m_cacheW = m_cacheH = -1; update(); emit contentChanged();
+    }
+    qreal contentH() const { return m_contentH; }
+    void setContentH(qreal v) {
+        if (qFuzzyCompare(m_contentH + 1.0, v + 1.0)) return;
+        m_contentH = v; m_cacheW = m_cacheH = -1; update(); emit contentChanged();
+    }
+
 signals:
     void imageChanged();
     void panChanged();
     void imgScaleChanged();
     void transformChanged();
     void renderModeChanged();
+    void fillBoxChanged();
+    void contentChanged();
 
 private:
     QImage  m_image;
@@ -271,10 +313,14 @@ private:
     bool    m_flipH = false;
     bool    m_flipV = false;
     QString m_renderMode = "standard";
+    bool    m_fillBox = false;
+    qreal   m_contentW = 0;
+    qreal   m_contentH = 0;
 
     // 缩放结果缓存
     int      m_cacheW = -1;
     int      m_cacheH = -1;
     QString  m_cacheMode;
+    bool     m_cacheFill = false;
     qint64   m_cacheSrcKey = 0;
 };

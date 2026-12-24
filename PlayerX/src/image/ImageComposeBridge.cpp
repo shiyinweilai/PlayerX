@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QStringList>
+#include <QVector>
 #include <algorithm>
 
 ImageComposeBridge::ImageComposeBridge(QObject* parent) : QObject(parent) {}
@@ -24,7 +25,8 @@ QImage ImageComposeBridge::compose(const QVariantList& images,
                                   int rows, int cols,
                                   int gap,
                                   const QColor& bgColor,
-                                  int labelMode) const {
+                                  int labelMode,
+                                  bool tight) const {
     // 收集有效图片（统一到 ARGB32，保证 drawImage 时 alpha 语义正确）
     QList<QImage> imgs;
     imgs.reserve(images.size());
@@ -35,15 +37,9 @@ QImage ImageComposeBridge::compose(const QVariantList& images,
     if (imgs.isEmpty()) return {};
     if (rows < 1) rows = 1;
     if (cols < 1) cols = 1;
+    // gap 只允许 >= 0：重叠会互相遮盖像素，分析工具里不可接受；
+    // "靠近"的极限是 gap=0 配合 tight（紧贴），不再提供更进一步的重叠。
     if (gap < 0) gap = 0;
-
-    // 单元格尺寸 = 所有图的最大宽 / 最大高（无缩放）
-    int cellW = 0, cellH = 0;
-    for (const QImage& im : imgs) {
-        cellW = std::max(cellW, im.width());
-        cellH = std::max(cellH, im.height());
-    }
-    if (cellW <= 0 || cellH <= 0) return {};
 
     // 实际使用的行列：按图片数收缩，避免出现整行/整列空白
     const int n = imgs.size();
@@ -51,8 +47,46 @@ QImage ImageComposeBridge::compose(const QVariantList& images,
     const int useRows = std::min(rows, (n + useCols - 1) / useCols);
     if (useCols <= 0 || useRows <= 0) return {};
 
-    const int totalW = useCols * cellW + (useCols - 1) * gap;
-    const int totalH = useRows * cellH + (useRows - 1) * gap;
+    // 列宽 / 行高：
+    //   · 默认（统一单元格）：全部取最大宽 / 最大高，各图在单元格内居中，
+    //     尺寸不一致时会留下大块背景留白；
+    //   · tight（紧贴）：每列取该列图片的最大宽、每行取该行图片的最大高，
+    //     图片左上角对齐、单元格内不居中，行列之间只留 gap —— 像常见拼图
+    //     一样紧密贴合。两种模式都不缩放、不裁剪、不改源图像素。
+    QVector<int> colW(useCols, 0), rowH(useRows, 0);
+    int maxW = 0, maxH = 0;
+    for (int i = 0; i < n; ++i) {
+        const int r = i / useCols;
+        const int c = i % useCols;
+        if (r >= useRows) break;
+        const QImage& im = imgs[i];
+        colW[c] = std::max(colW[c], im.width());
+        rowH[r] = std::max(rowH[r], im.height());
+        maxW = std::max(maxW, im.width());
+        maxH = std::max(maxH, im.height());
+    }
+    if (maxW <= 0 || maxH <= 0) return {};
+    if (!tight) {
+        colW.fill(maxW);
+        rowH.fill(maxH);
+    }
+    // 空行/空列（图片数不足整行整列）用已有最大尺寸兜底，避免 0 尺寸
+    for (int c = 0; c < useCols; ++c) if (colW[c] <= 0) colW[c] = maxW;
+    for (int r = 0; r < useRows; ++r) if (rowH[r] <= 0) rowH[r] = maxH;
+
+    // 每个单元格的左上角坐标（累加该行/列之前的尺寸 + gap，gap 可为负）
+    QVector<int> colX(useCols, 0), rowY(useRows, 0);
+    int acc = 0;
+    for (int c = 0; c < useCols; ++c) { colX[c] = acc; acc += colW[c] + gap; }
+    int sumW = 0;
+    for (int c = 0; c < useCols; ++c) sumW += colW[c];
+    const int totalW = sumW + (useCols - 1) * gap;
+    acc = 0;
+    for (int r = 0; r < useRows; ++r) { rowY[r] = acc; acc += rowH[r] + gap; }
+    int sumH = 0;
+    for (int r = 0; r < useRows; ++r) sumH += rowH[r];
+    const int totalH = sumH + (useRows - 1) * gap;
+    if (totalW <= 0 || totalH <= 0) return {};
 
     QImage out(totalW, totalH, QImage::Format_ARGB32);
     out.fill(bgColor.isValid() ? bgColor : QColor(10, 10, 14));
@@ -65,13 +99,11 @@ QImage ImageComposeBridge::compose(const QVariantList& images,
     for (int i = 0; i < count; ++i) {
         const int r = i / useCols;
         const int c = i % useCols;
-        const int cellX = c * (cellW + gap);
-        const int cellY = r * (cellH + gap);
         const QImage& im = imgs[i];
 
-        // 单元格内居中（无缩放、无裁剪）
-        const int dx = cellX + (cellW - im.width()) / 2;
-        const int dy = cellY + (cellH - im.height()) / 2;
+        // 紧贴：左上角对齐（不居中）；默认：单元格内居中。均不缩放、不裁剪。
+        const int dx = colX[c] + (tight ? 0 : (colW[c] - im.width()) / 2);
+        const int dy = rowY[r] + (tight ? 0 : (rowH[r] - im.height()) / 2);
         p.drawImage(dx, dy, im);
 
         // 小号内嵌通道编号：左上角、半透明底、不占额外空间
