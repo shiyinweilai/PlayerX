@@ -552,102 +552,114 @@ MenuBar {
             }
         }
 
-        // ── 导出对比视频 ▶ ──（与「布局」「画面靠拢」「播放速度」同级的子菜单）
-        // 三档方式互斥单选 + 滑动单程耗时 + 末尾「导出」触发项。
-        // 与「画面靠拢」「布局」等保持完全一致的 DarkMenu/checked 风格，
-        // 配置读 root.compareExportMode / root.compareSlideSpeed，
-        // 触发统一走 root.doCompareExport()（Main.qml 里拼网格 + 调 CompareExport）。
+        // ── 主入口：按当前默认档一键导出 ────────────────────────────────
+        // 放在「按其他方式导出 ▶」之前，是最常见的一键操作：不必进二级菜单，
+        // 点一次即按 ✓ 标记的默认档导出。文案里带上档名，避免"不知道导的是啥"。
+        // 样式沿用之前那套动作式按钮块：macOS 走 NSMenu 忽略自绘、只显示 text，
+        // 靠 ⬇ + 祈使动词跨端保底；Windows/Linux 自绘端是蓝底按钮块。
+        DarkMenuItem {
+            id: miDoExport
+            text: qsTr("⬇  立即导出") + (root.compareExportMode === "with_refs"
+                    ? qsTr("（整个窗口）") : root.compareExportMode === "lossless"
+                    ? qsTr("（无损）") : root.compareExportMode === "slide"
+                    ? qsTr("（滑动）") : qsTr("（高保真）")) + qsTr("…")
+            enabled: CompareExport.ffmpegAvailable()
+                     && !CompareExport.exporting && Engine.fileCount > 0
+            contentItem: Text {
+                leftPadding: 28
+                rightPadding: 20
+                text: miDoExport.text
+                color: !miDoExport.enabled ? "#7a7a80"
+                     : (miDoExport.hovered ? "#ffffff" : "#8fc4f7")
+                font.pixelSize: 13
+                font.bold: true
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                renderType: Text.QtRendering
+                elide: Text.ElideRight
+            }
+            background: Rectangle {
+                implicitWidth: 220
+                implicitHeight: 28
+                radius: 4
+                color: !miDoExport.enabled ? "transparent"
+                     : (miDoExport.hovered || miDoExport.highlighted) ? "#2a5fc0"
+                     : "#1a3055"
+                border.color: miDoExport.enabled ? "#3d7adf" : "transparent"
+                border.width: 1
+            }
+            onTriggered: root.doCompareExport()
+        }
+
+        // ── 按其他方式导出 ▶ ──（切换导出档，点即导出）
+        // 想用默认档时无需进子菜单，直接点一级菜单的「⬇ 立即导出…」。
+        // 【交互约定】macOS 走系统 NSMenu，点任意项后菜单必然关闭，QML 无法
+        // 阻止（Qt 6.9 QQuickMenu 也没有 keep-open 类 API）。若把「选方式」与
+        // 「执行导出」拆成两步，用户选完方式后菜单已关，得重新点开两次才能
+        // 点「立即导出」，非常别扭。故本子菜单的四档都是【点即导出】：
+        //   · ✓ 表示当前默认档（一级菜单「⬇ 立即导出…」用的就是它）；
+        //   · 点某一档 = 按该档立即导出 + 把它记为默认，一次点击完成。
         DarkMenu {
-            title: qsTr("导出对比视频")
+            title: qsTr("按其他方式导出")
             DarkMenuItem {
-                text: qsTr("高保真 mp4（推荐）")
+                text: qsTr("高保真 mp4")
                 checked: root.compareExportMode === "hq"
                 enabled: Engine.fileCount > 0
-                onTriggered: root.compareExportMode = "hq"
+                onTriggered: root.doCompareExport("hq")
             }
             DarkMenuItem {
                 text: qsTr("完整还原（无损）")
                 checked: root.compareExportMode === "lossless"
                 enabled: Engine.fileCount > 0
-                onTriggered: root.compareExportMode = "lossless"
+                onTriggered: root.doCompareExport("lossless")
+            }
+            DarkMenuItem {
+                // 把左侧参考图侧栏也拼进画面，输出「整个播放窗口」的画幅；
+                // 主观还原即可（静帧必然缩放），仅在有参考图时可选。
+                text: qsTr("含参考图（整个播放窗口）")
+                checked: root.compareExportMode === "with_refs"
+                enabled: Engine.fileCount > 0 && root.hasRefImages
+                onTriggered: root.doCompareExport("with_refs")
             }
             DarkMenuSeparator {}
             DarkMenuItem {
                 text: qsTr("滑动导出")
                 checked: root.compareExportMode === "slide"
                 enabled: root.compareSliderActive && Engine.fileCount === 2
-                onTriggered: root.compareExportMode = "slide"
+                onTriggered: root.doCompareExport("slide")
             }
 
-            // ── 滑动单程耗时 ▶ ──（仅滑动方式 + 2 路滑动对比时有意义）
+            // ── 滑动单程耗时 ▶ ──（2 路滑动对比激活时可用）
+            // 同理：点某一档不只是改参数，而是设好速度后【立即按滑动方式导出】，
+            // 避免"选完速度菜单关闭、还得重新点开两次才能导出"。
             DarkMenu {
                 title: qsTr("滑动单程耗时")
-                enabled: root.compareExportMode === "slide"
-                         && root.compareSliderActive && Engine.fileCount === 2
+                enabled: root.compareSliderActive && Engine.fileCount === 2
                 DarkMenuItem {
                     text: qsTr("5 秒（默认）")
                     checked: Math.abs(root.compareSlideSpeed - 5.0) < 1e-3
-                    onTriggered: root.compareSlideSpeed = 5.0
+                    onTriggered: { root.compareSlideSpeed = 5.0; root.doCompareExport("slide") }
                 }
                 DarkMenuItem {
                     text: qsTr("8 秒")
                     checked: Math.abs(root.compareSlideSpeed - 8.0) < 1e-3
-                    onTriggered: root.compareSlideSpeed = 8.0
+                    onTriggered: { root.compareSlideSpeed = 8.0; root.doCompareExport("slide") }
                 }
                 DarkMenuItem {
                     text: qsTr("4 秒")
                     checked: Math.abs(root.compareSlideSpeed - 4.0) < 1e-3
-                    onTriggered: root.compareSlideSpeed = 4.0
+                    onTriggered: { root.compareSlideSpeed = 4.0; root.doCompareExport("slide") }
                 }
                 DarkMenuItem {
                     text: qsTr("2 秒")
                     checked: Math.abs(root.compareSlideSpeed - 2.0) < 1e-3
-                    onTriggered: root.compareSlideSpeed = 2.0
+                    onTriggered: { root.compareSlideSpeed = 2.0; root.doCompareExport("slide") }
                 }
                 DarkMenuItem {
                     text: qsTr("1 秒")
                     checked: Math.abs(root.compareSlideSpeed - 1.0) < 1e-3
-                    onTriggered: root.compareSlideSpeed = 1.0
+                    onTriggered: { root.compareSlideSpeed = 1.0; root.doCompareExport("slide") }
                 }
-            }
-
-            DarkMenuSeparator {}
-            // 「导出」是执行动作，不是第 4 个方式选项，必须与上方单选项拉开差异：
-            //   · 文案用动作符号 ⬇ + 祈使动词 + 省略号 —— macOS 走系统 NSMenu，
-            //     自定义样式会被忽略、只显示 text，所以文本层区分是跨端保底的：
-            //     ✓ = 选中状态，▸ = 展开子菜单，⬇ = 立即执行。
-            //   · Windows/Linux 走 DarkMenuItem 自绘，额外覆盖 contentItem /
-            //     background：常驻淡蓝底 + 描边成"按钮块"、亮蓝加粗文字，
-            //     hover 提亮，与上方透明底白字的单选项一眼可分。
-            DarkMenuItem {
-                id: miDoExport
-                text: qsTr("⬇  立即导出…")
-                enabled: CompareExport.ffmpegAvailable()
-                         && !CompareExport.exporting && Engine.fileCount > 0
-                contentItem: Text {
-                    leftPadding: 28
-                    rightPadding: 20
-                    text: miDoExport.text
-                    color: !miDoExport.enabled ? "#7a7a80"
-                         : (miDoExport.hovered ? "#ffffff" : "#8fc4f7")
-                    font.pixelSize: 13
-                    font.bold: true
-                    verticalAlignment: Text.AlignVCenter
-                    textFormat: Text.PlainText
-                    renderType: Text.QtRendering
-                    elide: Text.ElideRight
-                }
-                background: Rectangle {
-                    implicitWidth: 220
-                    implicitHeight: 28
-                    radius: 4
-                    color: !miDoExport.enabled ? "transparent"
-                         : (miDoExport.hovered || miDoExport.highlighted) ? "#2a5fc0"
-                         : "#1a3055"
-                    border.color: miDoExport.enabled ? "#3d7adf" : "transparent"
-                    border.width: 1
-                }
-                onTriggered: root.doCompareExport()
             }
         }
 

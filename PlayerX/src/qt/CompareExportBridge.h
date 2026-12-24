@@ -48,9 +48,14 @@ public:
     //              分割线随时间从左到右、再滑动回来，来回往复，以体现滑动
     //              对比差异（对应界面上的"滑动对比"模式）；false=原 xstack 并排。
     //   slideSpeed：分割线单程耗时（秒），越小越快；<=0 时用默认 2.0 秒。
+    //   refImages ：「含参考图」档传入的当前显示的参考图本地路径列表（可为空）。
+    //              每个作为一路 -loop 1 静帧输入，纵向堆叠成左侧参考列，
+    //              与主视频网格一起 xstack 拼出「整个播放窗口」画幅。
+    //              仅与并排（非滑动）模式组合；主观还原即可，走高保真档。
     Q_INVOKABLE bool startExport(const QStringList& paths, int rows, int cols,
                                  double duration, bool lossless = false,
-                                 bool slideMode = false, double slideSpeed = 2.0);
+                                 bool slideMode = false, double slideSpeed = 2.0,
+                                 const QStringList& refImages = {});
 
     // 取消进行中的导出（若用户点了返回/清空时调用，避免野进程）。
     Q_INVOKABLE void cancelExport();

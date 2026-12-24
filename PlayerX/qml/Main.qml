@@ -1639,11 +1639,35 @@ ApplicationWindow {
     // ─── 导出对比视频配置（菜单「导出对比视频 ▶」使用）───────────────────
     // 与画面靠拢一样放在 Main 上，供 AppMenuBar 通过 root.xxx 读写；
     // 配置在 session 内保持，切组不重置。
-    property string compareExportMode: "hq"      // hq | lossless | slide
+    // 默认「含参考图（整个播放窗口）」：主观评测里参考图常常需要一起给别人看。
+    // 没有参考图时 doCompareExport 会自动回退到高保真，不会产出空参考列。
+    property string compareExportMode: "with_refs" // hq | lossless | slide | with_refs
     property real   compareSlideSpeed: 5.0       // 滑动单程耗时（秒）
 
-    // 由「导出」菜单项调用：按当前网格拼好路径与行列，落到 CompareExport。
-    function doCompareExport() {
+    // 收集当前侧栏里实际显示的参考图本地路径（按槽位 1..N 顺序）。
+    // 与「含参考图」导出档配套：这些静帧会被拼成输出画面左侧的一列。
+    function _currentRefImages() {
+        var out = []
+        if (!root.refSidebarVisible || !root.refCurrentVideo) return out
+        var maxSlots = Reference.maxSlots()
+        for (var slot = 1; slot <= maxSlots; ++slot) {
+            var u = Reference.referenceUrlForVideoOffsetAt(
+                        root.refCurrentVideo, root._refSlotOffset(slot), slot)
+            var s = String(u)
+            if (s.length === 0) continue
+            out.push(decodeURIComponent(s.replace(/^file:\/\//, "")))
+        }
+        return out
+    }
+
+    // 是否有可用的参考图（供菜单项 enabled 判断）
+    readonly property bool hasRefImages: _currentRefImages().length > 0
+
+    // 由菜单调用：按当前网格拼好路径与行列，落到 CompareExport。
+    // mode 可选：传入某一档时按该档导出并把它记为默认；不传则用当前默认档。
+    // 之所以允许「点方式项直接导出」：macOS 走系统 NSMenu，点任意项后菜单
+    // 必然关闭，无法保持打开去再点一次「立即导出」，故把配置与执行合一。
+    function doCompareExport(mode) {
         if (CompareExport.exporting || !CompareExport.ffmpegAvailable()) return
         var paths = []
         for (var i = 0; i < Engine.fileCount; ++i) {
@@ -1659,11 +1683,17 @@ ApplicationWindow {
         default: cols = 1; break                // Single
         }
         var rows = Math.max(1, Math.ceil(paths.length / Math.max(1, cols)))
-        var m = compareExportMode
+        var m = mode || compareExportMode
         // 滑动导出只在 2 路滑动对比激活时有效，否则退回高保真
         if (m === "slide" && !(compareSliderActive && Engine.fileCount === 2)) m = "hq"
+        // 含参考图档必须有实际显示的参考图，否则退回高保真
+        var refs = (m === "with_refs") ? _currentRefImages() : []
+        if (m === "with_refs" && refs.length === 0) m = "hq"
+        // 记住本次实际使用的档，供一级菜单「立即导出…」与 ✓ 显示
+        compareExportMode = m
         CompareExport.startExport(paths, rows, cols, Engine.duration,
-                                  m === "lossless", m === "slide", compareSlideSpeed)
+                                  m === "lossless", m === "slide", compareSlideSpeed,
+                                  refs)
     }
     // 显示器校准系数：所有手机模式下的渲染尺寸 = phoneFixedWidth × phoneDisplayScale。
     //   预设值（如 iPhone 17 Pro Max = 440×956）保留 CSS px 标准口径，不被污染；

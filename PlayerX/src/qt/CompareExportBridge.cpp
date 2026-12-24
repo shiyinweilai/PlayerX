@@ -1,4 +1,10 @@
 // CompareExportBridge.cpp — 播放对比「导出对比视频」实现
+//
+// 导出方式（QML「播放对比 ▸ 导出对比视频」菜单）：
+//   · 高保真 mp4 / 完整还原：主视频网格 xstack 并排（默认）
+//   · 滑动导出：2 路 blend 分割线往复
+//   · 含参考图：参考图侧栏的静帧作为左侧一列，与主视频网格一起 xstack，
+//     输出「整个播放窗口」的画幅；主观还原即可，不追求逐像素无损。
 #include "CompareExportBridge.h"
 
 #include <QProcess>
@@ -13,13 +19,14 @@
 namespace {
 
 // 与项目其它导出一致：时间戳命名，避免覆盖
-QString makeOutPath(const QString& dir, bool slideMode) {
+QString makeOutPath(const QString& dir, bool slideMode, bool withRefs) {
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
-    const QString prefix = slideMode ? QStringLiteral("compare_slide_") : QStringLiteral("compare_");
+    const QString prefix = slideMode ? QStringLiteral("compare_slide_")
+                         : withRefs ? QStringLiteral("compare_with_refs_")
+                         : QStringLiteral("compare_");
     QString p = QDir(dir).filePath(prefix + stamp + QStringLiteral(".mp4"));
     for (int i = 2; QFileInfo::exists(p) && i < 100; ++i)
         p = QDir(dir).filePath(prefix + stamp + QStringLiteral("_%1.mp4").arg(i));
-    return p;
     return p;
 }
 
@@ -112,13 +119,22 @@ bool CompareExportBridge::ffmpegAvailable() const {
 
 bool CompareExportBridge::startExport(const QStringList& paths, int rows, int cols,
                                       double duration, bool lossless,
-                                      bool slideMode, double slideSpeed) {
+                                      bool slideMode, double slideSpeed,
+                                      const QStringList& refImages) {
     if (m_exporting) return false;              // 一次只允许一个导出进程
     if (paths.isEmpty() || rows < 1 || cols < 1) return false;
 
     // 滑动模式只对恰好两路有意义：与界面"滑动对比（仅 2 路）"保持一致。
     // 非 2 路时静默退回普通的 xstack 并排导出，不报错打断用户。
     if (slideMode && paths.size() != 2) slideMode = false;
+
+    // 「含参考图」是并排布局的扩展，与滑动模式互斥；有参考图时强制走高保真，
+    // 因为静帧输入 + xstack 缩放本就做数学无损没有意义（用户要求主观还原即可）。
+    QStringList refs;
+    for (const QString& r : refImages)
+        if (QFileInfo::exists(r)) refs << r;
+    const bool withRefs = !refs.isEmpty() && !slideMode;
+    if (withRefs) lossless = false;
 
     const QString ffmpeg = findFfmpeg();
     if (ffmpeg.isEmpty()) {
@@ -200,6 +216,13 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
          << QStringLiteral("-progress") << QStringLiteral("pipe:1");
     for (const QString& p : paths)
         args << QStringLiteral("-i") << p;
+    // 「含参考图」：参考图作为静帧输入接在所有视频之后（视频索引不变，
+    // xstack 的 layout 只按 label 顺序摆位，与输入先后无关）。
+    // -loop 1 让单张图片持续整个时长，避免只出现一帧。
+    if (withRefs) {
+        for (const QString& r : refs)
+            args << QStringLiteral("-loop") << QStringLiteral("1") << QStringLiteral("-i") << r;
+    }
 
     // ── filtergraph：能不做转换就不做 ────────────────────────────────────
     // 同尺寸 + 同 pix_fmt（本项目对比场景的常态）→ 每路只做 setsar=1，
@@ -207,18 +230,43 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
     // 滑动模式：两路各自铺满同一画面，用 blend 按"随时间来回扫的分割线"
     // 取左路/右路，中间画一条 2px 白线 —— 与界面 SliderCompareItem 的语义
     // 一致（左半取左路、右半取右路、分割线 1 物理像素白线）。
+    //   · 「含参考图」：参考图静帧各占一个 cellW×cellH 纵向堆叠成左侧一列，
+    //     视频网格整体右移一列，用同一个 xstack 拼出「整个播放窗口」画幅。
+    //     静帧必然要 scale/pad，故不追求逐像素无损（用户要求主观还原即可）。
     QStringList chains;
     QStringList labels;
+    // 「含参考图」时所有输入统一 scale/pad 到 cellW×cellH，保证 xstack 各输入
+    // 尺寸/像素格式一致；否则（同尺寸同 pix_fmt 的常态）只做 setsar=1 不动像素。
+    const bool forceScale = withRefs;
     for (int i = 0; i < n; ++i) {
         const QString lab = QStringLiteral("v%1").arg(i);
         labels << QStringLiteral("[%1]").arg(lab);
-        if (allSameSize && allSamePixFmt) {
+        if (!forceScale && allSameSize && allSamePixFmt) {
             chains << QStringLiteral("[%1:v]setsar=1[%2]").arg(i).arg(lab);
         } else {
             chains << QStringLiteral("[%1:v]scale=%2:%3:force_original_aspect_ratio=decrease,"
                                      "pad=%2:%3:(ow-iw)/2:(oh-ih)/2:color=black,"
                                      "setsar=1[%4]")
                       .arg(i).arg(cellW).arg(cellH).arg(lab);
+        }
+    }
+    // 参考图静帧输入：索引从 n 开始（视频输入之后）。
+    // 参考列按「侧栏比例」单独定尺寸：宽度取半个视频 cell（约为竖图宽度），
+    // 高度 = 视频网格总高 / 参考图张数，N 张纵向正好铺满整列、不留大片黑边，
+    // 贴近屏幕上参考图侧栏的观感（主观还原，非逐像素）。
+    int refW = 0, refH = 0;
+    if (withRefs) {
+        refW = (cellW / 2 + 1) & ~1;                 // 偶数
+        const int gridH = rows * cellH;
+        refH = qMax(2, (gridH / refs.size() + 1) & ~1);
+        for (int k = 0; k < refs.size(); ++k) {
+            const QString lab = QStringLiteral("r%1").arg(k);
+            labels << QStringLiteral("[%1]").arg(lab);
+            chains << QStringLiteral("[%1:v]format=yuv420p,"
+                                     "scale=%2:%3:force_original_aspect_ratio=decrease,"
+                                     "pad=%2:%3:(ow-iw)/2:(oh-ih)/2:color=black,"
+                                     "setsar=1[%4]")
+                      .arg(n + k).arg(refW).arg(refH).arg(lab);
         }
     }
     if (slideMode) {
@@ -246,14 +294,21 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
         chains << QStringLiteral("%1blend=c0_expr='%2':c1_expr='%3':c2_expr='%3'[v]")
                   .arg(labels.join(QString()), exprY, exprUV);
     } else {
-        // xstack 布局：按行列顺序从左到右、从上到下排布
+        // xstack 布局：视频网格按行列从左到右、从上到下；「含参考图」时
+        // 参考图静帧纵向堆叠在最左一列，视频网格整体右移 cellW。
         QStringList layout;
+        const int xOffset = withRefs ? refW : 0;
         for (int i = 0; i < n; ++i) {
             const int r = i / cols, c = i % cols;
-            layout << QStringLiteral("%1_%2").arg(c * cellW).arg(r * cellH);
+            layout << QStringLiteral("%1_%2").arg(xOffset + c * cellW).arg(r * cellH);
+        }
+        if (withRefs) {
+            for (int k = 0; k < refs.size(); ++k)
+                layout << QStringLiteral("0_%1").arg(k * refH);
         }
         chains << QStringLiteral("%1xstack=inputs=%2:layout=%3:fill=black[v]")
-                  .arg(labels.join(QString()), QString::number(n), layout.join(QStringLiteral("|")));
+                  .arg(labels.join(QString()), QString::number(labels.size()),
+                       layout.join(QStringLiteral("|")));
     }
 
     args << QStringLiteral("-filter_complex") << chains.join(QStringLiteral(";"))
@@ -293,8 +348,12 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
                  << QStringLiteral("-movflags") << QStringLiteral("+faststart");
         }
     } else {
-        // 滑动模式输出单路尺寸；并排模式输出整个网格。
-        const double areaScale = slideMode ? 1.0 : double(rows) * double(cols);
+        // 滑动模式输出单路尺寸；并排模式输出整个网格；「含参考图」再补上
+        // 参考列（宽度 1 个 cell、高度 max(参考张数, 网格行数) 个 cell）。
+        double areaScale = slideMode ? 1.0 : double(rows) * double(cols);
+        if (withRefs)
+            areaScale += double(refW) * double(refH) * double(refs.size())
+                       / double(cellW) / double(cellH);
         const double outPixels = double(cellW) * double(cellH) * areaScale;
         const long long bps = qBound<long long>(8000000LL,
                                 qint64(outPixels * 1.5), 80000000LL);
@@ -311,7 +370,7 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
              << QStringLiteral("-color_range")    << colorRange;
     }
 
-    m_outPath = makeOutPath(downloadsDir(), slideMode);
+    m_outPath = makeOutPath(downloadsDir(), slideMode, withRefs);
     args << m_outPath;
 
     m_targetDuration = duration > 0 ? duration : 0.0;
