@@ -547,6 +547,12 @@ ApplicationWindow {
         root: root
     }
 
+    // 画布导出结果的居中大提示：成功 / 失败都在屏幕正中央显示，
+    // 停留片刻自动消失，点击任意位置可立即关闭。
+    ExportResultToast {
+        id: canvasExportToast
+    }
+
     // ─── 任务更新通知卡片 ─────────────────────────────────────────────
     // 后台检测到远程配置有更新时浮现，用户点击后逐条应用，不阻塞任何操作。
     // 位置：左下角，常驻按钮上方。
@@ -3224,6 +3230,16 @@ Component {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         visible: root.currentTab === "image"
+        // 自由画布导出结果：在屏幕正中央弹出大号提示（右下角小浮层太不显眼，
+        // 用户反馈"根本注意不到"）。成功显示文件名与导出尺寸，失败显示原因；
+        // 提示整体为黑白配色。
+        onCanvasExportFinished: function(ok, path, message, sizeText) {
+            canvasExportToast.ok = ok
+            canvasExportToast.detail = message
+            canvasExportToast.sizeText = ok ? sizeText : ""
+            canvasExportToast.filePath = ok ? path : ""
+            canvasExportToast.show()
+        }
         // 高于普通子项但低于侧栏(200)/滚轮拦截层(199)：悬浮模式下拦截层自动
         // 隐藏，画面铺满整行时右侧区域不再被吞事件；挤占模式下画布已让出 320px。
         z: 198

@@ -1,7 +1,9 @@
 // ImageCanvasView.qml — 图片分析「画布」视图
 //
-// 与剪映等剪辑软件一致：预览区（播放窗口）就是画布，画布尺寸固定等于视口，
-// 图层是画布内可自由拖动/缩放的素材框。
+// 画布只是承载图片的工作区：尺寸固定等于视口，图层是画布内可自由拖动 / 缩放 /
+// 裁剪的图片框。它与导出无关——导出的是图片本身（按原始分辨率、随裁剪变化），
+// 详见 ImageCanvasBridge::compose。预览里图片按视口缩小显示只是「缩放预览」，
+// 不代表导出会降低分辨率。
 //
 // 交互：
 //   · 单击图片主体      → 选中该图层（出现选中框与手柄）；
@@ -9,7 +11,8 @@
 //   · 按住图片主体拖动 → 改变图层在画布中的位置（全程严格跟随鼠标）；
 //   · 拖四角手柄      → 对角缩放（对边固定，Shift 锁宽高比）；
 //   · 拖四边手柄      → 单边缩放/裁剪；
-//   · 左侧窄工具栏    → 「排布」展开对齐 / 吸附 / 重置布局；「导出」直接导出；
+//   · 左侧窄工具栏    → 「排布」展开对齐 / 吸附 / 重置布局；「填充」设置组合图空白处的
+//                        填充色（默认透明，可选任意颜色）；「导出」直接导出；
 //   · 底部栏          → 旋转 / 翻转 / 等比缩放 / 重置；
 //   · 滚轮            → 以指针为锚点缩放选中图层。
 //
@@ -44,6 +47,10 @@ Item {
     property bool infoVisible: true
     property int labelMode: 0
     property string exportFormat: "png"
+    // 组合图空白处的填充：false = 透明（alpha，默认）；true = 使用 fillColor。
+    // 只在导出时生效，画布预览仍显示棋盘格。
+    property bool fillEnabled: false
+    property color fillColor: "#ffffff"
 
     property int selected: -1
     property bool showGuides: true
@@ -56,6 +63,9 @@ Item {
 
     signal exportPathChanged(string path)
     signal exportStatusChanged(string status)
+    // 一次导出结束：ok 表示是否成功；path 为实际保存路径（失败时为空）；
+    // message 为可直接展示给用户的文字；sizeText 为导出尺寸（如 "640 × 1706"）。
+    signal exportFinished(bool ok, string path, string message, string sizeText)
     signal selectedSlotChanged(int slot)
     signal selectedIndexChanged(int index)
 
@@ -172,15 +182,41 @@ Item {
                 arrowOnArc(10, 10.5, 6.5, 230, 4.2)
                 break
             case "export":
-                // 下方的托盘 + 向上的箭头
+                // 下方的托盘 + 向下的箭头（导出 / 下载语义；向上容易被误读为上传）
                 ctx.beginPath()
                 ctx.moveTo(3.5, 13); ctx.lineTo(3.5, 16.5); ctx.lineTo(16.5, 16.5); ctx.lineTo(16.5, 13)
                 ctx.stroke()
                 line(10, 3.5, 10, 12.5)
-                ctx.beginPath(); ctx.moveTo(6.5, 7); ctx.lineTo(10, 3.5); ctx.lineTo(13.5, 7); ctx.stroke()
+                ctx.beginPath(); ctx.moveTo(6.5, 9); ctx.lineTo(10, 12.5); ctx.lineTo(13.5, 9); ctx.stroke()
                 break
+            case "fill": {
+                // 油漆桶：倾斜的桶身 + 提手 + 桶口，右下角一滴漆
+                ctx.save()
+                ctx.translate(10, 10)
+                ctx.rotate(Math.PI / 5)
+                ctx.beginPath()
+                ctx.moveTo(-3.6, -3.4); ctx.lineTo(3.6, -3.4)
+                ctx.lineTo(3.0, 5.2); ctx.lineTo(-3.0, 5.2)
+                ctx.closePath(); ctx.stroke()
+                ctx.beginPath(); ctx.moveTo(-3.0, -3.4); ctx.lineTo(-1.4, -6.6); ctx.lineTo(1.4, -6.6)
+                ctx.stroke()
+                ctx.restore()
+                ctx.beginPath(); ctx.arc(15.2, 14.4, 1.5, 0, Math.PI * 2); ctx.fill()
+                break
+            }
             case "chevron":
                 ctx.beginPath(); ctx.moveTo(7, 4); ctx.lineTo(13, 10); ctx.lineTo(7, 16); ctx.stroke()
+                break
+            case "check":
+                // 圆圈 + 对勾：导出成功时替换导出图标，给出明确的「已完成」反馈
+                ctx.beginPath(); ctx.arc(10, 10, 7.2, 0, Math.PI * 2); ctx.stroke()
+                ctx.beginPath(); ctx.moveTo(6.6, 10.3); ctx.lineTo(9, 12.8); ctx.lineTo(13.6, 7.6); ctx.stroke()
+                break
+            case "alert":
+                // 圆圈 + 感叹号：导出失败时替换导出图标
+                ctx.beginPath(); ctx.arc(10, 10, 7.2, 0, Math.PI * 2); ctx.stroke()
+                line(10, 6.2, 10, 11)
+                line(10, 13.6, 10, 13.9)
                 break
             }
         }
@@ -193,19 +229,47 @@ Item {
         property string tooltip: ""
         property bool hasMenu: false
         property bool active: false
+        // 结果反馈：临时换成另一个图标与颜色（如导出成功显示对勾），
+        // holdMs 毫秒后自动恢复。图标切换时带一次轻微弹跳，让变化更显眼。
+        property string _fbIcon: ""
+        property color _fbColor: "#ffffff"
+        readonly property bool inFeedback: _fbIcon.length > 0
+        function showFeedback(fbIcon, fbColor, holdMs) {
+            // 参数经信号/函数调用传入时是字符串，必须显式转成 color，
+            // 否则赋给 color 属性会落回默认白色，指定的颜色不生效。
+            _fbIcon = fbIcon; _fbColor = Qt.color(String(fbColor))
+            _fbBounce.restart()
+            _fbTimer.interval = holdMs
+            _fbTimer.restart()
+        }
         signal clicked()
         width: 30; height: 30
         radius: 6
         color: rb.active ? "#2a5fc0" : (rbMa.containsMouse ? "#26262d" : "transparent")
-        border.width: rb.active ? 1 : 0
-        border.color: "#5b8def"
+        border.width: rb.active || rb.inFeedback ? 1 : 0
+        border.color: rb.active ? "#5b8def" : rb._fbColor
         Behavior on color { ColorAnimation { duration: 90 } }
-        scale: rbMa.pressed ? 0.92 : 1
-        Behavior on scale { NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
+        Behavior on border.color { ColorAnimation { duration: 140 } }
+        scale: rbMa.pressed ? 0.92 : (_fbBounce.running ? _fbBounce.scale : 1)
+        Behavior on scale { enabled: !_fbBounce.running
+            NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
         ToolGlyph {
-            anchors.centerIn: parent; width: 18; height: 18; name: rb.icon
-            lineColor: rb.active ? "#ffffff" : (rbMa.containsMouse ? "#e8e8ec" : "#a8a8b4")
+            anchors.centerIn: parent; width: 18; height: 18
+            name: rb.inFeedback ? rb._fbIcon : rb.icon
+            lineColor: rb.inFeedback ? rb._fbColor
+                       : (rb.active ? "#ffffff" : (rbMa.containsMouse ? "#e8e8ec" : "#a8a8b4"))
+            Behavior on lineColor { ColorAnimation { duration: 120 } }
         }
+        // 弹跳：1 → 1.25 → 1，总时长 260ms
+        SequentialAnimation {
+            id: _fbBounce
+            property real scale: 1
+            NumberAnimation { target: _fbBounce; property: "scale"
+                from: 1; to: 1.25; duration: 110; easing.type: Easing.OutCubic }
+            NumberAnimation { target: _fbBounce; property: "scale"
+                from: 1.25; to: 1; duration: 150; easing.type: Easing.OutCubic }
+        }
+        Timer { id: _fbTimer; onTriggered: rb._fbIcon = "" }
         // 右下角小箭头：提示点击后会展开更多操作
         ToolGlyph {
             visible: rb.hasMenu && !rb.active
@@ -271,7 +335,8 @@ Item {
             const m = ImageBridge.imageInfo(i)
             sizes.push({ width: m.width || 1, height: m.height || 1 })
         }
-        // 画布尺寸 = 整个视口（导出尺寸与坐标基准都以它为准，不因窄栏而变）。
+        // 画布尺寸 = 整个视口。它只是摆放、对齐的坐标基准，不决定导出尺寸
+        // （导出的是图片本身，见 _export）。
         ImageCanvas.canvasWidth = width
         ImageCanvas.canvasHeight = height
         ImageCanvas.resetLayout(sizes, width, height, 0)
@@ -301,17 +366,69 @@ Item {
         return width > _railWidth + _railGap + 240 ? _railWidth + _railGap : 0
     }
 
+    // 导出中标记：让按钮在合成/写盘期间有可见变化（转圈 + 按压缩放保持）。
+    property bool _exporting: false
+
     function _export() {
+        if (_exporting) return
         const n = ImageBridge.slotCount
-        if (n <= 0) { exportStatusChanged("没有可导出的图片"); return }
+        if (n <= 0) { _finishExport(false, "", "没有可导出的图片"); return }
         const imgs = []
         for (let i = 0; i < n; ++i) imgs.push(_src(i))
-        const result = ImageCanvas.compose(imgs, "#0a0a0e", labelMode)
-        if (!result || result.width === 0) { exportStatusChanged("画布合成失败"); return }
-        const path = ImageCanvas.exportToDownloads(result, exportFormat)
-        if (path.length > 0) exportStatusChanged("")
-        else exportStatusChanged("导出失败")
+        _exporting = true
+        // 导出图片本身（不是画布）：未裁剪即原图，裁剪后随裁剪框变化
+        const fill = fillEnabled ? Qt.color(fillColor) : undefined
+        const result = ImageCanvas.compose(imgs, labelMode, fill)
+        if (!result || !result.width) { _finishExport(false, "", "导出失败：无法合成图片", ""); return }
+        const path = ImageCanvas.exportToDownloads(result.image, exportFormat)
+        // 居中提示自己会显示「导出成功 / 已保存到下载文件夹」，这里只给文件名与尺寸
+        if (path.length > 0)
+            _finishExport(true, path, _baseName(path), result.width + " × " + result.height)
+        else _finishExport(false, "", "导出失败：无法写入下载文件夹", "")
+    }
+
+    // 统一收尾：清掉进行中状态，并把结果通知外层弹出提示。
+    function _finishExport(ok, path, message, sizeText) {
+        _exporting = false
+        exportStatusChanged(ok ? "" : message)
         exportPathChanged(path)
+        exportFinished(ok, path, message, sizeText)
+    }
+
+    function _baseName(p) {
+        const s = String(p).replace(/\\/g, "/")
+        return s.substring(s.lastIndexOf("/") + 1)
+    }
+
+    // 解析十六进制颜色（#RGB / #RRGGBB / #AARRGGBB）。合法返回 color，否则返回 null。
+    // 输入框每次输入都会调用，非法输入不改变当前填充色。
+    function _parseColor(s) {
+        const t = String(s).trim()
+        const m = /^#?([0-9a-fA-F]+)$/.exec(t)
+        if (!m) return null
+        let h = m[1]
+        if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2]
+        else if (h.length !== 6 && h.length !== 8) return null
+        const c = Qt.color("#" + h)
+        return c || null
+    }
+
+    // 颜色的相对亮度（0 黑 ~ 1 白），用于决定色块上的标记用深色还是浅色
+    function _luminance(c) {
+        const col = Qt.color(String(c).toLowerCase())
+        return 0.299 * col.r + 0.587 * col.g + 0.114 * col.b
+    }
+
+    // 当前填充色的说明文字：常用色给出中文名，其余只给色值
+    function _colorName(c) {
+        const names = {
+            "#ffffff": "白色", "#000000": "黑色", "#7f7f7f": "灰色",
+            "#ff3b30": "红色", "#ff9500": "橙色", "#ffcc00": "黄色",
+            "#34c759": "绿色", "#007aff": "蓝色", "#5856d6": "紫色"
+        }
+        // 颜色属性先转成小写文字再查表
+        const key = String(c).toLowerCase()
+        return names[key] ? names[key] + "  " + key : key
     }
 
     function selectLayer(idx) {
@@ -400,7 +517,9 @@ Item {
                 origin.y: layerItem.height / 2
             }
 
-            // 裁剪容器：单边缩放只改框，内容按 contentW/H 绘制
+            // 裁剪容器：只决定「透出图片哪一块」。
+            // 内容用 contentX/Y 反向补偿框的左上角位移，因此拖边框时图片在画布
+            // 上的绝对位置恒定，只有裁剪窗口在动（这才是裁剪，不是整体缩放）。
             Item {
                 anchors.fill: parent
                 clip: true
@@ -413,6 +532,15 @@ Item {
                         void v
                         return ImageCanvas.contentSize(index)
                     }
+                    // 偏移量依赖 revision（裁剪每帧刷新），但刻意不进 image 绑定：
+                    // 图片源仍只由 iv 驱动，裁剪不会触发重取图。
+                    readonly property var co: {
+                        const r = ImageCanvas.revision
+                        void r
+                        return ImageCanvas.contentOffset(index)
+                    }
+                    x: -(Number(co.x) || 0)
+                    y: -(Number(co.y) || 0)
                     width: cs.w || layerItem.lw
                     height: cs.h || layerItem.lh
                     // 命令式赋值：由 imageVer 显式驱动，避免 QML 把 image 绑定
@@ -684,8 +812,16 @@ Item {
 
     // ── 左侧窄工具栏（参考专业修图软件：竖排图标，同类操作合并后点击展开）──
     // 「排布」合并了对齐 / 吸附 / 重置布局三类调整图层位置的操作，点击在右侧展开；
+    // 「填充」设置组合图空白处的填充色（默认透明，可选任意颜色）；
     // 「导出」是独立动作，单击直接导出。
     property bool _layoutMenuOpen: false
+    // 填充面板的展开状态；与排布面板互斥，同一时间只展开一个
+    property bool _fillMenuOpen: false
+    // 打开填充面板并收起排布面板
+    function _toggleFillMenu() {
+        _fillMenuOpen = !_fillMenuOpen
+        if (_fillMenuOpen) _layoutMenuOpen = false
+    }
 
     Rectangle {
         id: toolRail
@@ -703,16 +839,33 @@ Item {
             spacing: 4
             RailButton {
                 anchors.horizontalCenter: parent.horizontalCenter
+                icon: "fill"; tooltip: "填充（组合图空白处的填充色）"
+                hasMenu: true; active: canvasView._fillMenuOpen
+                onClicked: canvasView._toggleFillMenu()
+            }
+            RailButton {
+                anchors.horizontalCenter: parent.horizontalCenter
                 icon: "alignLeft"; tooltip: "排布（对齐 / 吸附 / 重置布局）"
                 hasMenu: true; active: canvasView._layoutMenuOpen
-                onClicked: canvasView._layoutMenuOpen = !canvasView._layoutMenuOpen
+                onClicked: { canvasView._layoutMenuOpen = !canvasView._layoutMenuOpen
+                             if (canvasView._layoutMenuOpen) canvasView._fillMenuOpen = false }
             }
             Rectangle { anchors.horizontalCenter: parent.horizontalCenter
                 width: 20; height: 1; color: "#2e2e36" }
             RailButton {
+                id: exportBtn
                 anchors.horizontalCenter: parent.horizontalCenter
-                icon: "export"; tooltip: "导出画布"
+                icon: "export"; tooltip: "导出图片"
                 onClicked: _export()
+            }
+            // 导出结果直接体现在按钮上：成功变白色对勾，失败变白色感叹号，
+            // 1.6 秒后恢复。与居中提示一致，只用黑白，不用彩色。
+            Connections {
+                target: canvasView
+                function onExportFinished(ok, path, message, sizeText) {
+                    if (ok) exportBtn.showFeedback("check", "#ffffff", 1600)
+                    else exportBtn.showFeedback("alert", "#ffffff", 2000)
+                }
             }
         }
     }
@@ -789,6 +942,169 @@ Item {
                 MouseArea { id: resetRowMa; anchors.fill: parent; hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: { initialize(); canvasView._layoutMenuOpen = false } }
+            }
+        }
+    }
+
+    // 填充面板：紧贴窄栏右侧展开；点击面板外或按 Esc 关闭
+    Popup {
+        id: fillMenu
+        x: toolRail.x + toolRail.width + 6; y: toolRail.y
+        padding: 10
+        modal: false; dim: false
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        visible: canvasView._fillMenuOpen
+        onClosed: canvasView._fillMenuOpen = false
+        // 打开时把当前填充色显示在输入框里，便于查看和修改
+        onOpened: customField.syncText()
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 110 } }
+        exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }
+        background: Rectangle {
+            // 不透明底：面板里有颜色色块，半透明会让后面的图片与标签透出来干扰识别
+            color: "#ff202027"; border.color: "#3a3a44"; border.width: 1; radius: 6
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Text { Layout.leftMargin: 2
+                text: "空白处填充"; color: "#8a8f98"; font.pixelSize: 10 }
+            // 透明开关：整行可点。开启后空白处保持 alpha（默认方式）
+            Rectangle {
+                Layout.fillWidth: true; height: 26; radius: 4
+                color: transparentRowMa.containsMouse ? "#2a2e36" : "transparent"
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6; spacing: 6
+                    Text { Layout.fillWidth: true
+                        text: "透明（不填充）"; color: "#e8e8ec"; font.pixelSize: 11 }
+                    Toggle { checked: !canvasView.fillEnabled }
+                }
+                MouseArea { id: transparentRowMa; anchors.fill: parent; hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: canvasView.fillEnabled = false }
+            }
+            Rectangle { Layout.fillWidth: true; Layout.margins: 2; height: 1; color: "#2e2e36" }
+            // 常用色：当前色带蓝色外框 + 右上角对勾。不能只靠白色描边区分：
+            // 白色块本身与白边同色，灰色边框在深色底上也不明显。
+            Flow {
+                Layout.alignment: Qt.AlignHCenter
+                width: 180; spacing: 5
+                Repeater {
+                    model: [
+                        "#ffffff", "#000000", "#7f7f7f",
+                        "#ff3b30", "#ff9500", "#ffcc00",
+                        "#34c759", "#007aff", "#5856d6"
+                    ]
+                    delegate: Item {
+                        required property var modelData
+                        // 选中 = 正在填充，且填充色就是这个色块。
+                        // 颜色属性不能直接和字符串比较（结果并不可靠），
+                        // 两边都转成小写文字后再比。
+                        readonly property bool chosen: canvasView.fillEnabled
+                                                      && String(canvasView.fillColor).toLowerCase()
+                                                         === String(modelData).toLowerCase()
+                        // 浅色块上的对勾用深色，否则看不清
+                        readonly property bool lightColor: _luminance(modelData) > 0.6
+                        width: 24; height: 24
+                        // 蓝色外框：比色块大一圈，选中时显示
+                        Rectangle {
+                            anchors.fill: parent; radius: 6
+                            color: "transparent"
+                            border.width: 2; border.color: "#5b8def"
+                            visible: parent.chosen
+                        }
+                        Rectangle {
+                            id: swatch
+                            anchors.centerIn: parent
+                            width: 18; height: 18; radius: 3
+                            color: parent.modelData
+                            border.width: 1; border.color: "#5a5a66"
+                        }
+                        // 右上角对勾：白色等浅色块用黑色，其余用白色
+                        Rectangle {
+                            visible: parent.chosen
+                            anchors.right: parent.right; anchors.top: parent.top
+                            width: 11; height: 11; radius: 6
+                            color: parent.lightColor ? "#1e1e22" : "#ffffff"
+                            Canvas {
+                                id: checkCanvas
+                                anchors.fill: parent
+                                onPaint: {
+                                    const ctx = getContext("2d")
+                                    ctx.reset()
+                                    ctx.strokeStyle = parent.parent.lightColor ? "#ffffff" : "#1e1e22"
+                                    ctx.lineWidth = 1.8
+                                    ctx.lineCap = "round"; ctx.lineJoin = "round"
+                                    ctx.beginPath()
+                                    ctx.moveTo(2.6, 5.6); ctx.lineTo(4.6, 7.6); ctx.lineTo(8.4, 3.4)
+                                    ctx.stroke()
+                                }
+                                Connections {
+                                    target: parent
+                                    function onVisibleChanged() { checkCanvas.requestPaint() }
+                                }
+                                Connections {
+                                    target: canvasView
+                                    function onFillEnabledChanged() { checkCanvas.requestPaint() }
+                                    function onFillColorChanged() { checkCanvas.requestPaint() }
+                                }
+                            }
+                        }
+                        MouseArea { anchors.fill: parent; hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { canvasView.fillColor = modelData; canvasView.fillEnabled = true } }
+                    }
+                }
+            }
+            // 当前选中的颜色说明：透明，或颜色名 + 色值
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                text: canvasView.fillEnabled
+                      ? "当前：" + canvasView._colorName(canvasView.fillColor)
+                      : "当前：透明（不填充）"
+                color: canvasView.fillEnabled ? "#e8e8ec" : "#8a8f98"
+                font.pixelSize: 11
+            }
+            // 自定义：输入十六进制色值（如 #1a2b3c）
+            Text { Layout.leftMargin: 2; Layout.topMargin: 2
+                text: "自定义"; color: "#8a8f98";  font.pixelSize: 10 }
+            Rectangle {
+                Layout.fillWidth: true; height: 26; radius: 4
+                color: "#26262d"; border.width: 1
+                border.color: customField.activeFocus ? "#5b8def" : "#3a3a44"
+                Text {
+                    visible: !customField.activeFocus && customField.length === 0
+                    anchors.fill: parent; anchors.leftMargin: 8
+                    verticalAlignment: Text.AlignVCenter
+                    text: "#1a2b3c"; color: "#6c6c78"; font.pixelSize: 11
+                }
+                TextField {
+                    id: customField
+                    anchors.fill: parent
+                    leftPadding: 8; rightPadding: 8
+                    color: "#e8e8ec"; font.pixelSize: 11
+                    background: null
+                    selectByMouse: true
+                    // 输入期间保持用户输入的原样（含大小写与未写完的字符），
+                    // 不被下面的同步逻辑改写
+                    property bool _typing: false
+                    onActiveFocusChanged: { if (!activeFocus) _typing = false }
+                    // 切换色块或改为透明时，同步显示当前填充色
+                    Connections {
+                        target: canvasView
+                        function onFillEnabledChanged() { customField.syncText() }
+                        function onFillColorChanged() { customField.syncText() }
+                    }
+                    function syncText() {
+                        if (_typing) return
+                        text = canvasView.fillEnabled ? String(canvasView.fillColor) : ""
+                    }
+                    // 输入过程中即时校验；合法色值立即生效
+                    onTextEdited: {
+                        _typing = true
+                        const c = canvasView._parseColor(text)
+                        if (c) { canvasView.fillColor = c; canvasView.fillEnabled = true }
+                    }
+                    Keys.onReturnPressed: { canvasView._parseColor(text); focus = false }
+                }
             }
         }
     }

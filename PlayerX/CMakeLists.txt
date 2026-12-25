@@ -247,6 +247,8 @@ qt_add_qml_module(PlayerX
         # 导出设置浮层面板骨架 + 两个面板（菜单只留单入口）
         qml/common/ExportPanelFrame.qml
         qml/playback/CompareVideoExportPanel.qml
+        # 画布导出结果的居中大提示（右下角小浮层不显眼，改到屏幕正中央）
+        qml/image/ExportResultToast.qml
         qml/image/ImageComposeExportPanel.qml
         qml/image/ImageCanvasView.qml
         qml/playback/QuickUploadOverwriteDialog.qml

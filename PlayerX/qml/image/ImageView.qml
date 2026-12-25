@@ -20,6 +20,9 @@ Item {
     id: imageView
     property int currentSlot: 0
     signal switchTab(string tab)
+    // 自由画布导出结束：ok 是否成功、path 保存路径、message 可直接展示的文字、
+    // sizeText 导出尺寸（如 "640 × 1706"）
+    signal canvasExportFinished(bool ok, string path, string message, string sizeText)
 
     // ── 文件列表（setup 阶段用） ──────────────────────────────────
     property var pendingFiles: []
@@ -1006,6 +1009,7 @@ Item {
                     exportFormat: imageView.exportFormat
                     onExportPathChanged: function(path) { imageView._lastExportPath = path }
                     onExportStatusChanged: function(st) { imageView.exportStatus = st }
+                    onExportFinished: function(ok, path, message, sizeText) { imageView.canvasExportFinished(ok, path, message, sizeText) }
                     onSelectedSlotChanged: function(slot) { imageView.currentSlot = slot }
                     onSelectedIndexChanged: function(idx) { imageView.canvasSelectedIndex = idx }
                 }

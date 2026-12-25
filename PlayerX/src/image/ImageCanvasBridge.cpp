@@ -14,6 +14,8 @@
 #include <QStringList>
 #include <algorithm>
 #include <cmath>
+#include <QtMath>
+#include <climits>
 
 ImageCanvasBridge::ImageCanvasBridge(QObject* parent) : QObject(parent) {}
 
@@ -170,6 +172,15 @@ QVariantMap ImageCanvasBridge::contentSize(int index) const {
     return out;
 }
 
+QVariantMap ImageCanvasBridge::contentOffset(int index) const {
+    if (index < 0 || index >= m_layers.size()) return {};
+    const QVariantMap m = m_layers.at(index).toMap();
+    QVariantMap out;
+    out["x"] = m.value("contentX", 0).toDouble();
+    out["y"] = m.value("contentY", 0).toDouble();
+    return out;
+}
+
 void ImageCanvasBridge::clampLayer(int index) {
     if (index < 0 || index >= m_layers.size()) return;
     QVariantMap m = m_layers.at(index).toMap();
@@ -227,20 +238,30 @@ QVariantMap ImageCanvasBridge::resizeLayer(int index, qreal newW, qreal newH,
     return boxOf(index);
 }
 
+// 单边裁剪：edge 对应的边移动，对边固定；图片内容在画布上的绝对位置不动。
+//
+// 关键：图层框是「裁剪窗口」，不是图片本身。框左上角 (x,y) 移动时，内容
+// 必须反向补偿，使内容左上角在画布坐标系里的绝对位置 (x+offX, y+offY) 恒定：
+//     offX' = offX - (x' - x)，offY' = offY - (y' - y)
+// 否则 clip 容器会跟着框走，表现为「拖上边框整张图跟着往下动」。
 QVariantMap ImageCanvasBridge::resizeEdge(int index, const QString& edge,
                                           qreal delta, bool keepRatio) {
     QVariantMap b = boxOf(index);
     if (b.isEmpty()) return {};
+    QVariantMap m = m_layers.at(index).toMap();
     qreal x = b["x"].toDouble(), y = b["y"].toDouble();
     qreal w = b["w"].toDouble(), h = b["h"].toDouble();
     const qreal oldW = w, oldH = h;
+    const qreal oldX = x, oldY = y;
+    qreal offX = m.value("contentX", 0).toDouble();
+    qreal offY = m.value("contentY", 0).toDouble();
     if (edge == "left")        { w -= delta; x += delta; }
     else if (edge == "right")  { w += delta; }
     else if (edge == "top")    { h -= delta; y += delta; }
     else if (edge == "bottom") { h += delta; }
     else return boxOf(index);
 
-    // 拖过对边时钳到最小 1px，避免负宽高把图层翻面（裁剪语义由画布裁掉）
+    // 拖过对边时钳到最小 1px，避免负宽高把裁剪框翻面
     if (w < 1) { x -= (1 - w); w = 1; }
     if (h < 1) { y -= (1 - h); h = 1; }
     if (keepRatio && oldW > 0 && oldH > 0) {
@@ -252,8 +273,17 @@ QVariantMap ImageCanvasBridge::resizeEdge(int index, const QString& edge,
             x += (w - nw) / 2.0; w = nw;
         }
     }
-    setLayer(index, { { "x", x }, { "y", y },
-                      { "w", std::max(1.0, w) }, { "h", std::max(1.0, h) } });
+    w = std::max(1.0, w); h = std::max(1.0, h);
+    // 内容反向补偿框的左上角位移：QML 里内容定位为 -contentX/Y，
+    // 故 contentX 等于框的位移量时，图片在画布上的绝对位置恒定。
+    offX += (x - oldX);
+    offY += (y - oldY);
+    m["x"] = x; m["y"] = y; m["w"] = w; m["h"] = h;
+    m["contentX"] = offX; m["contentY"] = offY;
+    m_layers[index] = m;
+    // 只发 layersChanged：contentW/H 没变，绝不能 notifyContent()，
+    // 否则每帧裁剪都会重取图、重缩放原图，出现闪屏与拖动卡顿。
+    notifyLayers();
     return boxOf(index);
 }
 
@@ -275,11 +305,13 @@ QVariantMap ImageCanvasBridge::resizeCorner(int index, const QString& corner,
     // 对角固定：水平方向左上/左下角会推动 x，垂直方向上方两角会推动 y
     const qreal nx = left ? x + (w - nw) : x;
     const qreal ny = top  ? y + (h - nh) : y;
-    // 四角与四边统一为「裁剪框」语义：只改框的 x/y/w/h，内容尺寸
-    // contentW/H 保持不变，超出框的部分由画布 clip 裁掉。不做整体缩放
-    // （缩放由 scaleLayer / 滚轮 / 底部栏承担），避免"拖角想裁剪却变缩放"。
+    // 四角与四边统一为「裁剪框」语义：只改框的 x/y/w/h，contentW/H 保持不变，
+    // 并用 contentX/Y 反向补偿框左上角的位移，让图片在画布上绝对不动。
+    // 不做整体缩放（缩放由 scaleLayer / 滚轮 / 底部栏承担）。
     QVariantMap m = m_layers.at(index).toMap();
     m["x"] = nx; m["y"] = ny; m["w"] = nw; m["h"] = nh;
+    m["contentX"] = m.value("contentX", 0).toDouble() + (nx - x);
+    m["contentY"] = m.value("contentY", 0).toDouble() + (ny - y);
     m_layers[index] = m;
     notifyLayers();
     return boxOf(index);
@@ -519,9 +551,12 @@ void ImageCanvasBridge::scaleLayer(int index, qreal factor) {
         const qreal h = b.value("h").toDouble() * factor;
         const qreal cx = b.value("cx").toDouble(), cy = b.value("cy").toDouble();
         QVariantMap m = m_layers.at(i).toMap();
-        // 底部 +/- 是整体缩放：框与内容尺寸同步变化，不是裁剪
+        // 底部 +/- 是整体缩放：框与内容尺寸同步变化，不是裁剪。
+        // 以框中心为锚点时，内容相对框的局部偏移也按同比例缩放。
         m["contentW"] = m.value("contentW", b.value("w").toDouble()).toDouble() * factor;
         m["contentH"] = m.value("contentH", b.value("h").toDouble()).toDouble() * factor;
+        m["contentX"] = m.value("contentX", 0).toDouble() * factor;
+        m["contentY"] = m.value("contentY", 0).toDouble() * factor;
         m["w"] = std::max(1.0, w); m["h"] = std::max(1.0, h);
         m["x"] = cx - w / 2.0;     m["y"] = cy - h / 2.0;
         m_layers[i] = m;
@@ -576,62 +611,194 @@ void ImageCanvasBridge::resetLayer(int index) {
     fitCanvasToLayers();
 }
 
-QImage ImageCanvasBridge::compose(const QVariantList& images,
-                                  const QColor& bgColor,
-                                  int labelMode) const {
-    if (m_canvasW <= 0 || m_canvasH <= 0) return {};
-    QList<QImage> imgs;
-    imgs.reserve(images.size());
-    for (const QVariant& v : images) imgs << toArgb32(v.value<QImage>());
-    QImage out(m_canvasW, m_canvasH, QImage::Format_ARGB32);
-    out.fill(bgColor.isValid() ? bgColor : QColor(10, 10, 14));
-    QPainter p(&out);
-    p.setRenderHint(QPainter::Antialiasing, false);
-    p.setRenderHint(QPainter::SmoothPixmapTransform, false);
-    const int count = std::min(m_layers.size(), imgs.size());
+QVariantMap ImageCanvasBridge::compose(const QVariantList& images, int labelMode,
+                                       const QColor& fillColor) const {
+    // 合成的是「图片内容」，不是画布：画布（视口）只是承载图片的工作区，
+    // 导出范围、尺寸都与画布无关，只由图层内容决定（与图片剪辑软件一致）。
+    //   · 范围：所有可见图层「裁剪框内的图片内容」经旋转 / 翻转后的包围盒。
+    //     单张图未裁剪就是原图本身，裁剪后只剩裁剪框里的部分（尺寸随裁剪变化）；
+    //     多张图是它们排布后整体占据的范围，图与图之间为透明。
+    //   · 分辨率：按原始像素导出。比例取「让显示比例最小的那张图恰好 1:1」，
+    //     没有任何一张图会被放大超过原图；被单独放大过的图按比例放大。
+    //     恰好 1:1 的图逐像素照搬，不缩放、不插值。
+    //   · 裁剪边对齐到原图的整像素：输出里的每个像素都对应原图的完整像素，
+    //     边缘不会多出半格的透明空白。
+    //   · 被拖到视口外的部分照常导出：预览里看不到不等于被裁掉。
+    //   · 空白填充：组合图里图片没覆盖到的地方默认透明（alpha），也可由
+    //     fillColor 指定为任意颜色。
+    struct Part {
+        QImage img;
+        int index = 0;
+        // 画布坐标（预览像素）
+        qreal x = 0, y = 0, w = 0, h = 0;        // 裁剪框
+        qreal cx = 0, cy = 0, cw = 0, ch = 0;    // 图片内容的左上角与尺寸
+        qreal rotation = 0;
+        bool flipH = false, flipV = false;
+        // 以下为导出像素
+        bool native = false;                      // 恰好 1:1
+        bool axisAligned = true;                  // 旋转为 90° 整数倍
+        qreal tx = 0, ty = 0;                     // 裁剪框中心（画布原点为基准）
+        qreal ix = 0, iy = 0;                     // 图片落点（以裁剪框中心为原点）
+        qreal dw = 0, dh = 0;                     // 图片绘制尺寸
+        // 裁剪框内的可见范围：以裁剪框中心为原点的整像素矩形
+        int vx0 = 0, vy0 = 0, vw = 0, vh = 0;
+        // 可见范围经翻转 / 旋转后的包围盒（以画布原点为基准，整数值）
+        qreal minX = 1e18, minY = 1e18, maxX = -1e18, maxY = -1e18;
+    };
+    QList<Part> parts;
+    qreal scale = 0;   // 导出像素 / 画布像素
+    const int count = int(std::min(m_layers.size(), images.size()));
     for (int i = 0; i < count; ++i) {
         const QVariantMap m = m_layers.at(i).toMap();
         if (!m.value("visible", true).toBool()) continue;
-        const QImage& im = imgs.at(i);
+        const QImage im = toArgb32(images.at(i).value<QImage>());
         if (im.isNull()) continue;
-        const qreal dx = m.value("x", 0).toDouble();
-        const qreal dy = m.value("y", 0).toDouble();
-        const qreal rotation = m.value("rotation", 0).toDouble();
-        const bool flipH = m.value("flipH", false).toBool();
-        const bool flipV = m.value("flipV", false).toBool();
+        Part p;
+        p.img = im;
+        p.index = i;
+        p.x = m.value("x", 0).toDouble();
+        p.y = m.value("y", 0).toDouble();
+        p.w = std::max(1.0, m.value("w", im.width()).toDouble());
+        p.h = std::max(1.0, m.value("h", im.height()).toDouble());
+        p.cw = m.value("contentW", p.w).toDouble();
+        p.ch = m.value("contentH", p.h).toDouble();
+        if (p.cw <= 0 || p.ch <= 0) continue;
+        // QML 里内容定位在 (-contentX, -contentY)，
+        // 因此它在画布上的左上角是 (x - contentX, y - contentY)。
+        p.cx = p.x - m.value("contentX", 0).toDouble();
+        p.cy = p.y - m.value("contentY", 0).toDouble();
+        p.rotation = m.value("rotation", 0).toDouble();
+        p.flipH = m.value("flipH", false).toBool();
+        p.flipV = m.value("flipV", false).toBool();
+        // 这张图恰好 1:1 时，每个画布像素对应的导出像素数
+        scale = std::max(scale, std::min(im.width() / p.cw, im.height() / p.ch));
+        parts << p;
+    }
+    if (parts.isEmpty() || scale <= 0) return {};
+
+    for (Part& p : parts) {
+        const qreal W = p.img.width(), H = p.img.height();
+        const qreal centerX = p.x + p.w / 2.0, centerY = p.y + p.h / 2.0;
+        // 换算到「以裁剪框中心为原点、单位为导出像素」的图层坐标系
+        const qreal left = (p.cx - centerX) * scale, top = (p.cy - centerY) * scale;
+        p.dw = p.cw * scale;
+        p.dh = p.ch * scale;
+        p.native = std::abs(p.dw - W) < 1e-4 && std::abs(p.dh - H) < 1e-4;
+        p.ix = std::round(left);
+        p.iy = std::round(top);
+        // 裁剪框与图片的交集（图层坐标系）
+        const qreal bx0 = -p.w / 2.0 * scale, by0 = -p.h / 2.0 * scale;
+        const qreal x0f = std::max(bx0, left), x1f = std::min(bx0 + p.w * scale, left + p.dw);
+        const qreal y0f = std::max(by0, top),  y1f = std::min(by0 + p.h * scale, top + p.dh);
+        if (x1f - x0f < 0.5 || y1f - y0f < 0.5) continue;   // 没有可见内容
+        int c0, c1, r0, r1;   // 可见范围相对图片左上角的整像素区间
+        if (p.native) {
+            // 1:1：裁剪边对齐到原图的整像素
+            c0 = int(std::max(0.0, std::round(x0f - left)));
+            c1 = int(std::min(W, std::round(x1f - left)));
+            r0 = int(std::max(0.0, std::round(y0f - top)));
+            r1 = int(std::min(H, std::round(y1f - top)));
+        } else {
+            // 需要缩放的图：可见范围取整，并限制在图片实际覆盖的像素内
+            c0 = std::max(int(std::round(x0f)) - int(p.ix), 0);
+            c1 = std::min(int(std::round(x1f)) - int(p.ix),
+                          int(std::ceil(p.ix + p.dw - 1e-6)) - int(p.ix));
+            r0 = std::max(int(std::round(y0f)) - int(p.iy), 0);
+            r1 = std::min(int(std::round(y1f)) - int(p.iy),
+                          int(std::ceil(p.iy + p.dh - 1e-6)) - int(p.iy));
+        }
+        p.vx0 = int(p.ix) + c0;
+        p.vy0 = int(p.iy) + r0;
+        p.vw = c1 - c0;
+        p.vh = r1 - r0;
+        if (p.vw <= 0 || p.vh <= 0) continue;
+
+        // 图层变换与界面 delegate 一致：以裁剪框中心为原点，先旋转、再翻转
+        // （界面实测：rotation 在内，transform 里的翻转在外；顺序反了结果会差 180°）。
+        // 旋转为 90° 整数倍时像素一一对应，中心也取整，保证整像素对齐；
+        // 其余角度包围盒向外取整。
+        p.axisAligned = std::fmod(std::abs(p.rotation), 90.0) < 1e-6;
+        p.tx = centerX * scale;
+        p.ty = centerY * scale;
+        if (p.axisAligned) { p.tx = std::round(p.tx); p.ty = std::round(p.ty); }
+        const qreal rad = qDegreesToRadians(p.rotation);
+        const qreal co = std::cos(rad), si = std::sin(rad);
+        p.minX = 1e18; p.minY = 1e18; p.maxX = -1e18; p.maxY = -1e18;
+        const qreal corners[4][2] = {
+            { qreal(p.vx0), qreal(p.vy0) }, { qreal(p.vx0 + p.vw), qreal(p.vy0) },
+            { qreal(p.vx0 + p.vw), qreal(p.vy0 + p.vh) }, { qreal(p.vx0), qreal(p.vy0 + p.vh) }
+        };
+        for (const auto& c : corners) {
+            const qreal lx = c[0], ly = c[1];
+            const qreal rx = lx * co - ly * si, ry = lx * si + ly * co;
+            const qreal fx = p.flipH ? -rx : rx, fy = p.flipV ? -ry : ry;
+            const qreal dx = fx + p.tx;
+            const qreal dy = fy + p.ty;
+            const qreal sx = p.axisAligned ? std::round(dx) : std::floor(dx + 1e-6);
+            const qreal sy = p.axisAligned ? std::round(dy) : std::floor(dy + 1e-6);
+            const qreal ex = p.axisAligned ? std::round(dx) : std::ceil(dx - 1e-6);
+            const qreal ey = p.axisAligned ? std::round(dy) : std::ceil(dy - 1e-6);
+            p.minX = std::min(p.minX, sx); p.minY = std::min(p.minY, sy);
+            p.maxX = std::max(p.maxX, ex); p.maxY = std::max(p.maxY, ey);
+        }
+    }
+
+    // 导出范围 = 所有可见内容的包围盒
+    int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
+    for (const Part& p : parts) {
+        if (p.vw <= 0 || p.vh <= 0) continue;
+        minX = std::min(minX, int(p.minX)); minY = std::min(minY, int(p.minY));
+        maxX = std::max(maxX, int(p.maxX)); maxY = std::max(maxY, int(p.maxY));
+    }
+    const int outW = maxX - minX, outH = maxY - minY;
+    if (outW <= 0 || outH <= 0) return {};
+
+    QImage result(outW, outH, QImage::Format_ARGB32);
+    // 空白处的填充：透明（默认）或任意颜色。只铺在图片没有覆盖到的地方，
+    // 图片本身的像素不受影响。
+    result.fill(fillColor.isValid() ? fillColor : Qt::transparent);
+    QPainter p(&result);
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    for (const Part& t : parts) {
+        if (t.vw <= 0 || t.vh <= 0) continue;
         p.save();
-        p.translate(dx + m.value("w", im.width()).toDouble() / 2.0,
-                    dy + m.value("h", im.height()).toDouble() / 2.0);
-        if (rotation != 0) p.rotate(rotation);
-        if (flipH || flipV) p.scale(flipH ? -1.0 : 1.0, flipV ? -1.0 : 1.0);
-        // 图层框即裁剪框：内容按 contentW/H 绘制，超出框的部分裁掉
-        const qreal lw = m.value("w", im.width()).toDouble();
-        const qreal lh = m.value("h", im.height()).toDouble();
-        const qreal cw = m.value("contentW", lw).toDouble();
-        const qreal ch = m.value("contentH", lh).toDouble();
-        p.setClipRect(QRectF(-lw / 2.0, -lh / 2.0, lw, lh));
-        if (std::abs(cw - im.width()) < 0.5 && std::abs(ch - im.height()) < 0.5) {
-            p.drawImage(QPointF(-im.width() / 2.0, -im.height() / 2.0), im);
+        p.translate(t.tx - minX, t.ty - minY);
+        // 先旋转、再翻转：翻转在旋转之外，与界面一致
+        p.scale(t.flipH ? -1.0 : 1.0, t.flipV ? -1.0 : 1.0);
+        p.rotate(t.rotation);
+        // 只保留裁剪框内的部分
+        p.setClipRect(QRectF(t.vx0, t.vy0, t.vw, t.vh));
+        if (t.native) {
+            // 1:1：逐像素照搬，不插值
+            p.drawImage(QPointF(t.ix, t.iy), t.img);
         } else {
             p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            p.drawImage(QRectF(-cw / 2.0, -ch / 2.0, cw, ch), im);
-        }
-        if (labelMode == 1) {
-            const QString tag = QString::number(i + 1);
-            QFont f; f.setPixelSize(11); f.setBold(true);
-            p.setFont(f);
-            QFontMetrics fm(f);
-            const int tw = fm.horizontalAdvance(tag) + 8;
-            const int th = fm.height() + 2;
-            p.fillRect(QRectF(-im.width() / 2.0 + 2, -im.height() / 2.0 + 2, tw, th),
-                       QColor(0, 0, 0, 170));
-            p.setPen(QColor(255, 255, 255, 230));
-            p.drawText(QPointF(-im.width() / 2.0 + 6,
-                               -im.height() / 2.0 + 2 + fm.ascent()), tag);
+            p.drawImage(QRectF(t.ix, t.iy, t.dw, t.dh), t.img);
         }
         p.restore();
     }
+    if (labelMode == 1) {
+        // 通道编号标在各自可见范围的左上角，始终正向显示（不随图层旋转 / 翻转）
+        QFont f; f.setPixelSize(11); f.setBold(true);
+        p.setFont(f);
+        QFontMetrics fm(f);
+        p.setPen(QColor(255, 255, 255, 230));
+        for (const Part& t : parts) {
+            if (t.vw <= 0 || t.vh <= 0) continue;
+            const QString tag = QString::number(t.index + 1);
+            const qreal lx = t.minX - minX, ly = t.minY - minY;
+            p.fillRect(QRectF(lx + 2, ly + 2, fm.horizontalAdvance(tag) + 8, fm.height() + 2),
+                       QColor(0, 0, 0, 170));
+            p.drawText(QPointF(lx + 6, ly + 2 + fm.ascent()), tag);
+        }
+    }
     p.end();
+    // QML 里读不到 QImage 的宽高，这里把导出尺寸一并给出
+    QVariantMap out;
+    out["image"] = result;
+    out["width"] = result.width();
+    out["height"] = result.height();
     return out;
 }
 

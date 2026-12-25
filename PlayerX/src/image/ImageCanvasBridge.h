@@ -17,7 +17,7 @@
 //   canvasWidth / canvasHeight / snapEnabled / snapDistance
 //   setCanvasSize / resetLayout / setLayer / moveLayer / resizeLayer
 //   snapOffset / alignLayer / distributeLayers / distanceLines
-//   compose(images, bgColor) → QImage
+//   compose(images, labelMode) → { image, width, height }（图片内容的原始分辨率合成）
 //   exportToDownloads(image, format) → QString
 
 #pragma once
@@ -81,6 +81,9 @@ public:
     Q_INVOKABLE QVariantMap layerAt(int index) const;
     // 内容绘制尺寸（不依赖 revision，供 delegate 独立刷新）
     Q_INVOKABLE QVariantMap contentSize(int index) const;
+    // 内容相对裁剪框左上角的偏移（裁剪时保证图片在画布上绝对不动）。
+    // 只依赖 revision，与 contentVersion 无关，裁剪不会触发重取图 / 重缩放。
+    Q_INVOKABLE QVariantMap contentOffset(int index) const;
     // 把图层坐标钳在画布内（画布即视口，不允许拖出边界）
     Q_INVOKABLE void clampLayer(int index);
     // 相对移动（返回吸附后的新位置，供 QML 实时反馈）
@@ -128,11 +131,15 @@ public:
     Q_INVOKABLE void flipLayer(int index, bool horizontal);
     Q_INVOKABLE void resetLayer(int index);
 
-    // 按图层几何合成到画布尺寸的 QImage（不缩放、不插值，像素与源逐点一致）。
-    // images 与 layers 顺序一致；labelMode: 0=无, 1=左上角通道编号。
-    Q_INVOKABLE QImage compose(const QVariantList& images,
-                               const QColor& bgColor,
-                               int labelMode = 0) const;
+    // 按图层几何合成「图片内容」。导出的是图片本身而不是画布：
+    // 范围是所有可见图层内容的包围盒，比例按原始像素（恰好 1:1 的图逐像素照搬，
+    // 不缩放、不插值）；画布 / 视口尺寸不参与导出。
+    // fillColor：图片没覆盖到的空白处的填充色，默认透明；传任意颜色即以该颜色填充。
+    // 返回 { image: QImage, width, height }：QML 里读不到 QImage 的宽高，故一并给出。
+    // images 与 layers 顺序一致；labelMode: 0=无, 1=各图层可见范围左上角的通道编号。
+    Q_INVOKABLE QVariantMap compose(const QVariantList& images,
+                                    int labelMode = 0,
+                                    const QColor& fillColor = QColor()) const;
     Q_INVOKABLE QString exportToDownloads(const QImage& image,
                                           const QString& format) const;
 
