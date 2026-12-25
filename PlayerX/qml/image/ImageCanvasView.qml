@@ -3,7 +3,9 @@
 // 与剪映等剪辑软件一致：预览区（播放窗口）就是画布，画布尺寸固定等于视口，
 // 图层是画布内可自由拖动/缩放的素材框。
 //
-// 交互（全部为按住拖拽的连续操作）：
+// 交互：
+//   · 单击图片主体      → 选中该图层（出现选中框与手柄）；
+//   · 单击画布空白处    → 取消选中；
 //   · 按住图片主体拖动 → 改变图层在画布中的位置（全程严格跟随鼠标）；
 //   · 拖四角手柄      → 对角缩放（对边固定，Shift 锁宽高比）；
 //   · 拖四边手柄      → 单边缩放/裁剪；
@@ -16,7 +18,10 @@
 //      推进，会抖动。
 //   2. 拖动过程中图层位置 = 按下时位置 + 鼠标累计位移，吸附只显示引导线、
 //      不参与位置计算；否则会"进入容差被吸走、离开容差被弹回"来回横跳。
-//   3. 松手时才执行一次吸附对齐。
+//   3. 松手时才执行一次吸附对齐，且仅当本次按住确实拖动过（单击选中不吸附）。
+//   4. 画布上的指针交互（点选 / 取消选中 / 拖动 / 滚轮缩放）全部由同一块固定
+//      铺满画布的 MouseArea 接管，它不能依赖 selected 决定是否启用，否则取消
+//      选中后就再也点不回任何图层。
 //
 // 重要实现约束：Repeater 的 model 是「层数」而不是 ImageCanvas.layers。
 // 若直接绑定 layers，每次 setLayer() 都会 emit layersChanged → Repeater 销毁
@@ -239,7 +244,8 @@ Item {
         }
     }
 
-    // ── 拖拽交互层（根级，固定铺满画布，坐标即视口坐标）──
+    // ── 指针交互层（根级，固定铺满画布，坐标即视口坐标）──
+    // 职责：点选图层 / 点空白取消选中 / 拖动 / 滚轮缩放，全部在这一块处理。
     // 重要：这块区域绝不能绑定图层几何。若让它跟随图层移动，鼠标相对它的局部
     // 坐标就不再反映真实位移，图层位置只能靠"绑定刷新慢一帧"的时序差推进，
     // 表现为拖动抖动、与吸附叠加后来回横跳（残影/闪烁的根因）。
@@ -249,39 +255,43 @@ Item {
         anchors.fill: parent
         z: 50
         hoverEnabled: true
+        // 光标：拖动中抓手；悬停在任意图层上开手；空白处箭头
         cursorShape: pressed ? Qt.ClosedHandCursor
-                            : (moveArea._overLayer ? Qt.OpenHandCursor : Qt.ArrowCursor)
+                            : (moveArea._hoverLayer >= 0 ? Qt.OpenHandCursor : Qt.ArrowCursor)
         preventStealing: true
-        enabled: selected >= 0 && !!sel
+        // 只要画布上有图层就始终启用：这块区域同时负责拖动、点选与取消选中。
+        // 不能依赖 selected —— 否则一旦取消选中它就失效，再点图层也选不回来。
+        enabled: layerCount > 0
 
-        // 鼠标是否悬停在选中图层上方（仅用于光标形状）
-        readonly property bool _overLayer: !!sel && containsMouse
-            && mouseX >= sel.x && mouseX <= sel.x + sel.w
-            && mouseY >= sel.y && mouseY <= sel.y + sel.h
+        // 鼠标当前悬停的图层索引（仅用于光标形状）
+        readonly property int _hoverLayer: enabled && containsMouse
+            ? canvasView._layerAtPoint(mouseX, mouseY) : -1
 
         // 按下时的锚点（全部为画布坐标）
         property real sx: 0; property real sy: 0
         property real ox: 0; property real oy: 0
+        // 本次按住是否真的拖动过：只有拖动过，松手时才执行吸附。
+        // 这样「单击选中」不会把图层悄悄挪到附近的引导线上。
+        property bool dragged: false
+
         onPressed: (m) => {
-            // 只响应落在选中图层内的按下；点在空白处则取消选中（与底层空白区行为一致）
-            if (!sel || m.x < sel.x || m.x > sel.x + sel.w
-                     || m.y < sel.y || m.y > sel.y + sel.h) {
-                clearSelection()
-                m.accepted = false
-                return
-            }
+            const hit = _pressAt(m.x, m.y)
+            if (hit < 0) return
             moveArea.sx = m.x; moveArea.sy = m.y
-            moveArea.ox = sel.x; moveArea.oy = sel.y
+            moveArea.dragged = false
             clearGuides()
         }
         onPositionChanged: (m) => {
             if (!pressed || !sel) return
+            if (!moveArea.dragged) {
+                // 位移超过 1px 才算拖动，过滤单击时的手部抖动
+                if (Math.abs(m.x - moveArea.sx) + Math.abs(m.y - moveArea.sy) <= 1) return
+                moveArea.dragged = true
+            }
             _updateDrag(m.x, m.y)
         }
-        // 松手时才执行吸附：把图层就近对齐到引导线（与剪映等剪辑软件一致，
-        // 拖动全程只跟随鼠标，绝不在拖动过程中被吸附拉走）。
         onReleased: {
-            _finishDrag()
+            if (moveArea.dragged) _finishDrag()
             clearGuides()
         }
         onCanceled: clearGuides()
@@ -294,7 +304,38 @@ Item {
         }
     }
 
-    // 拖拽更新：入参为画布坐标。真实鼠标事件与诊断探针共用此函数。
+    // 命中检测：返回画布坐标 (cx, cy) 处最上层的可见图层索引，没有则返回 -1。
+    // 图层 z = index + 2，所以从大往小找，第一个命中的就是视觉上最上层的。
+    // 图层按 90° 步进绕中心旋转：旋转 90°/270° 时视觉范围的宽高与存储的 w/h 互换。
+    function _layerAtPoint(cx, cy) {
+        for (let i = layerCount - 1; i >= 0; --i) {
+            const m = ImageCanvas.layerAt(i)
+            if (!m || m.visible === false) continue
+            let x = Number(m.x) || 0, y = Number(m.y) || 0
+            let w = Number(m.w) || 1, h = Number(m.h) || 1
+            if (Math.round(Number(m.rotation) || 0) % 180 !== 0) {
+                const mx = x + w / 2, my = y + h / 2
+                x = mx - h / 2; y = my - w / 2
+                const t = w; w = h; h = t
+            }
+            if (cx >= x && cx <= x + w && cy >= y && cy <= y + h) return i
+        }
+        return -1
+    }
+
+    // 按下处理（画布坐标）：点在图层上 → 选中它并记录拖拽锚点，返回图层索引；
+    // 点在空白处 → 取消选中，返回 -1。
+    // 按下即选中，因此「点一下未选中的图层并直接拖动」可以在同一次按住内完成。
+    function _pressAt(cx, cy) {
+        const hit = _layerAtPoint(cx, cy)
+        if (hit < 0) { clearSelection(); return -1 }
+        if (hit !== selected) selectLayer(hit)
+        const g = ImageCanvas.layerAt(hit)
+        moveArea.ox = Number(g.x) || 0; moveArea.oy = Number(g.y) || 0
+        return hit
+    }
+
+    // 拖拽更新：入参为画布坐标。
     // 图层位置严格等于「按下时位置 + 鼠标累计位移」，吸附只提供引导线提示，
     // 不参与位置计算 —— 从根上消除"进入容差被吸走、离开容差被弹回"的抖动。
     function _updateDrag(cx, cy) {
@@ -418,25 +459,9 @@ Item {
         }
     }
 
-    // ── 空白区：点击取消选中；滚轮缩放选中图层 ──
-    MouseArea {
-        anchors.fill: parent
-        acceptedButtons: Qt.LeftButton
-        z: 0
-        onPressed: (m) => {
-            // 点击落在选中图层内时不取消：sel 绑定短暂失效（如打开瞬间的时序）
-            // 时防止误清，避免"明明点在图片上却把选中框点没了"。
-            const inSel = !!sel && m.x >= sel.x && m.x <= sel.x + sel.w
-                        && m.y >= sel.y && m.y <= sel.y + sel.h
-            if (!inSel) clearSelection()
-            m.accepted = false
-        }
-        onWheel: (w) => {
-            if (selected < 0) return
-            const f = w.angleDelta.y > 0 ? 1.1 : 1 / 1.1
-            ImageCanvas.scaleLayer(selected, f)
-        }
-    }
+    // 说明：点击取消选中与滚轮缩放原先由这里一块 z:0 的「空白区」MouseArea 处理。
+    // 现在画布上的指针交互统一由上面的 moveArea 接管（它铺满画布且有图层时始终启用），
+    // 这里不再保留重复的处理，避免点击逻辑分散在两处、各管一半。
 
     // ── 画布工具条（对齐 / 吸附 / 重置 / 导出）──
     Rectangle {
