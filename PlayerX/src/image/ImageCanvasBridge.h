@@ -48,6 +48,9 @@ public:
     Q_PROPERTY(bool snapEnabled READ snapEnabled WRITE setSnapEnabled NOTIFY snapChanged)
     // 吸附容差（屏幕点），Compositor 用固定 10pt 让任意缩放下手感一致
     Q_PROPERTY(qreal snapDistance READ snapDistance WRITE setSnapDistance NOTIFY snapChanged)
+    // 画布左侧留白（逻辑像素）：画布上悬浮着工具栏时，对齐与吸附的参考区域
+    // 从这段留白之后开始，避免图层被对齐到工具栏下方。导出尺寸不受影响。
+    Q_PROPERTY(int canvasInsetLeft READ canvasInsetLeft WRITE setCanvasInsetLeft NOTIFY canvasChanged)
 
     QVariantList layers() const { return m_layers; }
     int revision() const { return m_revision; }
@@ -55,10 +58,12 @@ public:
     void setLayers(const QVariantList& v);
     int canvasWidth()  const { return m_canvasW; }
     int canvasHeight() const { return m_canvasH; }
+    int canvasInsetLeft() const { return m_insetLeft; }
     bool snapEnabled() const { return m_snapEnabled; }
     qreal snapDistance() const { return m_snapDistance; }
     void setCanvasWidth(int v);
     void setCanvasHeight(int v);
+    void setCanvasInsetLeft(int v);
     void setSnapEnabled(bool v);
     void setSnapDistance(qreal v);
 
@@ -150,6 +155,7 @@ private:
     QVariantList m_layers;
     int m_canvasW = kDefaultCanvas;
     int m_canvasH = kDefaultCanvas;
+    int m_insetLeft = 0;          // 画布左侧留白（悬浮工具栏占用的宽度）
     int m_revision = 0;
     int m_contentVersion = 0;
     bool m_snapEnabled = true;

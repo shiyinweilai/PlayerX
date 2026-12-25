@@ -9,6 +9,7 @@
 //   · 按住图片主体拖动 → 改变图层在画布中的位置（全程严格跟随鼠标）；
 //   · 拖四角手柄      → 对角缩放（对边固定，Shift 锁宽高比）；
 //   · 拖四边手柄      → 单边缩放/裁剪；
+//   · 左侧窄工具栏    → 「排布」展开对齐 / 吸附 / 重置布局；「导出」直接导出；
 //   · 底部栏          → 旋转 / 翻转 / 等比缩放 / 重置；
 //   · 滚轮            → 以指针为锚点缩放选中图层。
 //
@@ -58,6 +59,204 @@ Item {
     signal selectedSlotChanged(int slot)
     signal selectedIndexChanged(int index)
 
+    // ── 自绘线稿图标 ──
+    // 与项目现有图标（铅笔、左侧导航栏）同一套风格：统一按 20×20 的设计网格书写
+    // 坐标，圆头圆角；显示时整体缩放到实际尺寸，同一套图形可用于不同大小
+    // （窄栏 18px、面板 20px）。
+    component ToolGlyph: Canvas {
+        id: glyph
+        property string name: ""
+        property color lineColor: "#a8a8b4"
+        // 设计网格上的线宽；小尺寸图形（如 6px 的小箭头）需要调大才能保持清晰
+        property real weight: 1.5
+        antialiasing: true
+        onNameChanged: requestPaint()
+        onLineColorChanged: requestPaint()
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            ctx.scale(width / 20, height / 20)
+            ctx.strokeStyle = lineColor
+            ctx.fillStyle = lineColor
+            ctx.lineWidth = weight
+            ctx.lineCap = "round"
+            ctx.lineJoin = "round"
+            const line = (x1, y1, x2, y2) => {
+                ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke()
+            }
+            // 对齐类图形。axis 为 "x" 表示沿水平方向对齐（左 / 水平居中 / 右），
+            // "y" 表示沿竖直方向对齐（顶 / 垂直居中 / 底）。
+            // mode 0 / 2（贴边）：一条带两端小横杠的基准线代表画布边缘，
+            //   实心方块紧贴它。
+            // mode 1（居中）：左右（或上下）各一条基准线代表画布两条边，
+            //   实心方块位于正中，并在两侧画出等距的短标线。
+            // 这样「贴边」与「居中」的图形结构不同，缩到 18px 也能一眼区分。
+            const align = (axis, mode) => {
+                const solid = (x, y, w, h) => {
+                    ctx.beginPath(); ctx.rect(x, y, w, h); ctx.fill()
+                }
+                const edgeX = (x) => {            // 竖直基准线，位于 x
+                    line(x, 3, x, 17)
+                    line(x - 1.6, 3, x + 1.6, 3)
+                    line(x - 1.6, 17, x + 1.6, 17)
+                }
+                const edgeY = (y) => {            // 水平基准线，位于 y
+                    line(3, y, 17, y)
+                    line(3, y - 1.6, 3, y + 1.6)
+                    line(17, y - 1.6, 17, y + 1.6)
+                }
+                if (axis === "x") {
+                    if (mode === 1) {
+                        edgeX(3.5); edgeX(16.5)
+                        solid(7.25, 6, 5.5, 8)
+                        line(5.2, 10, 6.6, 10); line(13.4, 10, 14.8, 10)
+                    } else {
+                        edgeX(mode === 0 ? 3.5 : 16.5)
+                        solid(mode === 0 ? 5.3 : 9.2, 6, 5.5, 8)
+                    }
+                } else {
+                    if (mode === 1) {
+                        edgeY(3.5); edgeY(16.5)
+                        solid(6, 7.25, 8, 5.5)
+                        line(10, 5.2, 10, 6.6); line(10, 13.4, 10, 14.8)
+                    } else {
+                        edgeY(mode === 0 ? 3.5 : 16.5)
+                        solid(6, mode === 0 ? 5.3 : 9.2, 8, 5.5)
+                    }
+                }
+            }
+            // 圆弧上的箭头：在 (cx, cy) 为圆心、半径 r、角度 deg 处，沿顺时针方向出箭头
+            const arrowOnArc = (cx, cy, r, deg, size) => {
+                const rad = deg * Math.PI / 180
+                const tx = cx + r * Math.cos(rad), ty = cy + r * Math.sin(rad)
+                const bx = Math.sin(rad), by = -Math.cos(rad)     // 逆着行进方向往回
+                const c = Math.cos(0.6), s = Math.sin(0.6)
+                line(tx, ty, tx + size * (bx * c - by * s), ty + size * (bx * s + by * c))
+                line(tx, ty, tx + size * (bx * c + by * s), ty + size * (-bx * s + by * c))
+            }
+            switch (name) {
+            case "alignLeft":     align("x", 0); break
+            case "alignHCenter":  align("x", 1); break
+            case "alignRight":    align("x", 2); break
+            case "alignTop":      align("y", 0); break
+            case "alignVCenter":  align("y", 1); break
+            case "alignBottom":   align("y", 2); break
+            case "magnet": {
+                // 马蹄形磁铁：用一条粗线画「左臂 + 底部半圆 + 右臂」，再在两臂顶端
+                // 各画一个磁极横杠。整体斜放 -45°。粗线骨架比内外双轮廓更清晰，
+                // 缩到 16px 仍能一眼认出是磁铁。
+                ctx.save()
+                ctx.translate(10, 10)
+                ctx.rotate(-Math.PI / 4)
+                const armGap = 2.4, r = 4.8, w = 2.6, top = -6.8
+                ctx.lineWidth = w
+                ctx.beginPath()
+                ctx.moveTo(-armGap, top)
+                ctx.arc(0, 1.0, r, Math.PI, 0, true)
+                ctx.lineTo(armGap, top)
+                ctx.stroke()
+                // 圆头端点（转角与线端）
+                ctx.beginPath(); ctx.arc(-armGap, top, w / 2, 0, 2 * Math.PI); ctx.fill()
+                ctx.beginPath(); ctx.arc(armGap, top, w / 2, 0, 2 * Math.PI); ctx.fill()
+                // 两个磁极：横跨臂端的短横杠
+                ctx.beginPath(); ctx.rect(-armGap - w / 2, -8.8, w, 2); ctx.fill()
+                ctx.beginPath(); ctx.rect(armGap - w / 2, -8.8, w, 2); ctx.fill()
+                ctx.restore()
+                break
+            }
+            case "reset":
+                ctx.beginPath()
+                // 顶部留出缺口，箭头落在缺口的一端
+                ctx.arc(10, 10.5, 6.5, -55 * Math.PI / 180, 230 * Math.PI / 180)
+                ctx.stroke()
+                arrowOnArc(10, 10.5, 6.5, 230, 4.2)
+                break
+            case "export":
+                // 下方的托盘 + 向上的箭头
+                ctx.beginPath()
+                ctx.moveTo(3.5, 13); ctx.lineTo(3.5, 16.5); ctx.lineTo(16.5, 16.5); ctx.lineTo(16.5, 13)
+                ctx.stroke()
+                line(10, 3.5, 10, 12.5)
+                ctx.beginPath(); ctx.moveTo(6.5, 7); ctx.lineTo(10, 3.5); ctx.lineTo(13.5, 7); ctx.stroke()
+                break
+            case "chevron":
+                ctx.beginPath(); ctx.moveTo(7, 4); ctx.lineTo(13, 10); ctx.lineTo(7, 16); ctx.stroke()
+                break
+            }
+        }
+    }
+
+    // 窄栏上的图标按钮：悬停提亮，active（展开面板时）为蓝底
+    component RailButton: Rectangle {
+        id: rb
+        property string icon: ""
+        property string tooltip: ""
+        property bool hasMenu: false
+        property bool active: false
+        signal clicked()
+        width: 30; height: 30
+        radius: 6
+        color: rb.active ? "#2a5fc0" : (rbMa.containsMouse ? "#26262d" : "transparent")
+        border.width: rb.active ? 1 : 0
+        border.color: "#5b8def"
+        Behavior on color { ColorAnimation { duration: 90 } }
+        scale: rbMa.pressed ? 0.92 : 1
+        Behavior on scale { NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
+        ToolGlyph {
+            anchors.centerIn: parent; width: 18; height: 18; name: rb.icon
+            lineColor: rb.active ? "#ffffff" : (rbMa.containsMouse ? "#e8e8ec" : "#a8a8b4")
+        }
+        // 右下角小箭头：提示点击后会展开更多操作
+        ToolGlyph {
+            visible: rb.hasMenu && !rb.active
+            anchors.right: parent.right; anchors.rightMargin: 5
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 5
+            width: 6; height: 6; name: "chevron"; weight: 4.5; lineColor: "#6c6c78"
+        }
+        MouseArea { id: rbMa; anchors.fill: parent; hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor; onClicked: rb.clicked() }
+        ToolTip.visible: rbMa.containsMouse
+        ToolTip.delay: 600
+        ToolTip.text: rb.tooltip
+    }
+
+    // 展开面板里的对齐按钮：图标在上、名称在下
+    component AlignCell: Rectangle {
+        id: cell
+        property string icon: ""
+        property string caption: ""
+        signal clicked()
+        implicitWidth: 58; implicitHeight: 48
+        radius: 5
+        opacity: enabled ? 1 : 0.35
+        color: enabled && cellMa.containsMouse ? "#2a2e36" : "transparent"
+        Column {
+            anchors.centerIn: parent; spacing: 3
+            ToolGlyph { anchors.horizontalCenter: parent.horizontalCenter
+                width: 20; height: 20; name: cell.icon
+                lineColor: cellMa.containsMouse ? "#ffffff" : "#c8c8d2" }
+            Text { anchors.horizontalCenter: parent.horizontalCenter; text: cell.caption
+                color: "#b0b0bc"; font.pixelSize: 10 }
+        }
+        MouseArea { id: cellMa; anchors.fill: parent; hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor; onClicked: cell.clicked() }
+    }
+
+    // 开关的 visuals：只负责显示，点击由所在整行处理
+    component Toggle: Rectangle {
+        id: tg
+        property bool checked: false
+        width: 30; height: 16; radius: 8
+        color: tg.checked ? "#5b8def" : "#3a3a44"
+        Behavior on color { ColorAnimation { duration: 120 } }
+        Rectangle {
+            width: 12; height: 12; radius: 6; color: "#ffffff"
+            anchors.verticalCenter: parent.verticalCenter
+            x: tg.checked ? tg.width - 14 : 2
+            Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+        }
+    }
+
     function _src(slot) {
         return canvasView.slotImageFunc ? canvasView.slotImageFunc(slot) : undefined
     }
@@ -72,14 +271,34 @@ Item {
             const m = ImageBridge.imageInfo(i)
             sizes.push({ width: m.width || 1, height: m.height || 1 })
         }
+        // 画布尺寸 = 整个视口（导出尺寸与坐标基准都以它为准，不因窄栏而变）。
         ImageCanvas.canvasWidth = width
         ImageCanvas.canvasHeight = height
         ImageCanvas.resetLayout(sizes, width, height, 0)
+        // 左侧悬浮着窄工具栏：初始排布让图层整体右移半个留白，使其恰好落在
+        // 「留白右侧区域」的中央（resetLayout 是在整个画布宽度里居中的，所以
+        // 只补半个留白，补整个会偏右）。
+        const inset = _railInset()
+        if (inset > 0) {
+            for (let i = 0; i < n; ++i) {
+                const g = ImageCanvas.layerAt(i)
+                if (!g) continue
+                ImageCanvas.setLayer(i, { x: (Number(g.x) || 0) + inset / 2, y: Number(g.y) || 0 })
+            }
+        }
         layerCount = n
         selected = 0
         selectedSlotChanged(0)
         selectedIndexChanged(0)
         clearGuides()
+    }
+
+    // 窄栏占用的左侧宽度（窄栏宽度 + 与画布边缘的间距 + 右侧留白）。
+    // 对齐、吸附的画布参考线以这段留白之后为准；窗口很窄时不再留白，避免挤压画布。
+    readonly property int _railWidth: 38
+    readonly property int _railGap: 10
+    function _railInset() {
+        return width > _railWidth + _railGap + 240 ? _railWidth + _railGap : 0
     }
 
     function _export() {
@@ -463,56 +682,113 @@ Item {
     // 现在画布上的指针交互统一由上面的 moveArea 接管（它铺满画布且有图层时始终启用），
     // 这里不再保留重复的处理，避免点击逻辑分散在两处、各管一半。
 
-    // ── 画布工具条（对齐 / 吸附 / 重置 / 导出）──
+    // ── 左侧窄工具栏（参考专业修图软件：竖排图标，同类操作合并后点击展开）──
+    // 「排布」合并了对齐 / 吸附 / 重置布局三类调整图层位置的操作，点击在右侧展开；
+    // 「导出」是独立动作，单击直接导出。
+    property bool _layoutMenuOpen: false
+
     Rectangle {
-        anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter
-        anchors.topMargin: 10
-        width: toolRow.implicitWidth + 20; height: 36
-        radius: 6; color: "#e81e1e24"; border.color: "#3a3a44"; border.width: 1
+        id: toolRail
+        anchors.left: parent.left; anchors.top: parent.top
+        anchors.leftMargin: canvasView._railGap / 2; anchors.topMargin: canvasView._railGap / 2
+        width: canvasView._railWidth
+        height: Math.min(toolRailCol.implicitHeight + 16, canvasView.height)
+        radius: 6
+        color: "#e81e1e24"; border.color: "#3a3a44"; border.width: 1
         z: 100
-        RowLayout {
-            id: toolRow; anchors.centerIn: parent; spacing: 6
-            Text { text: "画布"; color: "#9a9fa6"; font.pixelSize: 12 }
-            Repeater {
-                model: [
-                    { t: "左对齐", a: "left" }, { t: "水平居中", a: "hcenter" }, { t: "右对齐", a: "right" },
-                    { t: "顶对齐", a: "top" }, { t: "垂直居中", a: "vcenter" }, { t: "底对齐", a: "bottom" }
-                ]
-                delegate: Rectangle {
-                    required property var modelData
-                    width: 56; height: 24; radius: 3
-                    color: alMa.containsMouse ? "#3a3a44" : "#252528"
-                    border.color: "#3a3a44"; border.width: 1
-                    Text { anchors.centerIn: parent; text: modelData.t; color: "#e8e8ec"; font.pixelSize: 10 }
-                    MouseArea { id: alMa; anchors.fill: parent; hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: { if (selected >= 0) ImageCanvas.alignLayer(selected, modelData.a, "canvas") } }
+        Column {
+            id: toolRailCol
+            anchors.top: parent.top; anchors.topMargin: 8
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 4
+            RailButton {
+                anchors.horizontalCenter: parent.horizontalCenter
+                icon: "alignLeft"; tooltip: "排布（对齐 / 吸附 / 重置布局）"
+                hasMenu: true; active: canvasView._layoutMenuOpen
+                onClicked: canvasView._layoutMenuOpen = !canvasView._layoutMenuOpen
+            }
+            Rectangle { anchors.horizontalCenter: parent.horizontalCenter
+                width: 20; height: 1; color: "#2e2e36" }
+            RailButton {
+                anchors.horizontalCenter: parent.horizontalCenter
+                icon: "export"; tooltip: "导出画布"
+                onClicked: _export()
+            }
+        }
+    }
+
+    // 排布面板：紧贴窄栏右侧展开；点击面板外或按 Esc 关闭
+    Popup {
+        id: layoutMenu
+        x: toolRail.x + toolRail.width + 6; y: toolRail.y
+        padding: 10
+        modal: false; dim: false
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        visible: canvasView._layoutMenuOpen
+        onClosed: canvasView._layoutMenuOpen = false
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 110 } }
+        exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }
+        background: Rectangle {
+            color: "#e8202027"; border.color: "#3a3a44"; border.width: 1; radius: 6
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Text { Layout.leftMargin: 2
+                text: "对齐到画布"; color: "#8a8f98"; font.pixelSize: 10 }
+            GridLayout {
+                Layout.alignment: Qt.AlignHCenter
+                columns: 3; columnSpacing: 4; rowSpacing: 2
+                // 与旧工具条一致：未选中图层时对齐不可用
+                Repeater {
+                    model: [
+                        { t: "左对齐", a: "left", g: "alignLeft" },
+                        { t: "水平居中", a: "hcenter", g: "alignHCenter" },
+                        { t: "右对齐", a: "right", g: "alignRight" },
+                        { t: "顶对齐", a: "top", g: "alignTop" },
+                        { t: "垂直居中", a: "vcenter", g: "alignVCenter" },
+                        { t: "底对齐", a: "bottom", g: "alignBottom" }
+                    ]
+                    delegate: AlignCell {
+                        required property var modelData
+                        enabled: canvasView.selected >= 0
+                        icon: modelData.g; caption: modelData.t
+                        onClicked: ImageCanvas.alignLayer(canvasView.selected, modelData.a, "canvas")
+                    }
                 }
             }
-            Rectangle { width: 1; height: 20; color: "#3a3a44" }
+            Rectangle { Layout.fillWidth: true; Layout.margins: 2; height: 1; color: "#2e2e36" }
+            // 吸附开关：整行可点
             Rectangle {
-                width: 56; height: 24; radius: 3
-                color: ImageCanvas.snapEnabled ? "#2a5fc0" : (snMa.containsMouse ? "#3a3a44" : "#252528")
-                border.color: ImageCanvas.snapEnabled ? "#5b8def" : "#3a3a44"; border.width: 1
-                Text { anchors.centerIn: parent; text: "吸附"; color: "#e8e8ec"; font.pixelSize: 10 }
-                MouseArea { id: snMa; anchors.fill: parent; hoverEnabled: true
+                Layout.fillWidth: true; height: 26; radius: 4
+                color: snapRowMa.containsMouse ? "#2a2e36" : "transparent"
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6; spacing: 6
+                    ToolGlyph { width: 16; height: 16; name: "magnet"
+                        lineColor: ImageCanvas.snapEnabled ? "#c8c8d2" : "#6c6c78" }
+                    Text { Layout.fillWidth: true
+                        text: "吸附对齐"; color: "#e8e8ec"; font.pixelSize: 11 }
+                    Toggle { checked: ImageCanvas.snapEnabled }
+                }
+                MouseArea { id: snapRowMa; anchors.fill: parent; hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: ImageCanvas.snapEnabled = !ImageCanvas.snapEnabled }
             }
+            Rectangle { Layout.fillWidth: true; Layout.margins: 2; height: 1; color: "#2e2e36" }
+            // 重置布局会覆盖当前所有摆放，用偏红的悬停色提示
             Rectangle {
-                width: 56; height: 24; radius: 3
-                color: rsMa.containsMouse ? "#3a3a44" : "#252528"
-                border.color: "#3a3a44"; border.width: 1
-                Text { anchors.centerIn: parent; text: "重置布局"; color: "#e8e8ec"; font.pixelSize: 10 }
-                MouseArea { id: rsMa; anchors.fill: parent; hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor; onClicked: initialize() }
-            }
-            Rectangle {
-                width: 56; height: 24; radius: 3
-                color: "#2a5fc0"; border.color: "#5b8def"; border.width: 1
-                Text { anchors.centerIn: parent; text: "导出"; color: "#fff"; font.pixelSize: 10; font.bold: true }
-                MouseArea { anchors.fill: parent; hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor; onClicked: _export() }
+                Layout.fillWidth: true; height: 26; radius: 4
+                color: resetRowMa.containsMouse ? "#4a2228" : "transparent"
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6; spacing: 6
+                    ToolGlyph { width: 16; height: 16; name: "reset"
+                        lineColor: resetRowMa.containsMouse ? "#f0a0a8" : "#c8c8d2" }
+                    Text { Layout.fillWidth: true
+                        text: "重置布局"; color: resetRowMa.containsMouse ? "#f0a0a8" : "#e8e8ec"
+                        font.pixelSize: 11 }
+                }
+                MouseArea { id: resetRowMa; anchors.fill: parent; hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: { initialize(); canvasView._layoutMenuOpen = false } }
             }
         }
     }
@@ -537,6 +813,7 @@ Item {
     onWidthChanged: {
         if (width > 0 && ImageCanvas.canvasWidth !== Math.round(width))
             ImageCanvas.canvasWidth = Math.round(width)
+        _syncInset()
         _maybeInit()
     }
     onHeightChanged: {
@@ -544,5 +821,10 @@ Item {
             ImageCanvas.canvasHeight = Math.round(height)
         _maybeInit()
     }
-    Component.onCompleted: initialize()
+    // 把窄栏占用的左侧宽度同步给画布：对齐到画布、吸附参考线都从这段留白之后算起。
+    function _syncInset() {
+        const v = _railInset()
+        if (ImageCanvas.canvasInsetLeft !== v) ImageCanvas.canvasInsetLeft = v
+    }
+    Component.onCompleted: { _syncInset(); initialize() }
 }

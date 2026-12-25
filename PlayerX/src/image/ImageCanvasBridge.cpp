@@ -39,6 +39,11 @@ void ImageCanvasBridge::setCanvasHeight(int v) {
     if (m_canvasH == v || v <= 0) return;
     m_canvasH = v; emit canvasChanged();
 }
+void ImageCanvasBridge::setCanvasInsetLeft(int v) {
+    if (v < 0) v = 0;
+    if (m_insetLeft == v) return;
+    m_insetLeft = v; emit canvasChanged();
+}
 void ImageCanvasBridge::setSnapEnabled(bool v) {
     if (m_snapEnabled == v) return;
     m_snapEnabled = v; emit snapChanged();
@@ -62,11 +67,13 @@ QVariantMap ImageCanvasBridge::boxOf(int index) const {
     return b;
 }
 
-// 吸附参考线：画布 0 / 中心 / 画布边，以及其它图层的左中右（或上中下）
+// 吸附参考线：画布 0 / 中心 / 画布边，以及其它图层的左中右（或上中下）。
+// 横向参考线以扣除左侧留白后的区域为准（与对齐到画布保持一致）。
 QVariantList ImageCanvasBridge::guideValues(bool horizontal, int excludeIndex) const {
     QVariantList xs;
-    const qreal extent = horizontal ? m_canvasW : m_canvasH;
-    xs << 0.0 << extent / 2.0 << extent;
+    const qreal inset = horizontal ? m_insetLeft : 0;
+    const qreal extent = (horizontal ? m_canvasW : m_canvasH) - inset;
+    xs << inset << inset + extent / 2.0 << inset + extent;
     for (int i = 0; i < m_layers.size(); ++i) {
         if (i == excludeIndex) continue;
         const QVariantMap b = boxOf(i);
@@ -373,8 +380,9 @@ void ImageCanvasBridge::alignLayer(int index, const QString& alignment,
     if (b.isEmpty()) return;
     const qreal x = b["x"].toDouble(), y = b["y"].toDouble();
     const qreal w = b["w"].toDouble(), h = b["h"].toDouble();
-    // 目标盒：画布 / 所有图层包围盒 / 指定图层
-    qreal tx = 0, ty = 0, tw = m_canvasW, th = m_canvasH;
+    // 目标盒：画布 / 所有图层包围盒 / 指定图层。
+    // 以画布为目标时，左侧先扣掉悬浮工具栏占用的留白，避免图层被对齐到工具栏下方。
+    qreal tx = m_insetLeft, ty = 0, tw = m_canvasW - m_insetLeft, th = m_canvasH;
     bool ok = false;
     int ti = target.toInt(&ok);
     if (ok && ti >= 0 && ti < m_layers.size()) {
