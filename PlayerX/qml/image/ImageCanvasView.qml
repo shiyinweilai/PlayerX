@@ -11,14 +11,13 @@
 //   · 按住图片主体拖动 → 改变图层在画布中的位置（全程严格跟随鼠标）；
 //   · 拖四角手柄      → 对角缩放（对边固定，Shift 锁宽高比）；
 //   · 拖四边手柄      → 单边缩放/裁剪；
-//   · 左侧窄工具栏    → 「添加图片」在已有图片之后继续加图；「撤销」「重做」回退 /
-//                        重做每一步操作（⌘Z / ⇧⌘Z）；「删除」移除所选图片
-//                        （Delete）；「排布」展开对齐 / 叠放顺序 / 吸附 / 重置布局
-//                        （⌘] / ⌘[ 上移、下移一层）；「填充」设置组合图空白处的
-//                        填充色（默认透明，可选任意颜色）；「导出」直接导出（⌘S）；
+//   · 工具栏          → 并入剪辑工作区底部的时间线工具栏（按当前视图切换上下文）：
+//                        「添加图片」「撤销 / 重做（⌘Z / ⇧⌘Z）」「删除」（Delete）
+//                        「排布」对齐 / 叠放顺序 / 吸附（⌘] / ⌘[ 上下移层）/ 重置布局、
+//                        「填充」组合图空白处的填充色（默认透明，可选任意颜色）；
 //   · Esc             → 取消选中；
-//   · 底部栏          → 旋转 / 翻转 / 等比缩放 / 重置；
-//   · 滚轮            → 以指针为锚点缩放选中图层。
+//   · 滚轮 / 双指捏合 → 以指针为锚点缩放选中图层（与时间线预览行为一致）；
+//   · 顶部「导出」     → 空间视图下直接导出组合图（⌘S 仍可导出）。
 //
 // 拖拽与吸附的设计约束（与剪映等剪辑软件一致）：
 //   1. 接收拖拽的 MouseArea 固定铺满画布，绝不绑定图层几何。若让它跟随图层
@@ -310,70 +309,6 @@ Item {
         }
     }
 
-    // 窄栏上的图标按钮：悬停提亮，active（展开面板时）为蓝底
-    component RailButton: Rectangle {
-        id: rb
-        property string icon: ""
-        property string tooltip: ""
-        property bool hasMenu: false
-        property bool active: false
-        // 结果反馈：临时换成另一个图标与颜色（如导出成功显示对勾），
-        // holdMs 毫秒后自动恢复。图标切换时带一次轻微弹跳，让变化更显眼。
-        property string _fbIcon: ""
-        property color _fbColor: "#ffffff"
-        readonly property bool inFeedback: _fbIcon.length > 0
-        function showFeedback(fbIcon, fbColor, holdMs) {
-            // 参数经信号/函数调用传入时是字符串，必须显式转成 color，
-            // 否则赋给 color 属性会落回默认白色，指定的颜色不生效。
-            _fbIcon = fbIcon; _fbColor = Qt.color(String(fbColor))
-            _fbBounce.restart()
-            _fbTimer.interval = holdMs
-            _fbTimer.restart()
-        }
-        signal clicked()
-        width: 30; height: 30
-        radius: 6
-        // 不可用（如没有可撤销的操作）时半透明显示
-        opacity: enabled ? 1 : 0.35
-        color: rb.active ? "#2a5fc0" : (rbMa.containsMouse ? "#26262d" : "transparent")
-        border.width: rb.active || rb.inFeedback ? 1 : 0
-        border.color: rb.active ? "#5b8def" : rb._fbColor
-        Behavior on color { ColorAnimation { duration: 90 } }
-        Behavior on border.color { ColorAnimation { duration: 140 } }
-        scale: rbMa.pressed ? 0.92 : (_fbBounce.running ? _fbBounce.scale : 1)
-        Behavior on scale { enabled: !_fbBounce.running
-            NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
-        ToolGlyph {
-            anchors.centerIn: parent; width: 18; height: 18
-            name: rb.inFeedback ? rb._fbIcon : rb.icon
-            lineColor: rb.inFeedback ? rb._fbColor
-                       : (rb.active ? "#ffffff" : (rbMa.containsMouse ? "#e8e8ec" : "#a8a8b4"))
-            Behavior on lineColor { ColorAnimation { duration: 120 } }
-        }
-        // 弹跳：1 → 1.25 → 1，总时长 260ms
-        SequentialAnimation {
-            id: _fbBounce
-            property real scale: 1
-            NumberAnimation { target: _fbBounce; property: "scale"
-                from: 1; to: 1.25; duration: 110; easing.type: Easing.OutCubic }
-            NumberAnimation { target: _fbBounce; property: "scale"
-                from: 1.25; to: 1; duration: 150; easing.type: Easing.OutCubic }
-        }
-        Timer { id: _fbTimer; onTriggered: rb._fbIcon = "" }
-        // 右下角小箭头：提示点击后会展开更多操作
-        ToolGlyph {
-            visible: rb.hasMenu && !rb.active
-            anchors.right: parent.right; anchors.rightMargin: 5
-            anchors.bottom: parent.bottom; anchors.bottomMargin: 5
-            width: 6; height: 6; name: "chevron"; weight: 4.5; lineColor: "#6c6c78"
-        }
-        MouseArea { id: rbMa; anchors.fill: parent; hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor; onClicked: rb.clicked() }
-        ToolTip.visible: rbMa.containsMouse
-        ToolTip.delay: 600
-        ToolTip.text: rb.tooltip
-    }
-
     // 展开面板里的对齐按钮：图标在上、名称在下
     component AlignCell: Rectangle {
         id: cell
@@ -432,17 +367,6 @@ Item {
         ImageCanvas.canvasWidth = width
         ImageCanvas.canvasHeight = height
         ImageCanvas.resetLayout(sizes, width, height, 0)
-        // 左侧悬浮着窄工具栏：初始排布让图层整体右移半个留白，使其恰好落在
-        // 「留白右侧区域」的中央（resetLayout 是在整个画布宽度里居中的，所以
-        // 只补半个留白，补整个会偏右）。
-        const inset = _railInset()
-        if (inset > 0) {
-            for (let i = 0; i < n; ++i) {
-                const g = ImageCanvas.layerAt(i)
-                if (!g) continue
-                ImageCanvas.setLayer(i, { x: (Number(g.x) || 0) + inset / 2, y: Number(g.y) || 0 })
-            }
-        }
         layerCount = n
         selected = 0
         selectedSlotChanged(0)
@@ -450,13 +374,9 @@ Item {
         clearGuides()
     }
 
-    // 窄栏占用的左侧宽度（窄栏宽度 + 与画布边缘的间距 + 右侧留白）。
-    // 对齐、吸附的画布参考线以这段留白之后为准；窗口很窄时不再留白，避免挤压画布。
-    readonly property int _railWidth: 38
-    readonly property int _railGap: 10
-    function _railInset() {
-        return width > _railWidth + _railGap + 240 ? _railWidth + _railGap : 0
-    }
+    // （原先这里为左侧窄工具栏预留画布左侧留白；工具栏并入时间线后不再需要，
+    // 对齐、吸附的画布参考线从画布左缘算起。）
+    function _railInset() { return 0 }
 
     // 导出中标记：让按钮在合成/写盘期间有可见变化（转圈 + 按压缩放保持）。
     property bool _exporting: false
@@ -993,15 +913,42 @@ Item {
             _endStep()
         }
         onCanceled: { clearGuides(); _endStep() }
-        // 滚轮缩放选中图层（此区域铺满画布，滚轮事件在此处理）
+        // 滚轮缩放选中图层（此区域铺满画布，滚轮事件在此处理）。
+        // 与空间视图其他布局一致：累积 ±120 才缩放一次（factor 1.1），
+        // 避免触控板一次轻扫触发多档缩放、灵敏度太高的问题。
+        // macOS 触控板的双指捏合由系统转为带 angleDelta 的滚轮事件，
+        // 同样走这条累积路径，与鼠标滚轮行为一致。
+        property real _wheelAccum: 0
         onWheel: (w) => {
             if (selected < 0) { w.accepted = false; return }
-            const f = w.angleDelta.y > 0 ? 1.1 : 1 / 1.1
+            _wheelAccum += w.angleDelta.y
+            var dir = 0
+            if (_wheelAccum >= 120)      { dir = 1;  _wheelAccum -= 120 }
+            else if (_wheelAccum <= -120) { dir = -1; _wheelAccum += 120 }
+            if (dir === 0) { w.accepted = true; return }
+            const f = dir > 0 ? 1.1 : 1 / 1.1
             // 连续滚动并入同一步，撤销时一次回到这一串滚动之前的状态
             _beginStep("滚轮缩放", undefined, 600)
             ImageCanvas.scaleLayer(selected, f)
             _endStep()
             w.accepted = true
+        }
+    }
+
+    // 双指捏合缩放选中图层（以捏合中心为锚）。scale 是手势内累计比例，
+    // 换算成相邻事件的增量后缩放，实时跟随手指；整段手势记为一步撤销。
+    PinchHandler {
+        target: null
+        property real lastScale: 1.0
+        onActiveChanged: lastScale = 1.0
+        onScaleChanged: {
+            if (canvasView.selected < 0) return
+            var delta = scale / lastScale
+            if (delta > 0.999 && delta < 1.001) return
+            lastScale = scale
+            _beginStep("捏合缩放", undefined, 800)
+            ImageCanvas.scaleLayer(canvasView.selected, delta)
+            _endStep()
         }
     }
 
@@ -1221,11 +1168,8 @@ Item {
     // 现在画布上的指针交互统一由上面的 moveArea 接管（它铺满画布且有图层时始终启用），
     // 这里不再保留重复的处理，避免点击逻辑分散在两处、各管一半。
 
-    // ── 左侧窄工具栏（参考专业修图软件：竖排图标，同类操作合并后点击展开）──
-    // 「添加图片」在已有图片之后继续加图；「撤销」「重做」回退 / 重做每一步操作；
-    // 「排布」合并了对齐 / 吸附 / 重置布局三类调整图层位置的操作，点击在右侧展开；
-    // 「填充」设置组合图空白处的填充色（默认透明，可选任意颜色）；
-    // 「导出」是独立动作，单击直接导出。
+    // 面板展开状态（由时间线工具栏上的「排布」「填充」按钮控制，
+    // 面板本体挂在本视图内，弹出位置用 mapFromItem 从工具栏按钮换算）
     property bool _layoutMenuOpen: false
     // 填充面板的展开状态；与排布面板互斥，同一时间只展开一个
     property bool _fillMenuOpen: false
@@ -1234,96 +1178,30 @@ Item {
         _fillMenuOpen = !_fillMenuOpen
         if (_fillMenuOpen) _layoutMenuOpen = false
     }
-
-    Rectangle {
-        id: toolRail
-        anchors.left: parent.left; anchors.top: parent.top
-        anchors.leftMargin: canvasView._railGap / 2; anchors.topMargin: canvasView._railGap / 2
-        width: canvasView._railWidth
-        height: Math.min(toolRailCol.implicitHeight + 16, canvasView.height)
-        radius: 6
-        color: "#e81e1e24"; border.color: "#3a3a44"; border.width: 1
-        z: 100
-        Column {
-            id: toolRailCol
-            anchors.top: parent.top; anchors.topMargin: 8
-            anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 4
-            RailButton {
-                anchors.horizontalCenter: parent.horizontalCenter
-                icon: "addImage"
-                enabled: ImageBridge.slotCount < ImageBridge.maxSlots
-                tooltip: enabled ? "添加图片到画布（也可以直接把图片拖进来）"
-                                 : "最多同时打开 " + ImageBridge.maxSlots + " 张图片"
-                onClicked: canvasView.addImagesRequested()
-            }
-            Rectangle { anchors.horizontalCenter: parent.horizontalCenter
-                width: 20; height: 1; color: "#2e2e36" }
-            RailButton {
-                anchors.horizontalCenter: parent.horizontalCenter
-                icon: "undo"
-                enabled: canvasView.canUndo
-                tooltip: enabled ? "撤销：" + canvasView._undo[canvasView._undo.length - 1].label
-                                   + "（" + canvasView._undoKey + "）"
-                                 : "没有可撤销的操作（" + canvasView._undoKey + "）"
-                onClicked: canvasView._undoStep()
-            }
-            RailButton {
-                anchors.horizontalCenter: parent.horizontalCenter
-                icon: "redo"
-                enabled: canvasView.canRedo
-                tooltip: enabled ? "重做：" + canvasView._redo[canvasView._redo.length - 1].label
-                                   + "（" + canvasView._redoKey + "）"
-                                 : "没有可重做的操作（" + canvasView._redoKey + "）"
-                onClicked: canvasView._redoStep()
-            }
-            RailButton {
-                anchors.horizontalCenter: parent.horizontalCenter
-                icon: "trash"
-                enabled: canvasView._deleteOn
-                tooltip: enabled ? "删除所选图片（Delete 键），可撤销"
-                                 : "先选中一张图片，再删除"
-                onClicked: canvasView._deleteSelected()
-            }
-            Rectangle { anchors.horizontalCenter: parent.horizontalCenter
-                width: 20; height: 1; color: "#2e2e36" }
-            RailButton {
-                anchors.horizontalCenter: parent.horizontalCenter
-                icon: "fill"; tooltip: "填充（组合图空白处的填充色）"
-                hasMenu: true; active: canvasView._fillMenuOpen
-                onClicked: canvasView._toggleFillMenu()
-            }
-            RailButton {
-                anchors.horizontalCenter: parent.horizontalCenter
-                icon: "alignLeft"; tooltip: "排布（对齐 / 叠放顺序 / 吸附 / 重置布局）"
-                hasMenu: true; active: canvasView._layoutMenuOpen
-                onClicked: { canvasView._layoutMenuOpen = !canvasView._layoutMenuOpen
-                             if (canvasView._layoutMenuOpen) canvasView._fillMenuOpen = false }
-            }
-            Rectangle { anchors.horizontalCenter: parent.horizontalCenter
-                width: 20; height: 1; color: "#2e2e36" }
-            RailButton {
-                id: exportBtn
-                anchors.horizontalCenter: parent.horizontalCenter
-                icon: "export"; tooltip: "导出图片（" + canvasView._saveKey + "）"
-                onClicked: _export()
-            }
-            // 导出结果直接体现在按钮上：成功变白色对勾，失败变白色感叹号，
-            // 1.6 秒后恢复。与居中提示一致，只用黑白，不用彩色。
-            Connections {
-                target: canvasView
-                function onExportFinished(ok, path, message, sizeText) {
-                    if (ok) exportBtn.showFeedback("check", "#ffffff", 1600)
-                    else exportBtn.showFeedback("alert", "#ffffff", 2000)
-                }
-            }
-        }
+    // 弹出面板的锚点：画布视图自己没有按钮了，触发按钮在时间线工具栏
+    // （ImageEditorTimeline 的 tlToolbar）上。editor（ImageEditorView 的 id）
+    // 通过 timelinePanel alias 暴露按钮引用，把面板左上角贴到按钮正下方。
+    function _menuAnchor(btn, menuWidth) {
+        if (!btn) return { x: 8, y: 8 }
+        const p = canvasView.mapFromItem(btn, 0, btn.height + 6)
+        // 右缘越界时向左收回
+        let x = p.x
+        if (x + menuWidth > canvasView.width - 8) x = Math.max(8, canvasView.width - menuWidth - 8)
+        return { x: x, y: Math.max(8, p.y) }
+    }
+    function _layoutMenuAnchor() {
+        return _menuAnchor(editor && editor.timelinePanel ? editor.timelinePanel.btnLayout : null, 220)
+    }
+    function _fillMenuAnchor() {
+        return _menuAnchor(editor && editor.timelinePanel ? editor.timelinePanel.btnFill : null, 200)
     }
 
-    // 排布面板：紧贴窄栏右侧展开；点击面板外或按 Esc 关闭
+
+    // 排布面板：从时间线工具栏的「排布」按钮下方弹出；点击面板外或按 Esc 关闭
     Popup {
         id: layoutMenu
-        x: toolRail.x + toolRail.width + 6; y: toolRail.y
+        x: canvasView._layoutMenuAnchor().x
+        y: canvasView._layoutMenuAnchor().y
         padding: 10
         modal: false; dim: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -1426,10 +1304,11 @@ Item {
         }
     }
 
-    // 填充面板：紧贴窄栏右侧展开；点击面板外或按 Esc 关闭
+    // 填充面板：从时间线工具栏的「填充」按钮下方弹出；点击面板外或按 Esc 关闭
     Popup {
         id: fillMenu
-        x: toolRail.x + toolRail.width + 6; y: toolRail.y
+        x: canvasView._fillMenuAnchor().x
+        y: canvasView._fillMenuAnchor().y
         padding: 10
         modal: false; dim: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside

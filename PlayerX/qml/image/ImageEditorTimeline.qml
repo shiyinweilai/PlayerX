@@ -8,6 +8,10 @@
 //   · 拖片段两端 → 裁剪：视频裁掉开头或结尾，图片调整显示时长；后面的片段自动跟上
 //   · 把素材库里的素材拖进来 → 按插入位置的提示线加入时间线
 //   · 工具栏右侧调整时间线缩放；按住 Ctrl 滚动滚轮也可以缩放
+//
+// 工具栏与空间视图共用：预览区切到空间视图且布局为画布时，左侧片段工具
+// 整组换成画布图层工具（添加图片 / 撤销重做 / 删除 / 排布 / 填充），
+// 右侧时间线缩放组隐藏——两个视图只有时间与空间的差异，按钮也合用一套。
 import QtQuick
 import PlayerX.ImageTools 1.0
 import "ImageEd.js" as Ed
@@ -28,6 +32,17 @@ Item {
     property var moving: null
     // 从素材库拖入时的插入位置（秒），小于 0 表示没有在拖入
     property real insertT: -1
+
+    // ── 空间视图（画布布局）的合并工具 ──
+    // 时间线与画布共用这块工具栏：时间线视图显示片段工具，空间视图的画布布局
+    // 显示图层工具（两个视图只有「时间」和「空间」的差异，不再各摆一套按钮）。
+    // cv 为 null 表示当前不是画布布局（按钮组整体隐藏）。
+    readonly property var cv: ed.analysisView && ed.host
+                              && ed.host.layoutMode === "canvas" ? ed.host.canvasItem : null
+    // 排布 / 填充按钮的引用：画布的弹出面板要把面板锚到按钮正下方（跨文件
+    // id 不可见，用 alias 暴露给 ImageCanvasView._menuAnchor）
+    property alias btnLayout: btnLayout
+    property alias btnFill: btnFill
 
     // 时间线内容覆盖的时间范围（至少铺满可视区域）
     function contentDuration() {
@@ -115,28 +130,60 @@ Item {
             objectName: "tlLeftRow"
             anchors.left: parent.left; anchors.leftMargin: 8
             anchors.verticalCenter: parent.verticalCenter; spacing: 2
-            ImageEdButton { icon: "undo"; tip: "撤销（Ctrl+Z）"; enabled: ed.canUndo; onClicked: ed.undo() }
-            ImageEdButton { icon: "redo"; tip: "重做（Ctrl+Shift+Z）"; enabled: ed.canRedo; onClicked: ed.redo() }
-            Item { width: 6; height: 1 }
-            ImageEdButton { icon: "snap"; text: "磁吸"; checked: ed.snap; tip: "拖动时吸附到片段边界与播放位置"
-                onClicked: ed.snap = !ed.snap }
-            Item { width: 6; height: 1 }
-            ImageEdButton { icon: "split"; text: "分割"; tip: "在播放位置处把片段切成两段（Ctrl+B）"
-                enabled: ed.editing && ed.clips.length > 0; onClicked: ed.splitAtPlayhead() }
-            ImageEdButton { icon: "trash"; text: "删除"; tip: "删除所选片段（Delete）"
-                enabled: ed.editing && ed.selection.length > 0; onClicked: ed.removeSelected() }
-            ImageEdButton { icon: "copy"; tip: "复制所选片段（Ctrl+C）"
-                enabled: ed.selection.length > 0; onClicked: ed.copySelected() }
-            ImageEdButton { icon: "paste"; tip: "粘贴到所选片段之后（Ctrl+V）"
-                enabled: ed.editing && ed._clipboard.length > 0; onClicked: ed.paste() }
-            Item { width: 6; height: 1 }
-            ImageEdButton { icon: "clear"; text: "清空"; tip: "清空时间线（可撤销）"
-                enabled: ed.editing && ed.clips.length > 0; onClicked: ed.clearTimeline() }
+            // ── 时间线视图：片段工具 ──
+            Row {
+                objectName: "tlFragRow"
+                spacing: 2
+                visible: !tl.cv
+                ImageEdButton { icon: "undo"; tip: "撤销（Ctrl+Z）"; enabled: ed.canUndo; onClicked: ed.undo() }
+                ImageEdButton { icon: "redo"; tip: "重做（Ctrl+Shift+Z）"; enabled: ed.canRedo; onClicked: ed.redo() }
+                Item { width: 6; height: 1 }
+                ImageEdButton { icon: "snap"; text: "磁吸"; checked: ed.snap; tip: "拖动时吸附到片段边界与播放位置"
+                    onClicked: ed.snap = !ed.snap }
+                Item { width: 6; height: 1 }
+                ImageEdButton { icon: "split"; text: "分割"; tip: "在播放位置处把片段切成两段（Ctrl+B）"
+                    enabled: ed.editing && ed.clips.length > 0; onClicked: ed.splitAtPlayhead() }
+                ImageEdButton { icon: "trash"; text: "删除"; tip: "删除所选片段（Delete）"
+                    enabled: ed.editing && ed.selection.length > 0; onClicked: ed.removeSelected() }
+                ImageEdButton { icon: "copy"; tip: "复制所选片段（Ctrl+C）"
+                    enabled: ed.selection.length > 0; onClicked: ed.copySelected() }
+                ImageEdButton { icon: "paste"; tip: "粘贴到所选片段之后（Ctrl+V）"
+                    enabled: ed._clipboard.length > 0; onClicked: ed.paste() }
+                Item { width: 6; height: 1 }
+                ImageEdButton { icon: "clear"; text: "清空"; tip: "清空时间线（可撤销）"
+                    enabled: ed.editing && ed.clips.length > 0; onClicked: ed.clearTimeline() }
+            }
+            // ── 空间视图（画布布局）：图层工具 ──
+            // 与原画布工具栏一一对应：添加图片 / 撤销重做 / 删除 / 排布 / 填充。
+            Row {
+                objectName: "tlCanvasRow"
+                spacing: 2
+                visible: !!tl.cv
+                ImageEdButton { icon: "addImage"; text: "添加图片"; tip: "把图片加入画布"
+                    onClicked: if (tl.cv) tl.cv.addImagesRequested() }
+                ImageEdButton { icon: "undo"; tip: "撤销（" + (tl.cv ? tl.cv._undoKey : "") + "）"
+                    enabled: tl.cv && tl.cv.canUndo; onClicked: if (tl.cv) tl.cv._undoStep() }
+                ImageEdButton { icon: "redo"; tip: "重做（" + (tl.cv ? tl.cv._redoKey : "") + "）"
+                    enabled: tl.cv && tl.cv.canRedo; onClicked: if (tl.cv) tl.cv._redoStep() }
+                ImageEdButton { icon: "trash"; text: "删除"; tip: "删除所选图层（Delete）"
+                    enabled: tl.cv && tl.cv._deleteOn; onClicked: if (tl.cv) tl.cv._deleteSelected() }
+                Item { width: 6; height: 1 }
+                ImageEdButton { id: btnLayout; objectName: "tlBtnLayout"; icon: "alignLeft"; text: "排布"
+                    tip: "对齐 / 叠放顺序 / 吸附 / 重置布局"
+                    checked: tl.cv && tl.cv._layoutMenuOpen
+                    onClicked: if (tl.cv) { tl.cv._layoutMenuOpen = !tl.cv._layoutMenuOpen
+                                           if (tl.cv._layoutMenuOpen) tl.cv._fillMenuOpen = false } }
+                ImageEdButton { id: btnFill; objectName: "tlBtnFill"; icon: "fill"; text: "填充"
+                    tip: "组合图空白处的填充色（默认透明）"
+                    checked: tl.cv && tl.cv._fillMenuOpen
+                    onClicked: if (tl.cv) tl.cv._toggleFillMenu() }
+            }
         }
         Row {
             objectName: "tlRightRow"
             anchors.right: parent.right; anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter; spacing: 4
+            visible: !tl.cv
             Item { width: 4; height: 1 }
             ImageEdButton { icon: "zoomOut"; tip: "缩小时间线"; onClicked: tl.zoomBy(1 / 1.4) }
             // 窄的时候省掉缩放滑杆，避免和左侧的工具按钮重叠

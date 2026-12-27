@@ -2,7 +2,7 @@
 //
 // 「开始分析」和「剪辑」合并成了一个工作区：
 //   · 左侧  素材库：导入、搜索、排序、缩略图；双击 / 点 + / 拖到时间线即加入时间线
-//   · 中间  预览  ：显示播放位置处的画面，可播放、逐帧；可切换到「分析视图」
+//   · 中间  预览  ：显示播放位置处的画面，可播放、逐帧；可切换到「空间视图」
 //                   （网格 / 轮播 / 画布 / 滑动对比 / Alpha 等，即原来的图片分析渲染区）
 //   · 右侧  面板分两页。「属性」：没选中时是草稿参数，选中素材时是文件信息，
 //                   选中片段或文字时是对应的设置；「图片信息」：原右侧栏的信息卡片
@@ -12,7 +12,7 @@
 //   · 文字  素材库的「文本」类别提供常用样式，文字排在时间线的文字轨道上，
 //           可以在预览里拖动位置，导出时按时间段叠加到成片里
 //
-// 时间线上的片段同时对应图片分析通道（最多前 9 个），所以分析视图里看到的就是
+// 时间线上的片段同时对应图片分析通道（最多前 9 个），所以空间视图里看到的就是
 // 时间线上的素材。每一步可撤销的操作都会自动保存，重新打开应用后恢复。
 //
 // 数据只有一个 clips 数组，每个片段：
@@ -80,7 +80,7 @@ Item {
     property bool frameExportBusy: false
 
     // ── 界面布局 ──
-    property bool analysisView: false      // 预览区显示「分析视图」
+    property bool analysisView: false      // 预览区显示「空间视图」
     // 用户点了顶部栏的「返回」：由外层（图片模块 → 主界面）决定回到哪里
     signal backRequested()
     property bool immersive: false         // 隐藏两侧面板与时间线，让预览区占满
@@ -676,7 +676,7 @@ Item {
     }
 
     // ── 分析通道同步 ──
-    // 时间线上的图片片段依次对应图片分析通道（最多 9 个），供分析视图使用。
+    // 时间线上的图片片段依次对应图片分析通道（最多 9 个），供空间视图使用。
     // 视频片段不占通道。只有片段的文件组成发生变化时才重新打开，
     // 裁剪、调速度等操作不会触发重载。
     function imagePaths() {
@@ -847,7 +847,7 @@ Item {
             }
     }
 
-    // 「图片信息」显示哪一张：分析视图里是当前通道；时间线预览里是播放位置处的图片片段。
+    // 「图片信息」显示哪一张：空间视图里是当前通道；时间线预览里是播放位置处的图片片段。
     // 播放位置在视频片段上或空处时，沿用当前通道（显示上一次看的那张）。
     readonly property int infoSlot: {
         const n = ImageBridge.slotCount
@@ -878,7 +878,7 @@ Item {
         }
     }
     function toggleInspector() { inspectorHidden = !inspectorHidden }
-    // 「图片信息」切换到上一张 / 下一张：分析视图里切换当前通道；时间线预览里跳到对应片段
+    // 「图片信息」切换到上一张 / 下一张：空间视图里切换当前通道；时间线预览里跳到对应片段
     function stepInfoChannel(delta) {
         const n = ImageBridge.slotCount
         if (n === 0) return
@@ -901,7 +901,7 @@ Item {
             }
         }
     }
-    // 进入分析视图时自动切到「图片信息」，回到时间线预览时切回「属性」
+    // 进入空间视图时自动切到「图片信息」，回到时间线预览时切回「属性」
     onAnalysisViewChanged: inspectorTab = analysisView ? "info" : "props"
 
     // 界面设置有变化时也自动保存
@@ -936,7 +936,7 @@ Item {
     }
     Timer { id: noticeTimer; interval: 2600; onTriggered: ed.notice = "" }
     // 在时间线预览下，如果分析通道被其它入口改动（如顶部菜单关闭全部），
-    // 重新与时间线对应；分析视图内的操作（如移除图层）不受影响
+    // 重新与时间线对应；空间视图内的操作（如移除图层）不受影响
     Connections {
         target: ImageBridge
         function onSlotCountChanged() { if (!ed.analysisView) ed._syncSlots() }
@@ -1143,12 +1143,25 @@ Item {
         Row {
             anchors.right: parent.right; anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter; spacing: 8
-            ImageEdButton { objectName: "btnAnalysis"; text: "分析视图"; icon: "analysis"; flat: false
+            ImageEdButton { objectName: "btnAnalysis"; text: "空间视图"; icon: "analysis"; flat: false
                 checked: ed.analysisView
                 onClicked: ed.analysisView = !ed.analysisView }
+            // 导出按钮按当前视图分流：
+            //   · 时间线视图：弹出导出对话框（视频 / GIF 成片）
+            //   · 空间视图（画布布局）：导出组合图片（按图层摆放与裁剪，原始分辨率）
+            //   · 空间视图（网格 / 横排 / 轮播 / auto 布局）：按当前排列拼图导出
             ImageEdButton { objectName: "btnExport"; text: "导出"; icon: "export"; accent: true
                 enabled: ed.editing && ed.clips.length > 0
-                onClicked: ed.exportDialogOpen = true }
+                onClicked: {
+                    if (!ed.analysisView) { ed.exportDialogOpen = true; return }
+                    const host = ed.host
+                    if (!host) return
+                    if (host.layoutMode === "canvas" && host.canvasItem) {
+                        host.canvasItem._export()
+                    } else {
+                        host._exportCompose()
+                    }
+                } }
         }
     }
 

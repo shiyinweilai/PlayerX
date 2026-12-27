@@ -271,6 +271,37 @@ Canvas {
         case "arrowLeft":
             ctx.moveTo(3.2, 8); ctx.lineTo(12.8, 8); ctx.moveTo(6.6, 4.4); ctx.lineTo(3, 8); ctx.lineTo(6.6, 11.6); ctx.stroke()
             break
+        // 图片框 + 加号：画布「添加图片」
+        case "addImage":
+            ctx.rect(2.6, 3.4, 10.8, 9.2); ctx.stroke()
+            ctx.beginPath(); ctx.moveTo(8, 5.6); ctx.lineTo(8, 10.4); ctx.moveTo(5.6, 8); ctx.lineTo(10.4, 8); ctx.stroke()
+            ctx.beginPath(); ctx.moveTo(11.6, 10.4); ctx.lineTo(13.8, 12.6); ctx.stroke()
+            break
+        // 油漆桶：桶身 + 提手 + 右下一滴（组合图空白填充色）
+        case "fill":
+            ctx.save(); ctx.translate(8, 8.6); ctx.rotate(Math.PI / 5)
+            ctx.moveTo(-3.2, -3); ctx.lineTo(3.2, -3); ctx.lineTo(2.7, 4.6); ctx.lineTo(-2.7, 4.6); ctx.closePath(); ctx.stroke()
+            ctx.beginPath(); ctx.moveTo(-2.7, -3); ctx.lineTo(-1.2, -5.9); ctx.lineTo(1.2, -5.9); ctx.stroke()
+            ctx.restore()
+            ctx.beginPath(); ctx.arc(13.2, 12.6, 1.3, 0, P * 2, false); ctx.fill()
+            break
+        // 对齐：左基准线 + 实心方块（画布「排布」）
+        case "alignLeft":
+            ctx.moveTo(3.2, 2.8); ctx.lineTo(3.2, 13.2)
+            ctx.moveTo(1.6, 2.8); ctx.lineTo(4.8, 2.8)
+            ctx.moveTo(1.6, 13.2); ctx.lineTo(4.8, 13.2)
+            ctx.stroke()
+            ctx.beginPath(); ctx.rect(5.6, 4.6, 7.6, 6.8); ctx.fill()
+            break
+        // 马蹄形磁铁（画布吸附，斜放 45°）
+        case "magnet":
+            ctx.save(); ctx.translate(8, 8); ctx.rotate(-Math.PI / 4)
+            ctx.lineWidth = 2.2
+            ctx.beginPath(); ctx.moveTo(-2.2, -5.8); ctx.arc(0, 1.2, 4.4, Math.PI, 0, true); ctx.lineTo(2.2, -5.8); ctx.stroke()
+            ctx.beginPath(); ctx.rect(-3.3, -7.6, 2.2, 1.8); ctx.fill()
+            ctx.beginPath(); ctx.rect(1.1, -7.6, 2.2, 1.8); ctx.fill()
+            ctx.restore()
+            break
         case "clear":
             ctx.moveTo(3.2, 4.6); ctx.lineTo(8.4, 4.6)
             ctx.moveTo(6, 2.6); ctx.lineTo(9.4, 2.6); ctx.lineTo(12.6, 10.4)

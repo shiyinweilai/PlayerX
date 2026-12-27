@@ -1,10 +1,10 @@
-// ImageEditorPreview.qml — 预览区：画面、播放控制，以及「分析视图」的承载位置
+// ImageEditorPreview.qml — 预览区：画面、播放控制，以及「空间视图」的承载位置
 //
 // 画面 = 导出尺寸的画布（黑底或白底）等比放进预览区。片段的画面先等比适配到画布，
 // 再应用片段自己的缩放、位置、旋转、翻转——与导出时的处理顺序一致，预览里看到的
 // 就是导出的效果。
 //
-// 图片片段直接显示图片分析通道里的画面（与分析视图同一份数据，色彩管理一致，
+// 图片片段直接显示图片分析通道里的画面（与空间视图同一份数据，色彩管理一致，
 // 动图会照常播放）；视频片段由视频工具取帧。
 //
 // 选中片段后，可以在画面上按住拖动来移动位置，滚轮缩放；
@@ -28,12 +28,14 @@ Item {
     property var videoImage: undefined
     property int _frameReq: 0
     readonly property real dpr: Math.max(1, Screen.devicePixelRatio)
-    // 分析视图挂在这个区域里
+    // 空间视图挂在这个区域里
     property alias analysisHost: analysisHost
     // 画面是否正好被选中（只有单选时才能在画面上直接调整）
     readonly property bool adjustable: ed.selected === current && ed.selection.length === 1
     // 缩放滚轮的连续操作合并成一步撤销
     property var _wheelBefore: null
+    // 滚轮累积计步：±120 才缩放一档（与空间视图一致，降低灵敏度）
+    property real _wheelAccum: 0
     // 本次按住是否处于「调整所选画面」状态（按下时所显示的片段正好被选中）
     property bool adjusting: false
 
@@ -146,7 +148,7 @@ Item {
         Text {
             anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter
             text: ed.analysisView
-                  ? "分析视图 — " + (ed.host ? ed.host._layoutName() : "")
+                  ? "空间视图 — " + (ed.host ? ed.host._layoutName() : "")
                   : (pv.cur ? "正在预览 — " + pv.cur.name : "预览")
             color: ed.analysisView ? Ed.cText : Ed.cDim
             font.pixelSize: 12
@@ -176,7 +178,7 @@ Item {
                 Text {
                     width: 73; height: parent.height
                     x: 75; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                    text: "分析视图"; font.pixelSize: 11
+                    text: "空间视图"; font.pixelSize: 11
                     color: ed.analysisView ? "#111114" : Ed.cDim
                 }
                 MouseArea {
@@ -210,7 +212,7 @@ Item {
         anchors.left: parent.left; anchors.right: parent.right
         clip: true
 
-        // 分析视图（由外层的图片视图挂进来）
+        // 空间视图（由外层的图片视图挂进来）
         Item { id: analysisHost; anchors.fill: parent; visible: ed.analysisView }
 
         // 画布
@@ -378,9 +380,36 @@ Item {
                 onWheel: (w) => {
                     if (!pv.adjustable) return
                     if (!pv._wheelBefore) pv._wheelBefore = ed._snap()
-                    const k = w.angleDelta.y > 0 ? 1.05 : 1 / 1.05
-                    ed._setClip(pv.current, { scale: Ed.clamp(pv.cur.scale * k, 0.1, 8) })
-                    wheelCommit.restart()
+                    // 与空间视图一致：累积 ±120 才缩放一次（factor 1.1），
+                    // 触控板轻扫不会一次触发多档缩放
+                    pv._wheelAccum += w.angleDelta.y
+                    var dir = 0
+                    if (pv._wheelAccum >= 120)      { dir = 1;  pv._wheelAccum -= 120 }
+                    else if (pv._wheelAccum <= -120) { dir = -1; pv._wheelAccum += 120 }
+                    if (dir !== 0) {
+                        const k = dir > 0 ? 1.1 : 1 / 1.1
+                        ed._setClip(pv.current, { scale: Ed.clamp(pv.cur.scale * k, 0.1, 8) })
+                        wheelCommit.restart()
+                    }
+                }
+            }
+            // 双指捏合缩放所选片段画面（与滚轮同语义；触控板捏合在 macOS 上
+            // 也可能表现为带 angleDelta 的滚轮事件，已由上面的累积逻辑覆盖）。
+            PinchHandler {
+                target: null
+                property real lastScale: 1.0
+                property var before: null
+                onActiveChanged: {
+                    lastScale = 1.0
+                    if (!active && before) { pv._endAdjust(before); before = null }
+                }
+                onScaleChanged: {
+                    if (!pv.adjustable || pv.cur === null) return
+                    var delta = scale / lastScale
+                    if (delta > 0.999 && delta < 1.001) return
+                    lastScale = scale
+                    if (!before) before = ed._snap()
+                    ed._setClip(pv.current, { scale: Ed.clamp(pv.cur.scale * delta, 0.1, 8) })
                 }
             }
             // ── 所选画面的裁剪框 ──

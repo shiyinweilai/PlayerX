@@ -116,7 +116,7 @@ Shortcut {
             for (let i = 0; i < n; ++i) YuvBridge.prevFrame(i)
             return
         }
-        // 图片分析 tab：分析视图的轮播模式下 = 上一张（循环）；其余情况 = 后退一帧
+        // 图片分析 tab：空间视图的轮播模式下 = 上一张（循环）；其余情况 = 后退一帧
         if (root.currentTab === "image" && typeof imageView !== "undefined" && imageView
                 && !imageView.analysisShown) {
             // 素材库的右键菜单开着时，方向键留给菜单自己用
@@ -149,7 +149,7 @@ Shortcut {
             for (let i = 0; i < n; ++i) YuvBridge.nextFrame(i)
             return
         }
-        // 图片分析 tab：分析视图的轮播模式下 = 下一张（循环）；其余情况 = 前进一帧
+        // 图片分析 tab：空间视图的轮播模式下 = 下一张（循环）；其余情况 = 前进一帧
         if (root.currentTab === "image" && typeof imageView !== "undefined" && imageView
                 && !imageView.analysisShown) {
             // 素材库的右键菜单开着时，方向键留给菜单自己用

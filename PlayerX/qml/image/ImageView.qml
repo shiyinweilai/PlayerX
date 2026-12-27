@@ -3,8 +3,9 @@
 // 「开始分析」和「剪辑」已合并为一个剪映式的工作区（ImageEditorView，占满本视图）：
 //   · 左侧素材库就是这里的文件列表（pendingFiles，会自动保存）
 //   · 时间线上的片段依次对应图片分析通道（ImageBridge 的 slot，最多 9 个）
-//   · 预览区切到「分析视图」时，在预览区里显示原来的分析渲染区（imageRenderView）：
-//       网格 / 轮播 / 横排 / 自由画布、逐通道缩放旋转翻转、Alpha 分离、滑动对比等
+//   · 预览区切到「空间视图」时，在预览区里显示原来的分析渲染区（imageRenderView）：
+//       网格 / 轮播 / 横排 / 自由画布、逐通道缩放旋转翻转（滚轮 / 双指捏合）、
+//       Alpha 分离、滑动对比等；工具栏并入剪辑工作区底部的时间线工具栏
 //   · 工作区右侧面板的「属性」页：显示所选素材的基本信息和加入时间线等操作，
 //     以及时间线上所选片段的设置
 //   · 原右侧栏的「图片信息」卡片也在工作区右侧面板里（「图片信息」页）。
@@ -46,11 +47,11 @@ Item {
 
     // ── 滑动对比模式 ──
     property bool sliderCompareActive: false
-    // 画布模式当前选中的图层 index（-1 = 无选中，底部按钮作用于全部图层）
+    // 画布模式当前选中的图层 index（-1 = 无选中）
     property int canvasSelectedIndex: -1
-    // 画布视图的实例（自由画布模式下存在）。底部栏按钮通过它把每一步操作记入撤销历史。
+    // 画布视图的实例（自由画布模式下存在）。供顶栏「导出」按钮直接调用画布导出。
     property var canvasItem: null
-    // 预览区是否正显示「分析视图」（且时间线上有素材）。分析渲染区只在此时显示。
+    // 预览区是否正显示「空间视图」（且时间线上有素材）。分析渲染区只在此时显示。
     readonly property bool analysisShown: editor.analysisView && ImageBridge.slotCount > 0
     // 工作区的预览区放大（隐藏工作区自己的面板；左侧导航栏不受影响）
     readonly property bool immersive: editor.immersive
@@ -145,46 +146,6 @@ Item {
         if (!imageView._slotHasAlpha(slot)) return
         var s = Object.assign({}, imageView._alphaSlots)
         if (s[slot]) delete s[slot]; else s[slot] = true
-        imageView._alphaSlots = s
-        imageView._alphaVer++
-    }
-    // 底部总控：是否存在任意含 alpha 的通道（决定按钮显隐）
-    function _anySlotHasAlpha() {
-        const _ = globalVer
-        for (let i = 0; i < ImageBridge.slotCount; ++i)
-            if (imageView._slotHasAlpha(i)) return true
-        return false
-    }
-    // 底部总控：是否所有含 alpha 的通道都已开启 Alpha 视图
-    function _allAlphaOn() {
-        const _ = globalVer
-        const __ = _alphaVer
-        let has = false
-        for (let i = 0; i < ImageBridge.slotCount; ++i) {
-            if (!imageView._slotHasAlpha(i)) continue
-            has = true
-            if (!imageView._slotAlphaView(i)) return false
-        }
-        return has
-    }
-    // 底部总控：所有含 alpha 的通道统一切换（与同排 xxxAll 语义一致）。
-    // 若当前已全部开启则全部关闭，否则把所有含 alpha 的通道都打开。
-    function _toggleAllAlpha() {
-        const _ = globalVer
-        const __ = _alphaVer
-        const n = ImageBridge.slotCount
-        let has = false, allOn = true
-        for (let i = 0; i < n; ++i) {
-            if (!imageView._slotHasAlpha(i)) continue
-            has = true
-            if (!imageView._slotAlphaView(i)) allOn = false
-        }
-        if (!has) return
-        var s = Object.assign({}, imageView._alphaSlots)
-        for (let i = 0; i < n; ++i) {
-            if (!imageView._slotHasAlpha(i)) continue
-            if (allOn) delete s[i]; else s[i] = true
-        }
         imageView._alphaSlots = s
         imageView._alphaVer++
     }
@@ -366,13 +327,13 @@ Item {
         onBackRequested: imageView.backToHome()
     }
 
-    // 分析渲染区（时间线上有素材、预览区切到「分析视图」时显示）
+    // 分析渲染区（时间线上有素材、预览区切到「空间视图」时显示）
     // ═════════════════════════════════════════════════════════════════════
     Item {
         id: imageRenderView
         objectName: "analysisView"
-        // 分析视图：挂到剪辑工作区预览区的位置上（见下方 Component.onCompleted），
-        // 只有预览区切到「分析视图」时才显示
+        // 空间视图：挂到剪辑工作区预览区的位置上（见下方 Component.onCompleted），
+        // 只有预览区切到「空间视图」时才显示
         anchors.fill: parent
         visible: imageView.analysisShown
 
@@ -380,7 +341,7 @@ Item {
         Item {
             id: mainDisplay
             anchors.left: parent.left; anchors.right: parent.right
-            anchors.top: parent.top; anchors.bottom: bottomBar.top
+            anchors.top: parent.top; anchors.bottom: parent.bottom
             clip: true
 
             Rectangle { anchors.fill: parent; color: "#0a0a0e" }
@@ -484,6 +445,26 @@ Item {
                                 imageView._panBy(imageView.effectiveSlot, mouse.x - lastX, mouse.y - lastY)
                                 lastX = mouse.x; lastY = mouse.y
                             }
+                        }
+                    }
+
+                    // ── 双指捏合缩放（以捏合中心为锚）──
+                    // scale 是手势内累计比例，先换算成相对上次的增量再缩放
+                    PinchHandler {
+                        target: null
+                        property real lastScale: 1.0
+                        onActiveChanged: {
+                            lastScale = 1.0
+                            if (!active) imageView._wheelAccum = 0
+                        }
+                        onScaleChanged: {
+                            if (!imageView.slotActive) return
+                            var delta = scale / lastScale
+                            if (delta > 0.999 && delta < 1.001) return
+                            lastScale = scale
+                            imageView._pinchZoom(imageView.effectiveSlot, delta,
+                                                 centroid.position.x, centroid.position.y,
+                                                 singleRoot.width, singleRoot.height)
                         }
                     }
 
@@ -947,12 +928,27 @@ Item {
                                     lastX = mouse.x; lastY = mouse.y
                                     cursorShape = Qt.ClosedHandCursor
                                 }
-                                onReleased: { cursorShape = Qt.ArrowCursor }
+                                onReleased: { cursorShape: Qt.ArrowCursor }
                                 onPositionChanged: function(mouse) {
                                     if (pressed) {
                                         imageView._panBy(index, mouse.x - lastX, mouse.y - lastY)
                                         lastX = mouse.x; lastY = mouse.y
                                     }
+                                }
+                            }
+
+                            // ── 双指捏合缩放（以捏合中心为锚）──
+                            PinchHandler {
+                                target: null
+                                property real lastScale: 1.0
+                                onActiveChanged: lastScale = 1.0
+                                onScaleChanged: {
+                                    var delta = scale / lastScale
+                                    if (delta > 0.999 && delta < 1.001) return
+                                    lastScale = scale
+                                    imageView._pinchZoom(index, delta,
+                                                         centroid.position.x, centroid.position.y,
+                                                         width, height)
                                 }
                             }
                         }
@@ -1065,12 +1061,27 @@ Item {
                                         lastX = mouse.x; lastY = mouse.y
                                         cursorShape = Qt.ClosedHandCursor
                                     }
-                                    onReleased: { cursorShape = Qt.ArrowCursor }
+                                    onReleased: { cursorShape: Qt.ArrowCursor }
                                     onPositionChanged: function(mouse) {
                                         if (pressed) {
                                             imageView._panBy(hCell.index, mouse.x - lastX, mouse.y - lastY)
                                             lastX = mouse.x; lastY = mouse.y
                                         }
+                                    }
+                                }
+
+                                // 双指捏合缩放（以捏合中心为锚）
+                                PinchHandler {
+                                    target: null
+                                    property real lastScale: 1.0
+                                    onActiveChanged: lastScale = 1.0
+                                    onScaleChanged: {
+                                        var delta = scale / lastScale
+                                        if (delta > 0.999 && delta < 1.001) return
+                                        lastScale = scale
+                                        imageView._pinchZoom(hCell.index, delta,
+                                                             centroid.position.x, centroid.position.y,
+                                                             width, height)
                                     }
                                 }
                             }
@@ -1146,12 +1157,27 @@ Item {
                             lastX = mouse.x; lastY = mouse.y
                             cursorShape = Qt.ClosedHandCursor
                         }
-                        onReleased: { cursorShape = Qt.ArrowCursor }
+                        onReleased: { cursorShape: Qt.ArrowCursor }
                         onPositionChanged: function(mouse) {
                             if (pressed) {
                                 imageView._panBy(0, mouse.x - lastX, mouse.y - lastY)
                                 lastX = mouse.x; lastY = mouse.y
                             }
+                        }
+                    }
+
+                    // ── 双指捏合缩放（以捏合中心为锚）──
+                    PinchHandler {
+                        target: null
+                        property real lastScale: 1.0
+                        onActiveChanged: lastScale = 1.0
+                        onScaleChanged: {
+                            var delta = scale / lastScale
+                            if (delta > 0.999 && delta < 1.001) return
+                            lastScale = scale
+                            imageView._pinchZoom(0, delta,
+                                                 centroid.position.x, centroid.position.y,
+                                                 width, height)
                         }
                     }
 
@@ -1221,176 +1247,6 @@ Item {
             }
         }
 
-        // ── 底部全局总控栏 ──
-        Rectangle {
-            id: bottomBar
-            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-            height: 36; color: "#8018181c"
-
-            RowLayout {
-                anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 4
-
-                Item { Layout.fillWidth: true }
-
-                // ── 全局操作按钮组（同时控制所有通道）──
-                Row {
-                    spacing: 2; Layout.alignment: Qt.AlignVCenter
-
-                    // 放大（所有通道）
-                    Rectangle { width: 28; height: 22; radius: 3; color: aZoomInMa.containsMouse ? "#803a3a3d" : "#80252528"
-                        border.color: "#803a3a44"; border.width: 1
-                        Text { anchors.centerIn: parent; text: "+"; color: "#ccc"; font.pixelSize: 14 }
-                        MouseArea { id: aZoomInMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView._zoomInAll() } }
-                    // 缩小（所有通道）
-                    Rectangle { width: 28; height: 22; radius: 3; color: aZoomOutMa.containsMouse ? "#803a3a3d" : "#80252528"
-                        border.color: "#803a3a44"; border.width: 1
-                        Text { anchors.centerIn: parent; text: "−"; color: "#ccc"; font.pixelSize: 14 }
-                        MouseArea { id: aZoomOutMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView._zoomOutAll() } }
-                    // 重置（⊙原点，所有通道，风格对齐 YuvWindow）
-                    Rectangle { width: 28; height: 22; radius: 3; color: aResetMa.containsMouse ? "#803a3a3d" : "#80252528"
-                        border.color: "#803a3a44"; border.width: 1
-                        Text { anchors.centerIn: parent; text: "⊙"; color: "#ccc"; font.pixelSize: 13 }
-                        MouseArea { id: aResetMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView._zoomResetAll() } }
-                    // 分隔
-                    Rectangle { width: 1; height: 14; color: "#33ffffff"; anchors.verticalCenter: parent.verticalCenter }
-                    // 顺时针旋转（所有通道）
-                    Rectangle { width: 28; height: 22; radius: 3; color: aRotCwMa.containsMouse ? "#803a3a3d" : "#80252528"
-                        border.color: "#803a3a44"; border.width: 1
-                        Text { anchors.centerIn: parent; text: "⟳"; color: "#ccc"; font.pixelSize: 13 }
-                        MouseArea { id: aRotCwMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView._rotateCWAll() } }
-                    // 逆时针旋转（所有通道）
-                    Rectangle { width: 28; height: 22; radius: 3; color: aRotCcwMa.containsMouse ? "#803a3a3d" : "#80252528"
-                        border.color: "#803a3a44"; border.width: 1
-                        Text { anchors.centerIn: parent; text: "⟲"; color: "#ccc"; font.pixelSize: 13 }
-                        MouseArea { id: aRotCcwMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView._rotateCCWAll() } }
-                    // 分隔
-                    Rectangle { width: 1; height: 14; color: "#33ffffff"; anchors.verticalCenter: parent.verticalCenter }
-                    // 水平翻转（所有通道）
-                    Rectangle { width: 28; height: 22; radius: 3; color: aFlipHMa.containsMouse ? "#803a3a3d" : "#80252528"
-                        border.color: "#803a3a44"; border.width: 1
-                        Text { anchors.centerIn: parent; text: "⇄"; color: "#ccc"; font.pixelSize: 12 }
-                        MouseArea { id: aFlipHMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView._flipHAll() } }
-                    // 垂直翻转（所有通道）
-                    Rectangle { width: 28; height: 22; radius: 3
-                        color: aFlipVMa.containsMouse ? "#803a3a3d" : "#80252528"
-                        border.color: "#803a3a44"; border.width: 1
-                        Text { anchors.centerIn: parent; text: "⇅"; color: "#ccc"; font.pixelSize: 12 }
-                        MouseArea { id: aFlipVMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView._flipVAll() } }
-                    // 分隔
-                    Rectangle {
-                        visible: imageView._anySlotHasAlpha()
-                        width: 1; height: 14; color: "#33ffffff"; anchors.verticalCenter: parent.verticalCenter
-                    }
-                    // 底部总控：一键切换所有含 alpha 的通道（与同排 xxxAll 语义一致）。
-                    // 状态取「是否全部已开启」；各通道内嵌工具栏的 ◐/◑ 仍各自独立控制。
-                    Rectangle {
-                        visible: imageView._anySlotHasAlpha()
-                        width: 62; height: 22; radius: 3
-                        color: imageView._allAlphaOn()
-                               ? "#802a5fc0"
-                               : (alphaViewMa.containsMouse ? "#803a3a3d" : "#80252528")
-                        border.color: imageView._allAlphaOn() ? "#7eb0ff" : "#803a3a44"; border.width: 1
-                        Text {
-                            anchors.centerIn: parent
-                            text: imageView._allAlphaOn() ? "◐ Alpha" : "◑ Alpha"
-                            color: imageView._allAlphaOn() ? "#fff" : "#e8c84a"
-                            font.pixelSize: 11
-                        }
-                        ToolTip.visible: alphaViewMa.containsMouse
-                        ToolTip.delay: 400
-                        ToolTip.text: imageView._allAlphaOn()
-                                      ? "当前所有含 Alpha 的通道都在看 Alpha，点击返回原图"
-                                      : "查看所有含 Alpha 通道的 Alpha（白=不透明，黑=透明）"
-                        MouseArea {
-                            id: alphaViewMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView._toggleAllAlpha()
-                        }
-                    }
-
-                    // ── 轮播切换（仅轮播模式显示，放在底部栏避免与顶部路径信息条冲突）──
-                    Rectangle {
-                        visible: imageView.layoutMode === "carousel" && ImageBridge.slotCount > 1
-                        width: 1; height: 14; color: "#33ffffff"; anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Row {
-                        visible: imageView.layoutMode === "carousel" && ImageBridge.slotCount > 1
-                        spacing: 2; anchors.verticalCenter: parent.verticalCenter
-
-                        Rectangle { width: 22; height: 22; radius: 3
-                            color: carPrevMa.containsMouse ? "#803a3a3d" : "#80252528"
-                            border.color: "#803a3a44"; border.width: 1
-                            Text { anchors.centerIn: parent; text: "‹"; color: "#ccc"; font.pixelSize: 14 }
-                            MouseArea { id: carPrevMa; anchors.fill: parent; hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: imageView.carouselIndex =
-                                    (imageView.carouselIndex - 1 + ImageBridge.slotCount) % ImageBridge.slotCount } }
-                        Text {
-                            width: 34; height: 22; verticalAlignment: Text.AlignVCenter
-                            horizontalAlignment: Text.AlignHCenter
-                            text: {
-                                const _ = imageView.globalVer
-                                return (imageView.carouselIndex + 1) + "/" + ImageBridge.slotCount
-                            }
-                            color: "#a8d8ff"; font.pixelSize: 11
-                        }
-                        Rectangle { width: 22; height: 22; radius: 3
-                            color: carNextMa.containsMouse ? "#803a3a3d" : "#80252528"
-                            border.color: "#803a3a44"; border.width: 1
-                            Text { anchors.centerIn: parent; text: "›"; color: "#ccc"; font.pixelSize: 14 }
-                            MouseArea { id: carNextMa; anchors.fill: parent; hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: imageView.carouselIndex =
-                                    (imageView.carouselIndex + 1) % ImageBridge.slotCount } }
-                    }
-                }
-
-                // 清空按钮
-                Row {
-                    spacing: 6; Layout.alignment: Qt.AlignVCenter; Layout.leftMargin: 12
-
-                    // 滑动对比切换按钮（仅 2 路时显示，等价于快捷键 B）
-                    Rectangle {
-                        visible: ImageBridge.slotCount === 2
-                        width: 72; height: 22; radius: 3
-                        color: imageView.sliderCompareActive
-                               ? "#802a5fc0"
-                               : (sliderCmpMa.containsMouse ? "#803a3a3d" : "#80252528")
-                        border.color: "#803a3a44"; border.width: 1
-                        Text {
-                            anchors.centerIn: parent
-                            text: imageView.sliderCompareActive ? "退出 ⇆" : "⇆ 滑动"
-                            color: "#fff"; font.pixelSize: 11
-                        }
-                        MouseArea {
-                            id: sliderCmpMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: imageView.sliderCompareActive = !imageView.sliderCompareActive
-                        }
-                    }
-
-                    Rectangle {
-                        width: 76; height: 22; radius: 3
-                        color: clearMa.containsMouse ? "#803a5fc0" : "#802a5fc0"
-                        border.color: "#803a3a44"; border.width: 1
-                        Text { anchors.centerIn: parent; text: "返回预览"; color: "#fff"; font.pixelSize: 11 }
-                        MouseArea {
-                            id: clearMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            // 回到时间线预览。时间线上的片段仍然对应着分析通道，这里不关闭它们
-                            onClicked: {
-                                imageView.sliderCompareActive = false
-                                editor.analysisView = false
-                            }
-                        }
-                    }
-                }
-            }
-        }
 
         // ── 缩放倍数悬浮提示 ──────────────────────────────────────────
         // 位置：画面区内嵌、左上角信息条下方（不占顶部、不遮挡底部工具栏）。
@@ -1428,7 +1284,7 @@ Item {
         }
 
         // ── 播放/浏览过程中拖拽新图 ──────────────────────────────────
-        // 覆盖整个分析视图的 DropArea：拖进来的文件导入素材库并加入时间线。
+        // 覆盖整个空间视图的 DropArea：拖进来的文件导入素材库并加入时间线。
         // 悬停提示走内嵌半透明 overlay，不占顶部、不加按钮。
         DropArea {
             id: renderDropArea
@@ -1437,7 +1293,7 @@ Item {
             onExited: imageView._renderDragHovering = false
             onDropped: (drop) => {
                 imageView._renderDragHovering = false; drop.accepted = true
-                // 拖到分析视图里的素材：导入素材库，并加到时间线上
+                // 拖到空间视图里的素材：导入素材库，并加到时间线上
                 var items = (drop.urls && drop.urls.length > 0) ? drop.urls
                           : String(drop.text || "").split("\n")
                 var added = imageView._importPaths(items)
@@ -1640,47 +1496,26 @@ Item {
     function _flipH(slot) { imageView._ensureTransform(slot); var t = imageView._transforms[slot]; imageView._setTransform(slot, "flipH", !t.flipH) }
     function _flipV(slot) { imageView._ensureTransform(slot); var t = imageView._transforms[slot]; imageView._setTransform(slot, "flipV", !t.flipV) }
 
-    // ── 全局操作（同时控制所有通道）──
-    // 画布模式下 _transforms 不被消费，改由 ImageCanvas 的图层几何承接，
-    // 保证底部栏按钮在所有布局下都起效。
-    function _canvasMode() { return imageView.layoutMode === "canvas" }
-    // 画布模式：优先作用于选中图层；无选中时作用于全部（与"总控"语义一致）
-    function _canvasTarget() { return imageView.canvasSelectedIndex }
-    // 画布模式下执行一步操作，并记入撤销历史（非画布模式没有历史，直接执行）
-    function _canvasStep(label, op) {
-        var cv = imageView.canvasItem
-        if (cv) cv._beginStep(label)
-        op()
-        if (cv) cv._endStep()
+    // ── 捏合缩放（双指缩放统一入口）────────────────────────────
+    // PinchHandler 的 scale 是「本次手势内」的累计比例（从 1.0 起），
+    // 调用方先换算成相邻两次事件间的增量再传入；这里以捏合中心为锚实时缩放。
+    // macOS 触控板的双指捏合由系统转为带 angleDelta 的滚轮事件，
+    // 走上面各组件的 onWheel（±120 累积），与鼠标滚轮一致。
+    function _pinchZoom(slot, delta, px, py, refW, refH) {
+        var t = imageView._getTransform(slot)
+        var ns = Math.max(0.1, Math.min(8.0, t.scale * delta))
+        if (Math.abs(t.scale - ns) < 1e-6) return
+        if (refW <= 0 || refH <= 0) return
+        var k = ns / t.scale
+        // 锚点（捏合中心）相对当前画面中心的屏幕偏移；缩放后中心平移
+        // ax*(1-k)，让锚点下方的内容留在手指下面不动。
+        var ax = px - refW / 2 - t.panX
+        var ay = py - refH / 2 - t.panY
+        imageView._setTransform(slot, "panX", t.panX + ax * (1 - k))
+        imageView._setTransform(slot, "panY", t.panY + ay * (1 - k))
+        imageView._setTransform(slot, "scale", ns)
     }
-    function _zoomInAll()  {
-        if (imageView._canvasMode()) { _canvasStep("放大", function() { ImageCanvas.scaleLayer(imageView._canvasTarget(), 1.25) }); return }
-        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomIn(i)
-    }
-    function _zoomOutAll() {
-        if (imageView._canvasMode()) { _canvasStep("缩小", function() { ImageCanvas.scaleLayer(imageView._canvasTarget(), 1 / 1.25) }); return }
-        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomOut(i)
-    }
-    function _zoomResetAll() {
-        if (imageView._canvasMode()) { _canvasStep("重置", function() { ImageCanvas.resetLayer(imageView._canvasTarget()) }); return }
-        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomReset(i)
-    }
-    function _rotateCWAll()  {
-        if (imageView._canvasMode()) { _canvasStep("旋转", function() { ImageCanvas.rotateLayer(imageView._canvasTarget(), 90) }); return }
-        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._rotateCW(i)
-    }
-    function _rotateCCWAll() {
-        if (imageView._canvasMode()) { _canvasStep("旋转", function() { ImageCanvas.rotateLayer(imageView._canvasTarget(), -90) }); return }
-        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._rotateCCW(i)
-    }
-    function _flipHAll() {
-        if (imageView._canvasMode()) { _canvasStep("水平翻转", function() { ImageCanvas.flipLayer(imageView._canvasTarget(), true) }); return }
-        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._flipH(i)
-    }
-    function _flipVAll() {
-        if (imageView._canvasMode()) { _canvasStep("垂直翻转", function() { ImageCanvas.flipLayer(imageView._canvasTarget(), false) }); return }
-        for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._flipV(i)
-    }
+
 
     // ── 变换版本号（驱动 QML 绑定刷新）──
     property int _transformVer: 0
@@ -1853,6 +1688,10 @@ Item {
         if (path.length > 0) {
             imageView._lastExportPath = path
             imageView.exportStatus = ""
+            // 复用画布导出的居中大提示（黑白卡片），让顶栏触发拼图导出也有可见反馈
+            imageView.canvasExportFinished(true, path,
+                "组合图已导出",
+                Math.round(result.width) + " × " + Math.round(result.height) + " px")
         } else {
             imageView.exportStatus = "导出失败"
         }
