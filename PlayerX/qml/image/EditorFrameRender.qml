@@ -1,0 +1,155 @@
+// EditorFrameRender.qml — 把成片画面的某一刻渲染成图片（「导出当前画面为图片」用）
+//
+// 按导出尺寸搭一个离屏画面：背景色 + 当前片段的画面（等比适配后应用片段的缩放、位置、
+// 旋转、翻转、裁剪）+ 这一刻显示的文字。排版与预览区、视频导出完全一致，所以导出的图片
+// 就是成片在这一刻的样子。
+//
+// 裁剪的做法与预览区相同：画面本身不变，在它上面盖四块背景色的遮罩，盖住裁剪框之外的部分。
+//
+// 放在窗口可见范围之外，只在导出时使用。
+import QtQuick
+import PlayerX.ImageTools 1.0
+import "ImageEd.js" as Ed
+
+Item {
+    id: fr
+
+    clip: true
+    readonly property real dpr: Math.max(1, Screen.devicePixelRatio)
+    // 取视频帧用的请求号：从一个较大的数开始，避免和预览区的请求号撞上
+    property int frameReq: 1000000
+    property var pendingDone: null
+    // 这一刻显示的片段
+    property var currentClip: null
+
+    // 把播放位置 playhead 处的画面渲染成图片，保存到下载文件夹；结束后调用 done(ok, path)
+    function setup(c, playhead, done) {
+        pendingDone = done
+        currentClip = c
+        bgRect.color = ed.exportBg === "white" ? "#ffffff" : "#000000"
+        textsRepeater.sync(playhead)
+        if (!c.isVideo) {
+            // 图片：直接用分析通道里解码好的原始画面
+            let img
+            for (let s = 0; s < ImageBridge.slotCount; ++s)
+                if (ImageBridge.filePath(s) === c.path) { img = ImageBridge.image(s); break }
+            if (img === undefined) { pendingDone = null; done(false, ""); return }
+            pic.sourceImage = img
+            finish()
+            return
+        }
+        // 视频：按导出尺寸（乘以屏幕像素比，保证清晰）取一帧
+        const local = playhead - ed.clipStart(ed.clipIndexAt(playhead))
+        fr.frameReq++
+        ed.mediaEngine.requestFrame(fr.frameReq, c.path,
+                                    Math.min(c.tout - 0.1, c.tin + local * (c.speed || 1)),
+                                    Math.round(fr.width * dpr), Math.round(fr.height * dpr), false)
+    }
+
+    function finish() {
+        const done = pendingDone
+        pendingDone = null
+        if (!done) return
+        // 等排版完成后抓取。抓取结果按屏幕像素比放大，这里按比例缩小，得到导出尺寸的图片
+        Qt.callLater(function() {
+            grabToImage(function(r) {
+                const path = Fs.downloadsDir() + "/PlayerX_frame_"
+                             + Qt.formatDateTime(new Date(), "yyyyMMdd_HHmmss") + ".png"
+                const ok = r.saveToFile(Fs.toFileUrls([path])[0])
+                done(ok, ok ? path : "")
+            }, Qt.size(fr.width / dpr, fr.height / dpr))
+        })
+    }
+
+    Connections {
+        target: ed.mediaEngine
+        function onFrameReady(requestId, image) {
+            if (requestId !== fr.frameReq || fr.pendingDone === null) return
+            pic.sourceImage = image
+            fr.finish()
+        }
+    }
+
+    Rectangle { id: bgRect; anchors.fill: parent }
+
+    // 片段画面在画面上的位置与大小（等比适配、居中；未旋转时的尺寸）
+    readonly property rect fitRect: {
+        const c = currentClip
+        if (!c || !(c.width > 0) || !(c.height > 0)) return Qt.rect(0, 0, width, height)
+        const f = Ed.fitSize(c.width, c.height, width, height)
+        return Qt.rect((width - f.w) / 2, (height - f.h) / 2, f.w, f.h)
+    }
+    ImageDisplayItem {
+        id: pic
+        // 拿到画面时才赋值，不赋空值
+        property var sourceImage: undefined
+        onSourceImageChanged: if (sourceImage !== undefined) image = sourceImage
+        Component.onCompleted: if (sourceImage !== undefined) image = sourceImage
+        x: fr.fitRect.x; y: fr.fitRect.y
+        width: Math.max(1, fr.fitRect.width); height: Math.max(1, fr.fitRect.height)
+        fillBox: true; contentW: width; contentH: height
+        imgScale: fr.currentClip ? fr.currentClip.scale : 1
+        panX: fr.currentClip ? fr.currentClip.posX * fr.width : 0
+        panY: fr.currentClip ? fr.currentClip.posY * fr.height : 0
+        imgRotation: fr.currentClip ? fr.currentClip.rotation : 0
+        flipH: fr.currentClip && fr.currentClip.flipH === true
+        flipV: fr.currentClip && fr.currentClip.flipV === true
+    }
+
+    // 画面经缩放、位移后的大小（未旋转时的尺寸）
+    readonly property real shownW: pic.width * (fr.currentClip ? fr.currentClip.scale : 1)
+    readonly property real shownH: pic.height * (fr.currentClip ? fr.currentClip.scale : 1)
+    // 画面在离屏画面上的位置与大小（旋转 90° / 270° 时宽高互换）
+    readonly property rect shownRect: {
+        const cx = pic.x + pic.width / 2 + pic.panX
+        const cy = pic.y + pic.height / 2 + pic.panY
+        const rot = fr.currentClip ? (((Math.round(fr.currentClip.rotation) % 360) + 360) % 360) : 0
+        const w = (rot === 90 || rot === 270) ? shownH : shownW
+        const h = (rot === 90 || rot === 270) ? shownW : shownH
+        return Qt.rect(cx - w / 2, cy - h / 2, w, h)
+    }
+    readonly property rect cropRect: {
+        const r = shownRect
+        const k = fr.currentClip ? Ed.cropOnScreen(fr.currentClip) : ({ cropL: 0, cropT: 0, cropR: 0, cropB: 0 })
+        return Qt.rect(r.x + r.width * k.cropL, r.y + r.height * k.cropT,
+                       r.width * (1 - k.cropL - k.cropR), r.height * (1 - k.cropT - k.cropB))
+    }
+    // 裁剪框之外的四块遮罩（背景色）
+    Repeater {
+        model: fr.currentClip && Ed.isCropped(fr.currentClip) ? 4 : 0
+        Rectangle {
+            required property int index
+            readonly property rect r: fr.shownRect
+            readonly property rect k: fr.cropRect
+            color: bgRect.color
+            // 0 = 上方，1 = 下方：横跨整个画面宽度；2 = 左侧，3 = 右侧：从裁剪框的边到画面的边
+            x: index === 3 ? k.x + k.width : r.x
+            y: index === 0 ? r.y : (index === 1 ? k.y + k.height : k.y)
+            width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
+            height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
+            visible: width > 0 && height > 0
+        }
+    }
+
+    // 这一刻显示的文字
+    Repeater {
+        id: textsRepeater
+        model: ed.texts.length
+        function sync(playhead) {
+            for (let i = 0; i < count; ++i) {
+                const item = itemAt(i)
+                if (item) item.shown = playhead >= item.td.start - 0.0005 && playhead < item.td.start + item.td.dur - 0.0005
+            }
+        }
+        EditorTextLayer {
+            required property int index
+            readonly property var td: ed.texts[index] || null
+            property bool shown: false
+            visible: shown && td !== null
+            t: td
+            canvasW: fr.width
+            canvasH: fr.height
+            exportH: fr.height
+        }
+    }
+}

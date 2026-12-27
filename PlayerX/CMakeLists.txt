@@ -118,6 +118,7 @@ src/image/ImageDisplayItem.cpp
 src/image/ImageSliderCompareItem.cpp
 src/image/ImageComposeBridge.cpp
 src/image/ImageCanvasBridge.cpp
+src/image/MediaEditBridge.cpp
     # 码流分析工具（独立模块，依赖 RBDemuxer 复用做预扫描）
     # P1 块级分析：H.264 复用 FFmpeg 原生 enc_params side data（无需打补丁），
     #   HEVC 走 CTU 降级；见 src/stream/RBBlockAnalyzer.h 顶部说明。
@@ -251,6 +252,18 @@ qt_add_qml_module(PlayerX
         qml/image/ExportResultToast.qml
         qml/image/ImageComposeExportPanel.qml
         qml/image/ImageCanvasView.qml
+        # 图片剪辑工作区（剪映式：素材库 + 预览 + 属性面板 + 时间线）
+        qml/image/ImageEditorView.qml
+        qml/image/ImageEditorLibrary.qml
+        qml/image/ImageEditorPreview.qml
+        qml/image/ImageEditorInspector.qml
+        qml/image/ImageEditorTimeline.qml
+        qml/image/ImageEdButton.qml
+        qml/image/ImageEdIcon.qml
+        qml/image/ImageEdSlider.qml
+        qml/image/EditorTextLayer.qml
+        qml/image/EditorFrameRender.qml
+        qml/image/ImageEd.js
         qml/playback/QuickUploadOverwriteDialog.qml
         qml/FileDialogs.qml
         qml/playback/GlobalShortcuts.qml

@@ -116,7 +116,7 @@ ApplicationWindow {
     property url tutorialUrl: "https://iwiki.woa.com/p/4020492089"
 
     // ─── 左侧主导航当前选中的 Tab ──────────────────────────────────────
-    // 取值：home(首页) / play(播放) / yuv(YUV 分析) / image(图片分析) / stream(码流分析)
+    // 取值：home(首页) / play(播放对比) / yuv(YUV 分析) / image(剪辑，独立界面) / stream(码流分析)
     // 默认停留在「播放」tab，与旧版主界面行为一致；设置入口保留在顶栏菜单。
     // 各内容区（refSidebar/videoArea/csvBottomBar/yuvView/imageView/homeView/streamView）
     // 以及底部工具栏（footer topBar）都据此决定是否显示，逻辑互不侵入。
@@ -129,12 +129,12 @@ ApplicationWindow {
         // 已在播放中则保持用户当前侧栏状态不变（由 fileCount 跃迁逻辑管理）。
         if (root.currentTab === "play" && Engine.fileCount <= 0)
             root.rightSidebarOpen = true
-        // 其他模块（YUV/图片/码流）：未加载内容时右侧栏默认收起，不继承
+        // 其他模块（YUV/码流）：未加载内容时右侧栏默认收起，不继承
         // 播放 tab 空态展开的快捷键速查状态。已有的 slotCount===0 自动收起
         // 只在 slotCount "变化"时触发，切 tab 时 slotCount 早已是 0，不会
         // 触发，因此这里必须补一次显式收起。
+        // 图片分析模块不使用这个右侧栏（「图片信息」在它自己的右侧面板里），不参与。
         if ((root.currentTab === "yuv" && YuvBridge.slotCount === 0)
-                || (root.currentTab === "image" && ImageBridge.slotCount === 0)
                 || (root.currentTab === "stream" && StreamBridge.slotCount === 0))
             root.rightSidebarOpen = false
         // 切到 YUV tab 时同步右侧栏状态到 YuvBridge
@@ -166,14 +166,17 @@ ApplicationWindow {
     //   · 播放 tab 加载了视频
     //   · YUV tab 已加载文件（render 阶段）—— setup 阶段（参数输入）不沉浸，
     //     保留左侧导航栏方便用户在 tab 间顺畅切换
-    //   · 图片分析 tab
     //   · 码流分析 tab
-    // 退出方式：播放 tab 用底部"×关闭"清空视频；YUV / 图片 / 码流分析 tab 用"← 返回"。
+    // 图片分析 tab 不进入沉浸模式：它是一个完整的剪辑工作区，左侧导航栏始终可见，
+    // 时间线上有没有片段都可以直接切到其它模块。
+    // 退出方式：播放 tab 用底部"×关闭"清空视频；YUV / 码流分析 tab 用"← 返回"。
+    //   · 剪辑（图片分析模块）：它是一个独立界面，进入后占满整个窗口，
+    //     用界面里的「返回」按钮回到主界面
     readonly property bool immersive:
         (root.currentTab === "play" && Engine.fileCount > 0)
         || (root.currentTab === "yuv" && YuvBridge.slotCount > 0)
-        || (root.currentTab === "image" && ImageBridge.slotCount > 0)
         || (root.currentTab === "stream" && StreamBridge.slotCount > 0)
+        || (root.currentTab === "image")
 
     // ─── 系统菜单栏（macOS 全局菜单 / Windows 窗口菜单） ──────────────────
     // 仅作为系统级入口，与现有 ToolBar 上的"打开 ▾ / ⚙ 设置 ▾"按钮共存。
@@ -2287,7 +2290,7 @@ ApplicationWindow {
     }
 
     // ─── 右侧栏（标题栏按钮控制，按 currentTab 路由内容） ─────────
-    // 每个模块的右侧栏内容不同：yuv → 直方图统计；image → 图片信息；play → 视频信息（画面靠拢 / 导出对比视频归入顶部「播放对比」菜单）；
+    // 每个模块的右侧栏内容不同：yuv → 直方图统计；image → 无（「图片信息」已并入图片剪辑工作区自己的右侧面板）；play → 视频信息（画面靠拢 / 导出对比视频归入顶部「播放对比」菜单）；
     // stream → 码流分析（占位）；home → 空（隐藏）。
     Loader {
         id: rightSidebarLoader
@@ -2303,9 +2306,7 @@ ApplicationWindow {
             // contentItem.bottom（已自动避开 footer TopBar 44px），无需再加 44。
             // · play：videoArea 延伸到 contentItem.bottom（footer 顶部），无内嵌控制条，bottomMargin=0
             // · yuv：YUV 视频区内嵌控制条 36px 高，需避开
-            // · image：图片渲染区底部控制条 36px 高，需避开
             if (root.currentTab === "yuv") return 36
-            if (root.currentTab === "image") return 36
             // stream：StreamView 底部有 36px 全局总控栏（进度条+播放按钮），需避开
             if (root.currentTab === "stream") return 36
             return 0
@@ -2319,7 +2320,6 @@ ApplicationWindow {
         z: 200
         sourceComponent: {
             if (root.currentTab === "yuv") return yuvStatsPanelComp
-            if (root.currentTab === "image") return imageInfoCardComp
             if (root.currentTab === "play") return playComparePanelComp
             if (root.currentTab === "stream") return streamPanelComp
             return null
@@ -2337,16 +2337,15 @@ ApplicationWindow {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: {
             if (root.currentTab === "yuv") return 36
-            if (root.currentTab === "image") return 36
             if (root.currentTab === "stream") return 36
             return 0
         }
         width: root.streamSidebarEffectiveW
         z: 199
         visible: root.rightSidebarOpen
+                 && root.currentTab !== "image"
                  && !((root.currentTab === "stream" && root.streamSidebarFloating)
-                      || (root.currentTab === "yuv" && root.yuvSidebarFloating)
-                      || (root.currentTab === "image" && root.imageSidebarFloating))
+                      || (root.currentTab === "yuv" && root.yuvSidebarFloating))
         acceptedButtons: Qt.NoButton  // 不拦截任何点击，透传给下方
         onWheel: function(wheel) {
             // 消费滚轮事件，阻止穿透到 ImageView
@@ -2370,12 +2369,10 @@ ApplicationWindow {
         // 命中区中心与 sidebar 左边缘对齐
         x: rightSidebarLoader.x - 3
         width: 6
-        visible: (root.currentTab === "stream" || root.currentTab === "yuv"
-                  || root.currentTab === "image")
+        visible: (root.currentTab === "stream" || root.currentTab === "yuv")
                  && root.rightSidebarOpen
                  && !(root.currentTab === "stream" ? root.streamSidebarFloating
-                     : root.currentTab === "yuv" ? root.yuvSidebarFloating
-                                                 : root.imageSidebarFloating)
+                                                  : root.yuvSidebarFloating)
         z: 201
         color: streamSidebarSplitterMA.pressed
                ? "#42A5FF"
@@ -2443,16 +2440,12 @@ ApplicationWindow {
                 const clamped = Math.max(root.streamSidebarMinW, Math.min(maxW, nw))
                 if (root.currentTab === "yuv")
                     root.yuvSidebarUserWidth = clamped
-                else if (root.currentTab === "image")
-                    root.imageSidebarUserWidth = clamped
                 else
                     root.streamSidebarUserWidth = clamped
             }
             onDoubleClicked: {
                 if (root.currentTab === "yuv")
                     root.yuvSidebarUserWidth = 320
-                else if (root.currentTab === "image")
-                    root.imageSidebarUserWidth = 320
                 else
                     root.streamSidebarUserWidth = 320
             }
@@ -2465,17 +2458,6 @@ ApplicationWindow {
         YuvStatsPanel {
             floating: root.yuvSidebarFloating
             onFloatingChanged: root.yuvSidebarFloating = floating
-        }
-    }
-
-    // ── 图片信息面板 ────────────────────────────────────────
-    Component {
-        id: imageInfoCardComp
-        ImageInfoCard {
-            slot: (typeof imageViewComp !== "undefined" && imageViewComp.effectiveSlot !== undefined)
-                  ? imageViewComp.effectiveSlot : 0
-            floating: root.imageSidebarFloating
-            onFloatingChanged: root.imageSidebarFloating = floating
         }
     }
 
@@ -2829,21 +2811,18 @@ Component {
     // floating=false 时为腾位栏，StreamView 右缘左移 streamSidebarUserWidth 让出空间。
     property bool streamSidebarFloating: false
     property bool yuvSidebarFloating: false
-    property bool imageSidebarFloating: false
     // ── 播放对比右侧栏（快捷键速查 / 视频信息）──
     //   floating=false（默认，挤占模式）：videoArea/csvBottomBar 右缘让出侧栏宽度；
     //   floating=true（悬浮模式）：侧栏浮在画面上层，画面铺满整行（旧行为）。
     property bool playSidebarFloating: false
-    // ── 右侧栏宽度（stream / yuv / image 腾位时画面右缘锚到侧栏左缘）────────
+    // ── 右侧栏宽度（stream / yuv 腾位时画面右缘锚到侧栏左缘）────────
     property int streamSidebarUserWidth: 320
     property int yuvSidebarUserWidth: 320
-    property int imageSidebarUserWidth: 320
     readonly property int streamSidebarMinW: 260
     readonly property int streamSidebarMaxW: 640
     readonly property int streamSidebarEffectiveW: {
         if (root.currentTab === "stream") return root.streamSidebarUserWidth
         if (root.currentTab === "yuv") return root.yuvSidebarUserWidth
-        if (root.currentTab === "image") return root.imageSidebarUserWidth
         return 320
     }
     Component {
@@ -3133,22 +3112,7 @@ Component {
             root._prevStreamSlots = StreamBridge.slotCount
         }
     }
-    // ── ImageBridge 同上：图片全关时收起右侧信息卡片；
-    //    开始分析（0→N）时展开。──
-    property int _prevImageSlots: 0
-    Connections {
-        target: ImageBridge
-        function onSlotCountChanged() {
-            if (root.currentTab === "image") {
-                if (ImageBridge.slotCount === 0 && root.rightSidebarOpen)
-                    root.rightSidebarOpen = false
-                else if (ImageBridge.slotCount > 0 && root._prevImageSlots <= 0
-                         && !root.rightSidebarOpen)
-                    root.rightSidebarOpen = true
-            }
-            root._prevImageSlots = ImageBridge.slotCount
-        }
-    }
+    // 图片分析模块不再使用这里的右侧栏：图片通道数量变化时不改动右侧栏的开关状态。
 
     // ── YUV 分析视图：外层 host 用 rightMargin 腾位（与 StreamView 相同）──
     // 不要用 anchors.right: sidebar.left 的三元锚点，Qt 里动态换 AnchorLine 经常不重算宽度。
@@ -3170,10 +3134,11 @@ Component {
     }
 
     // ══════════════ 左侧主导航栏 ══════════════
-    // 常驻最左，纵向排列 4 个功能 Tab：首页 / 播放 / YUV 分析 / 码流分析。
+    // 常驻最左，纵向排列 5 个功能 Tab：首页 / 播放对比 / YUV 分析 / 剪辑 / 码流分析。
     // 设置入口保留在顶栏菜单（settingsTopMenu），不占用导航位。
     // 内容区（videoArea/refSidebar/homeView/yuvView/streamView）均通过
     // anchors 避开本栏；本栏 z 高于内容区，确保永不遮挡。
+    // 剪辑是独立界面（进入后占满整个窗口、本栏隐藏），用界面里的「返回」回到主界面。
     LeftNavBar {
         id: leftNavBar
         root: root
@@ -3215,21 +3180,18 @@ Component {
         onSwitchTab: function(tab) { root.currentTab = tab }
     }
 
-    // ══════════════ 图片分析视图（拆分至 ImageView.qml） ══════════════
-    // 仿 YuvSetupView / StreamView 的两阶段锚点策略：
-    //   · setup 阶段（slotCount === 0）→ 让出左侧导航栏
-    //   · render 阶段（slotCount > 0） → 铺满整个 contentItem（沉浸满屏）
+    // ════════════ 图片分析模块（拆分至 ImageView.qml） ══════════════
+    // 剪辑（图片分析模块）是一个独立界面：进入后占满整个 contentItem，
+    // 左侧导航栏隐藏；界面里的「返回」按钮回到主界面。
+    // 它不使用主界面的右侧栏，「图片信息」在自己的右侧面板里。
     ImageView {
         id: imageViewComp
-        anchors.left: (ImageBridge.slotCount > 0) ? parent.left : leftNavBar.right
+        anchors.left: parent.left
         anchors.right: parent.right
-        // 挤占模式（默认）且侧栏打开时，画面右缘让出侧栏宽度；悬浮模式下铺满整行
-        anchors.rightMargin: (root.currentTab === "image" && root.rightSidebarOpen
-                              && !root.imageSidebarFloating)
-                             ? root.imageSidebarUserWidth : 0
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         visible: root.currentTab === "image"
+        onBackToHome: root.currentTab = "home"
         // 自由画布导出结果：在屏幕正中央弹出大号提示（右下角小浮层太不显眼，
         // 用户反馈"根本注意不到"）。成功显示文件名与导出尺寸，失败显示原因；
         // 提示整体为黑白配色。

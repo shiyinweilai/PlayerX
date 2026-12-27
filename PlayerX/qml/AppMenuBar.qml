@@ -922,10 +922,10 @@ MenuBar {
     // ═══ 图片分析（模块打开入口 + 设置）══════════════
     DarkMenu {
         id: imageMenu
-        title: qsTr("图片分析")
+        title: qsTr("剪辑")
         // 打开图片文件
         DarkMenuItem {
-            text: qsTr("打开图片文件…")
+            text: qsTr("打开图片 / 视频文件…")
             onTriggered: root.openImageFileDialog()
         }
         // 打开文件夹并递归扫描图片

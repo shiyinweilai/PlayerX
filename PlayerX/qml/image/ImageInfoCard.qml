@@ -13,11 +13,14 @@ Rectangle {
     id: panel
     // floating=false（默认，挤占/腾位模式）：整栏铺满侧栏区域，左侧 1px 分隔线；
     // floating=true（悬浮模式）：半透明圆角卡片浮于画面上层（对齐 YuvStatsPanel）。
-    color: panel.floating ? "transparent" : "#121417"
+    color: (panel.floating || panel.embedded) ? "transparent" : "#121417"
     anchors.fill: parent
 
     property bool floating: false
     function toggleFloating() { panel.floating = !panel.floating }
+    // 嵌入模式：放在图片剪辑工作区右侧面板的「图片信息」页里。
+    // 面板自己有标题栏和通道切换，所以这里不再画背景、分隔线和标题行。
+    property bool embedded: false
 
     property int slot: 0
     property int ver: 0
@@ -42,7 +45,7 @@ Rectangle {
 
     // 挤占模式：左侧 1px 分隔线
     Rectangle {
-        visible: !panel.floating
+        visible: !panel.floating && !panel.embedded
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
@@ -122,8 +125,9 @@ Rectangle {
             width: parent.width
             spacing: 0
 
-            // ── 标题栏 ──
+            // ── 标题栏（嵌入模式下由外层面板显示标题与通道）──
             RowLayout {
+                visible: !panel.embedded
                 Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12
                 Layout.topMargin: 12; Layout.bottomMargin: 8; spacing: 8
                 Rectangle { Layout.preferredWidth: 3; Layout.preferredHeight: 16; radius: 1; color: "#5b8def" }
@@ -188,7 +192,7 @@ Rectangle {
                     { label: "分辨率",   value: (Number(info.width) > 0 && Number(info.height) > 0)
                                          ? (info.width + " × " + info.height) : "—",
                       highlight: false },
-                    { label: "像素数",   value: Number(info.pixelCount) > 0 ? info.pixelCount.toLocaleString() : "—",
+                    { label: "像素数",   value: Number(info.pixelCount) > 0 ? _formatCount(Number(info.pixelCount)) : "—",
                       highlight: false },
                     { label: "宽高比",   value: info.aspectRatio || "—", highlight: false },
                     { label: "格式",     value: info.formatLong || info.format || "—", highlight: false },
@@ -497,6 +501,11 @@ Rectangle {
             text: value; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight
             color: valueColor
         }
+    }
+
+    // 带千分位的整数（toLocaleString 在这里会把大数显示成科学计数法）
+    function _formatCount(n) {
+        return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
     }
 
     function _formatFileSize(bytes) {

@@ -274,6 +274,36 @@ int ImageBridge::addFiles(const QVariantList& files) {
     return added;
 }
 
+// 在指定位置插入一个文件，其后的通道依次后移。用于把被移除的图片恢复到原位
+// （撤销删除），不必重新打开整组图片。返回是否成功。
+bool ImageBridge::insertFile(int slot, const QString& path) {
+    if (slot < 0 || slot > m_slotCount || m_slotCount >= MaxSlots) return false;
+
+    QString p = path;
+    if (p.startsWith("file://")) {
+        p = QUrl(p).toLocalFile();
+    }
+    p = p.replace('\\', '/');
+    if (p.isEmpty()) return false;
+
+    // 先加载到列表末尾，再把后面的通道依次后移，腾出位置
+    const int last = m_slotCount;
+    if (!loadIntoSlot(last, p)) return false;
+    Slot fresh = std::move(m_slots[last]);
+    clearSlot(m_slots[last]);
+    for (int i = last; i > slot; --i) {
+        m_slots[i] = std::move(m_slots[i - 1]);
+        m_animAccum[i] = m_animAccum[i - 1];
+    }
+    m_slots[slot] = std::move(fresh);
+    m_animAccum[slot] = 0;
+    ++m_slotCount;
+    resetAnimTimer();
+    emit fileOpened(slot);
+    emit slotCountChanged();
+    return true;
+}
+
 void ImageBridge::closeSlot(int slot) {
     if (slot < 0 || slot >= MaxSlots) return;
     if (!m_slots[slot].inUse) return;
@@ -458,7 +488,56 @@ QImage ImageBridge::alphaImage(int slot) const {
     return out;
 }
 
-// ── 动图播放控制 ──────────────────────────────────────────────────
+// ── 缩略图 ────────────────────────────────────────────────────────────
+QImage ImageBridge::thumbnail(const QString& path, int maxSize) {
+    maxSize = std::clamp(maxSize, 32, 2048);
+    // 键里带上文件的大小与修改时间：同名文件被替换后不会一直显示旧缩略图
+    const QFileInfo fi(path);
+    const QString key = QStringLiteral("%1|%2|%3")
+                            .arg(maxSize).arg(fi.size()).arg(fi.lastModified().toMSecsSinceEpoch())
+                        + QLatin1Char('|') + path;
+    const auto it = m_thumbCache.constFind(key);
+    if (it != m_thumbCache.constEnd()) return it.value();
+
+    // 该文件已经载入某个通道：直接用通道里的当前帧，不必再解码一次
+    for (int i = 0; i < m_slotCount; ++i) {
+        if (m_slots[i].inUse && m_slots[i].path == path && !m_slots[i].img.isNull()) {
+            const QImage img = m_slots[i].img.scaled(maxSize, maxSize, Qt::KeepAspectRatio,
+                                                     Qt::SmoothTransformation);
+            if (m_thumbCache.size() > 300) m_thumbCache.clear();
+            m_thumbCache.insert(key, img);
+            return img;
+        }
+    }
+
+    QImage img;
+    if (rb::rbIsAvifFile(path)) {
+        img = normalizeColorSpace(rb::rbDecodeAvif(path));
+    } else {
+        QImageReader reader(path);
+        reader.setAutoDetectImageFormat(true);
+        reader.setAutoTransform(true);
+        const QSize s = reader.size();
+        if (s.isValid() && (s.width() > maxSize || s.height() > maxSize))
+            reader.setScaledSize(s.scaled(maxSize, maxSize, Qt::KeepAspectRatio));
+        img = reader.read();
+        if (!img.isNull()) img = normalizeColorSpace(img);
+    }
+    // 长边仍然超出的（AVIF 解码器不支持按尺寸读取）：再缩小一次
+    if (!img.isNull() && (img.width() > maxSize || img.height() > maxSize))
+        img = img.scaled(maxSize, maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    // 读取失败的（文件不存在、格式不支持）给一张 1 × 1 的透明图：
+    // 界面在「没有缩略图」时要给显示组件赋一个有效的空画面，而不是空值
+    if (img.isNull()) {
+        img = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+    }
+    if (m_thumbCache.size() > 300) m_thumbCache.clear();
+    m_thumbCache.insert(key, img);
+    return img;
+}
+
+// ── 动图播放控制 ─────────────────────────────────────────────────────
 bool ImageBridge::isAnimation(int slot) const {
     return hasFile(slot) && m_slots[slot].animFrames.size() > 1;
 }

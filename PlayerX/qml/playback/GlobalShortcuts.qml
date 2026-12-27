@@ -47,6 +47,12 @@ Shortcut {
             streamViewComp.togglePlay()
             return
         }
+        // 图片分析 tab：空格 = 剪辑工作区的播放 / 暂停
+        if (root.currentTab === "image" && typeof imageView !== "undefined" && imageView) {
+            // 素材库的右键菜单开着时，按键留给菜单自己用
+            if (!imageView.editorView.libraryPanel.menuOpen) imageView.editorView.togglePlay()
+            return
+        }
         Engine.togglePause()
     }
 }
@@ -110,6 +116,13 @@ Shortcut {
             for (let i = 0; i < n; ++i) YuvBridge.prevFrame(i)
             return
         }
+        // 图片分析 tab：分析视图的轮播模式下 = 上一张（循环）；其余情况 = 后退一帧
+        if (root.currentTab === "image" && typeof imageView !== "undefined" && imageView
+                && !imageView.analysisShown) {
+            // 素材库的右键菜单开着时，方向键留给菜单自己用
+            if (!imageView.editorView.libraryPanel.menuOpen) imageView.editorView.step(-1)
+            return
+        }
         // 图片分析 tab + 轮播模式：左键 = 上一张（循环）
         if (root.currentTab === "image" && imageView.layoutMode === "carousel") {
             const n = ImageBridge.slotCount
@@ -134,6 +147,13 @@ Shortcut {
         if (root.currentTab === "yuv") {
             const n = YuvBridge.slotCount
             for (let i = 0; i < n; ++i) YuvBridge.nextFrame(i)
+            return
+        }
+        // 图片分析 tab：分析视图的轮播模式下 = 下一张（循环）；其余情况 = 前进一帧
+        if (root.currentTab === "image" && typeof imageView !== "undefined" && imageView
+                && !imageView.analysisShown) {
+            // 素材库的右键菜单开着时，方向键留给菜单自己用
+            if (!imageView.editorView.libraryPanel.menuOpen) imageView.editorView.step(1)
             return
         }
         // 图片分析 tab + 轮播模式：右键 = 下一张（循环）

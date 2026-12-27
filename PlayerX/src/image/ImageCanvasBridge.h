@@ -7,6 +7,12 @@
 //   · LayerAlignment：6 种对齐 + 间距分布；
 //   · LayerDistances：拖拽时显示到画布/邻近图层的像素间距。
 //
+// 图层数据模型：x/y/w/h 是「裁剪框」，始终正置（画布坐标方向），即图层在画布上
+// 的可见范围；rotation（90° 整数倍）与 flipH/flipV 只作用于框内的图片内容，绕
+// 图片中心变换；图片中心 = 裁剪框中心 + (contentOX, contentOY)，contentW/H 为
+// 图片内容（未旋转）的尺寸。因此选中框、手柄、命中检测、对齐、吸附都可以直接
+// 以裁剪框为准，旋转过的图层也不例外。
+//
 // 职责边界：本类只持有「图层几何 + 画布尺寸」的纯数据与算法，不碰
 // ImageBridge 的解码/解析能力，也不触达其它模块。图片像素由 QML 通过
 // ImageBridge.image(slot) 取得；导出时由 QML 传入 image 列表，本类按图层
@@ -81,7 +87,8 @@ public:
     Q_INVOKABLE QVariantMap layerAt(int index) const;
     // 内容绘制尺寸（不依赖 revision，供 delegate 独立刷新）
     Q_INVOKABLE QVariantMap contentSize(int index) const;
-    // 内容相对裁剪框左上角的偏移（裁剪时保证图片在画布上绝对不动）。
+    // 图片中心相对裁剪框中心的偏移 {x, y}（画布坐标方向，不随旋转 / 翻转）。
+    // 裁剪时它反向补偿框中心的位移，保证图片在画布上绝对不动。
     // 只依赖 revision，与 contentVersion 无关，裁剪不会触发重取图 / 重缩放。
     Q_INVOKABLE QVariantMap contentOffset(int index) const;
     // 把图层坐标钳在画布内（画布即视口，不允许拖出边界）

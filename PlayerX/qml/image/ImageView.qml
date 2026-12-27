@@ -1,13 +1,15 @@
-// ImageView.qml — 图片分析视图（仿 StreamView / YuvSetupView 的两阶段结构）
+// ImageView.qml — 图片分析模块的主视图
 //
-// 阶段切换：
-//   - setup 阶段：ImageBridge.slotCount === 0
-//       · 让出左侧导航栏
-//       · 显示「文件列表 + 添加/清空 + 当前选中文件信息」+「▶ 开始分析」按钮
-//   - render 阶段：ImageBridge.slotCount > 0
-//       · 沉浸满屏
-//       · 顶部图片信息条 / 中部图片显示区 / 底部全局总控栏
-//       · 2 路时支持滑动对比模式
+// 「开始分析」和「剪辑」已合并为一个剪映式的工作区（ImageEditorView，占满本视图）：
+//   · 左侧素材库就是这里的文件列表（pendingFiles，会自动保存）
+//   · 时间线上的片段依次对应图片分析通道（ImageBridge 的 slot，最多 9 个）
+//   · 预览区切到「分析视图」时，在预览区里显示原来的分析渲染区（imageRenderView）：
+//       网格 / 轮播 / 横排 / 自由画布、逐通道缩放旋转翻转、Alpha 分离、滑动对比等
+//   · 工作区右侧面板的「属性」页：显示所选素材的基本信息和加入时间线等操作，
+//     以及时间线上所选片段的设置
+//   · 原右侧栏的「图片信息」卡片也在工作区右侧面板里（「图片信息」页）。
+//     本模块是一个独立界面：进入后占满整个窗口、隐藏左侧导航栏，
+//     用工作区里的「返回」按钮回到主界面；不使用主界面的右侧栏
 
 import QtQuick
 import QtQuick.Controls
@@ -20,6 +22,8 @@ Item {
     id: imageView
     property int currentSlot: 0
     signal switchTab(string tab)
+    // 剪辑界面里点了「返回」：回到主界面
+    signal backToHome()
     // 自由画布导出结束：ok 是否成功、path 保存路径、message 可直接展示的文字、
     // sizeText 导出尺寸（如 "640 × 1706"）
     signal canvasExportFinished(bool ok, string path, string message, string sizeText)
@@ -44,6 +48,16 @@ Item {
     property bool sliderCompareActive: false
     // 画布模式当前选中的图层 index（-1 = 无选中，底部按钮作用于全部图层）
     property int canvasSelectedIndex: -1
+    // 画布视图的实例（自由画布模式下存在）。底部栏按钮通过它把每一步操作记入撤销历史。
+    property var canvasItem: null
+    // 预览区是否正显示「分析视图」（且时间线上有素材）。分析渲染区只在此时显示。
+    readonly property bool analysisShown: editor.analysisView && ImageBridge.slotCount > 0
+    // 工作区的预览区放大（隐藏工作区自己的面板；左侧导航栏不受影响）
+    readonly property bool immersive: editor.immersive
+    // 剪辑工作区（供主界面与全局快捷键调用播放、逐帧等操作）
+    property alias editorView: editor
+    // 素材库的排序菜单（供剪辑工作区打开）
+    property alias sortMenuPopup: sortMenu
     property real splitRatio: 0.5
 
     // ── 内嵌信息条显隐（C 快捷键切换，默认显示）──
@@ -210,11 +224,15 @@ Item {
             imageView._batchProbe()
             imageView._onFileSelected(0)
             imageView._selectedFiles = ({})
-            imageView._selectedFiles[ordered[0]] = true
+            imageView._selectedFiles[saved[0]] = true
             imageView._anchorIndex = 0
             imageView._selectAllChecked = false
         }
         imageView._pendingLoaded = true
+        // 自动保存的时间线里可能用到素材库以外的文件，补进素材库
+        editor.ensureLibrary()
+        // 分析渲染区挂到工作区的预览区里
+        imageRenderView.parent = editor.previewPanel.analysisHost
     }
 
     onPendingFilesChanged: {
@@ -247,488 +265,116 @@ Item {
     // ═════════════════════════════════════════════════════════════════════
     // SETUP 阶段（slotCount === 0）
     // ═════════════════════════════════════════════════════════════════════
-    Item {
-        id: imageSetupView
-        anchors.fill: parent
-        visible: ImageBridge.slotCount === 0
-
-        // 全局兜底：点击任意非交互区域都取消选中（对齐 Windows 文件夹行为）。
-        // z=-1 作为 imageSetupView 最底层子项，所有卡片、按钮、文件行都是
-        // 它的上层兄弟，点到它们时事件被正常消费；只有落到真正空白处的
-        // 点击才穿透到这里。ListView 是 Flickable 会吞空白点击，另在其内部
-        // 用 indexAt 做精确判断，见 blankListMa。
-        MouseArea {
-            z: -1
-            anchors.fill: parent
-            onClicked: imageView._clearSelection()
+    Menu {
+        id: sortMenu
+        width: 160
+        background: Rectangle {
+            implicitWidth: 160; implicitHeight: 32
+            color: "#cc1a1a1f"; border.color: "#33ffffff"; border.width: 1; radius: 6
         }
+        topPadding: 6; bottomPadding: 6; leftPadding: 4; rightPadding: 4; spacing: 0
 
-        Menu {
-            id: sortMenu
-            width: 160
-            background: Rectangle {
-                implicitWidth: 160; implicitHeight: 32
-                color: "#cc1a1a1f"; border.color: "#33ffffff"; border.width: 1; radius: 6
-            }
-            topPadding: 6; bottomPadding: 6; leftPadding: 4; rightPadding: 4; spacing: 0
-
-            MenuItem {
-                text: "时间 ↓（最新在前）"
-                height: 28
-                onTriggered: imageView._sortFiles("default")
-                contentItem: Text { text: parent.text; color: imageView._sortMode === "default" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
-            }
-            MenuItem {
-                text: "修改时间 ↓（新→旧）"
-                height: 28
-                onTriggered: imageView._sortFiles("modified_desc")
-                contentItem: Text { text: parent.text; color: imageView._sortMode === "modified_desc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
-            }
-            MenuItem {
-                text: "修改时间 ↑（旧→新）"
-                height: 28
-                onTriggered: imageView._sortFiles("modified_asc")
-                contentItem: Text { text: parent.text; color: imageView._sortMode === "modified_asc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
-            }
-            MenuSeparator { height: 1; topPadding: 4; bottomPadding: 4
-                contentItem: Rectangle { color: "#33ffffff"; implicitHeight: 1 }
-                background: Rectangle { color: "transparent" }
-            }
-            MenuItem {
-                text: "名称 ↑ (A→Z)"
-                height: 28
-                onTriggered: imageView._sortFiles("name_asc")
-                contentItem: Text { text: parent.text; color: imageView._sortMode === "name_asc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
-            }
-            MenuItem {
-                text: "名称 ↓ (Z→A)"
-                height: 28
-                onTriggered: imageView._sortFiles("name_desc")
-                contentItem: Text { text: parent.text; color: imageView._sortMode === "name_desc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
-            }
-            MenuSeparator { height: 1; topPadding: 4; bottomPadding: 4
-                contentItem: Rectangle { color: "#33ffffff"; implicitHeight: 1 }
-                background: Rectangle { color: "transparent" }
-            }
-            MenuItem {
-                text: "大小 ↓ (大→小)"
-                height: 28
-                onTriggered: imageView._sortFiles("size_desc")
-                contentItem: Text { text: parent.text; color: imageView._sortMode === "size_desc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
-            }
-            MenuItem {
-                text: "大小 ↑ (小→大)"
-                height: 28
-                onTriggered: imageView._sortFiles("size_asc")
-                contentItem: Text { text: parent.text; color: imageView._sortMode === "size_asc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
-            }
-            MenuSeparator { height: 1; topPadding: 4; bottomPadding: 4
-                contentItem: Rectangle { color: "#33ffffff"; implicitHeight: 1 }
-                background: Rectangle { color: "transparent" }
-            }
-            MenuItem {
-                text: "分辨率 ↓ (高→低)"
-                height: 28
-                onTriggered: imageView._sortFiles("resolution_desc")
-                contentItem: Text { text: parent.text; color: imageView._sortMode === "resolution_desc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
-            }
-            MenuItem {
-                text: "分辨率 ↑ (低→高)"
-                height: 28
-                onTriggered: imageView._sortFiles("resolution_asc")
-                contentItem: Text { text: parent.text; color: imageView._sortMode === "resolution_asc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
-            }
+        MenuItem {
+            text: "时间 ↓（最新在前）"
+            height: 28
+            onTriggered: imageView._sortFiles("default")
+            contentItem: Text { text: parent.text; color: imageView._sortMode === "default" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+            background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
         }
-
-        // ── 主区：左侧文件列表 + 右侧文件信息面板 ──
-        RowLayout {
-            anchors.top: parent.top; anchors.bottom: parent.bottom
-            anchors.left: parent.left; anchors.right: parent.right
-            anchors.topMargin: 24; anchors.bottomMargin: 24
-            anchors.leftMargin: 24; anchors.rightMargin: 24
-            spacing: 16
-
-            // 左：文件列表卡片
-            Rectangle {
-                Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 400
-                radius: 10
-                color: imageView._dragHovering ? "#1a1a22" : "#16161b"
-                border.color: imageView._dragHovering ? "#3a78c8" : "#2a2e33"
-                border.width: imageView._dragHovering ? 2 : 1
-                Behavior on border.color { ColorAnimation { duration: 120 } }
-                Behavior on color { ColorAnimation { duration: 120 } }
-
-                ColumnLayout {
-                    anchors.fill: parent; anchors.margins: 0; spacing: 0
-
-                    // ── 卡片头部操作栏 ──
-                    RowLayout {
-                        Layout.fillWidth: true; Layout.preferredHeight: 44
-                        Layout.leftMargin: 12; Layout.rightMargin: 8; spacing: 8
-
-                        // 操作栏空白区点击同样取消选中（z=-1 在按钮之下）
-                        MouseArea { z: -1; anchors.fill: parent; onClicked: imageView._clearSelection() }
-
-                        Rectangle {
-                            width: 100; height: 28; radius: 6
-                            color: startHeadMa.containsMouse ? "#3d7adf" : "#2a5fc0"
-                            Text { anchors.centerIn: parent; text: "开始分析"; color: "#fff"; font.pixelSize: 12; font.bold: true }
-                            MouseArea {
-                                id: startHeadMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: imageView._startAnalysis()
-                            }
-                        }
-                        Text {
-                            visible: imageView._selectedCount() > 0
-                            text: "已选 " + imageView._selectedCount() + " 个"
-                            color: "#6a6f76"; font.pixelSize: 11
-                        }
-
-                        // 顶部中间提示：按住 Ctrl / Shift 可多选（显眼黄色高亮）
-                        Item {
-                            Layout.fillWidth: true
-                            Text {
-                                anchors.centerIn: parent
-                                visible: imageView.pendingFiles.length > 0
-                                text: "按住 Ctrl / Shift 可选择多个文件"
-                                color: "#f0b429"
-                                font.pixelSize: 13
-                                font.bold: true
-                            }
-                        }
-
-                        StreamFlatButton { text: imageView._sortLabel() + " ▾"; enabled: imageView.pendingFiles.length > 0; onClicked: sortMenu.open() }
-                        StreamFlatButton { text: "+ 添加"; onClicked: imageView._openFile() }
-                        StreamFlatButton { text: "+ 文件夹"; onClicked: imageView._openFolder() }
-                        StreamFlatButton {
-                            text: "清空"
-                            bgNormal: "#807a2e2e"; bgHover: "#809c3c3c"; bgDown: "#80b84848"; textColor: "#f5c6c6"
-                            enabled: imageView.pendingFiles.length > 0
-                            onClicked: {
-                                imageView.pendingFiles = []
-                                imageView.pendingSelectedIndex = -1
-                                imageView.pendingStatus = ""
-                                imageView._selectedFiles = ({})
-                                imageView._selectAllChecked = false
-                                imageView._anchorIndex = -1
-                            }
-                        }
-                    }
-
-                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#2a2e33" }
-
-                    ListView {
-                        id: fileListView
-                        Layout.fillWidth: true; Layout.fillHeight: true; Layout.margins: 8
-                        clip: true; model: imageView.pendingFiles
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                        // 点击文件行以外的空白 → 取消选中。
-                        // ListView 是 Flickable，空白区点击会被 viewport 吃掉，
-                        // 所以这一层放在 delegate 之上（z 高），用 indexAt 精确
-                        // 判断：落在文件行内则 mouse.accepted=false 让事件穿透给
-                        // 该行的 rowMa（保持选中/多选逻辑）；行外空白直接取消选中。
-                        MouseArea {
-                            id: blankListMa
-                            z: 10
-                            width: fileListView.width
-                            height: fileListView.height
-                            y: fileListView.contentY
-                            // 允许在 onClicked 里设 mouse.accepted=false 后，把
-                            // click 传给位置重叠、z 更低的 rowMa（文件行内点击）。
-                            propagateComposedEvents: true
-                            onClicked: function(mouse) {
-                                // MouseArea 自身 y=contentY，已是内容坐标系；
-                                // indexAt 要的也是内容坐标，直接传 mouse.x/y。
-                                const i = fileListView.indexAt(mouse.x, mouse.y)
-                                if (i >= 0) { mouse.accepted = false; return }
-                                imageView._clearSelection()
-                            }
-                        }
-
-                        delegate: Rectangle {
-                            required property int index
-                            required property string modelData
-                            width: ListView.view.width; height: 36; radius: 3
-                            color: imageView._selectedFiles[modelData] ? "#2a3a55" : (rowMa.containsMouse ? "#1e1e24" : "transparent")
-                            border.color: imageView._selectedFiles[modelData] ? "#3a78c8" : "transparent"
-                            border.width: 1
-                            RowLayout {
-                                z: 1; anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 10; spacing: 10
-                                Text { text: String.fromCharCode(0x2460 + index); color: "#9aa0a6"; font.pixelSize: 12; Layout.preferredWidth: 20 }
-                                Text { text: imageView._fileBasename(modelData); color: "#e8e8ec"; font.pixelSize: 13; Layout.fillWidth: true; elide: Text.ElideMiddle }
-                                Text { text: imageView._fileDir(modelData); color: "#6a6f76"; font.pixelSize: 10; Layout.maximumWidth: 200; elide: Text.ElideLeft }
-                                Text {
-                                    text: {
-                                        var info = imageView._probeCache[modelData]
-                                        if (info && info.fileSize > 0) return imageView._formatFileSize(info.fileSize)
-                                        return "—"
-                                    }
-                                    color: "#6a6f76"; font.pixelSize: 10; Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight
-                                }
-                                Text {
-                                    text: {
-                                        var info = imageView._probeCache[modelData]
-                                        if (info && info.fileModified) return info.fileModified
-                                        return "—"
-                                    }
-                                    color: "#6a6f76"; font.pixelSize: 10; Layout.preferredWidth: 140
-                                }
-                                Rectangle {
-                                    Layout.preferredWidth: 22; Layout.preferredHeight: 22; radius: 3
-                                    color: revealFileMa.containsMouse ? "#803a3a44" : "transparent"
-                                    Canvas {
-                                        anchors.centerIn: parent; width: 14; height: 14
-                                        onPaint: {
-                                            var ctx = getContext("2d"); ctx.reset()
-                                            ctx.strokeStyle = revealFileMa.containsMouse ? "#e8e8ec" : "#9aa0a6"; ctx.lineWidth = 1.3; ctx.fillStyle = "transparent"
-                                            ctx.beginPath(); ctx.moveTo(1, 4); ctx.lineTo(5, 4); ctx.lineTo(6.5, 5.5); ctx.lineTo(13, 5.5); ctx.lineTo(13, 12); ctx.lineTo(1, 12); ctx.closePath(); ctx.stroke()
-                                        }
-                                    }
-                                    MouseArea { id: revealFileMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Fs.revealInFileManager(modelData) }
-                                }
-                                Rectangle {
-                                    Layout.preferredWidth: 22; Layout.preferredHeight: 22; radius: 3
-                                    color: delFileMa.containsMouse ? "#80b84848" : "transparent"
-                                    Text { anchors.centerIn: parent; text: "×"; color: delFileMa.containsMouse ? "#fff" : "#9aa0a6"; font.pixelSize: 14 }
-                                    MouseArea {
-                                        id: delFileMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            var arr = imageView.pendingFiles.slice()
-                                            const removedPath = arr[index]
-                                            arr.splice(index, 1)
-                                            imageView.pendingFiles = arr
-                                            if (imageView.pendingSelectedIndex >= arr.length)
-                                                imageView.pendingSelectedIndex = arr.length - 1
-                                            if (removedPath && imageView._probeCache[removedPath])
-                                                delete imageView._probeCache[removedPath]
-                                            if (removedPath && imageView._selectedFiles[removedPath]) {
-                                                var s = Object.assign({}, imageView._selectedFiles)
-                                                delete s[removedPath]
-                                                imageView._selectedFiles = s
-                                                imageView._selectAllChecked = imageView._isAllSelected()
-                                            }
-                                            if (imageView.pendingSelectedIndex >= 0)
-                                                imageView._onFileSelected(imageView.pendingSelectedIndex)
-                                        }
-                                    }
-                                }
-                            }
-                            MouseArea { id: rowMa; anchors.fill: parent; hoverEnabled: true; onClicked: (mouse) => imageView._onFileClicked(index, mouse.modifiers) }
-                        }
-
-                        Text {
-                            Layout.alignment: Qt.AlignHCenter
-                            visible: imageView.pendingFiles.length === 0
-                            text: "拖拽图片到此处，或点右上「+ 添加」选择图片文件"
-                            color: "#6a6f76"; font.pixelSize: 12
-                        }
-                    }
-
-                    DropArea {
-                        id: fileDropArea
-                        anchors.fill: parent
-                        onEntered: (drag) => { imageView._dragHovering = true; drag.accepted = true }
-                        onExited: imageView._dragHovering = false
-                        onDropped: (drop) => {
-                            imageView._dragHovering = false; drop.accepted = true
-                            var urls = drop.urls || []
-                            if (urls.length > 0) { imageView._handleDroppedFiles(urls); return }
-                            var txt = drop.text || ""
-                            if (txt.length > 0) {
-                                var lines = txt.split("\n"); var paths = []
-                                for (var i = 0; i < lines.length; ++i) {
-                                    var line = lines[i].trim()
-                                    if (line.length > 0) paths.push(line)
-                                }
-                                if (paths.length > 0) imageView._handleDroppedFiles(paths)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 右：文件信息面板（固定宽度 320px）
-            Rectangle {
-                Layout.preferredWidth: 320; Layout.fillHeight: true; radius: 10
-                color: "#16161b"; border.color: "#2a2e33"; border.width: 1
-
-                ColumnLayout {
-                    anchors.centerIn: parent; spacing: 10
-                    visible: imageView.pendingFiles.length === 0 || imageView.pendingSelectedIndex < 0 || imageView.pendingSelectedIndex >= imageView.pendingFiles.length
-                    Text { Layout.alignment: Qt.AlignHCenter; text: "🖼"; font.pixelSize: 40 }
-                    Text { Layout.alignment: Qt.AlignHCenter; text: "点击左侧文件查看信息"; color: "#9aa0a6"; font.pixelSize: 12 }
-                }
-
-                ColumnLayout {
-                    anchors.fill: parent; anchors.margins: 16; spacing: 0
-                    visible: imageView.pendingFiles.length > 0 && imageView.pendingSelectedIndex >= 0 && imageView.pendingSelectedIndex < imageView.pendingFiles.length
-
-                    // ── 标题栏 ──
-                    RowLayout {
-                        Layout.fillWidth: true; Layout.bottomMargin: 12; spacing: 8
-                        Rectangle { Layout.preferredWidth: 3; Layout.preferredHeight: 16; radius: 1; color: "#5b8def" }
-                        Text { text: "文件信息"; color: "#e8e8ec"; font.pixelSize: 14; font.bold: true }
-                        Item { Layout.fillWidth: true }
-                        // ICC 徽章
-                        Rectangle {
-                            visible: !!imageView._probeData.hasICC
-                            Layout.preferredWidth: iccBadge.implicitWidth + 12; Layout.preferredHeight: 18; radius: 9
-                            color: "#223a5fc0"; border.color: "#3a5fc0"; border.width: 1
-                            Row {
-                                id: iccBadge; anchors.centerIn: parent; spacing: 3
-                                Text { text: "ICC"; color: "#6fa0ff"; font.pixelSize: 9; font.bold: true }
-                            }
-                        }
-                    }
-                    Text {
-                        text: imageView._probeData.fileName || "—"
-                        color: "#cccccc"; font.pixelSize: 13; font.family: "Monospace"
-                        elide: Text.ElideMiddle; Layout.fillWidth: true; Layout.bottomMargin: 4
-                    }
-                    Text {
-                        text: imageView._probeData.filePath || ""
-                        color: "#5a5f66"; font.pixelSize: 10; elide: Text.ElideLeft; Layout.fillWidth: true; Layout.bottomMargin: 12
-                    }
-                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#2a2e33"; Layout.bottomMargin: 12 }
-
-                    // ── 可滚动内容区 ──
-                    Flickable {
-                        Layout.fillWidth: true; Layout.fillHeight: true
-                        contentHeight: infoContent.height; clip: true; boundsBehavior: Flickable.StopAtBounds
-                        flickableDirection: Flickable.VerticalFlick
-
-                        ColumnLayout {
-                            id: infoContent
-                            width: parent.width; spacing: 0
-
-                            // ════ 基本信息组 ════
-                            Item {
-                                Layout.fillWidth: true; Layout.preferredHeight: sectionBasic.implicitHeight
-                                ColumnLayout {
-                                    id: sectionBasic; anchors.fill: parent; spacing: 0
-                                    RowLayout {
-                                        Layout.fillWidth: true; Layout.bottomMargin: 6; spacing: 6
-                                        Text { text: "基本信息"; color: "#7a8290"; font.pixelSize: 10; font.bold: true; font.capitalization: Font.AllUppercase }
-                                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#22262b" }
-                                    }
-                                    Repeater {
-                                        model: [
-                                            { label: "分辨率", value: (Number(imageView._probeData.width) > 0 && Number(imageView._probeData.height) > 0) ? (imageView._probeData.width + " × " + imageView._probeData.height) : "—" },
-                                            { label: "像素数", value: Number(imageView._probeData.pixelCount) > 0 ? imageView._probeData.pixelCount.toLocaleString() : "—" },
-                                            { label: "宽高比", value: imageView._probeData.aspectRatio || "—" },
-                                            { label: "格式", value: imageView._probeData.formatLong || imageView._probeData.format || "—" },
-                                            { label: "位深", value: Number(imageView._probeData.bitDepth) > 0 ? (imageView._probeData.bitDepth + " bit") : "—" },
-                                            { label: "帧数", value: Number(imageView._probeData.frameCount) > 1 ? String(imageView._probeData.frameCount) + " (动画)" : "1 (静态)" },
-                                            { label: "文件大小", value: Number(imageView._probeData.fileSize) > 0 ? imageView._formatFileSize(imageView._probeData.fileSize) : "—" },
-                                            { label: "修改时间", value: imageView._probeData.fileModified || "—" }
-                                        ]
-                                        RowLayout {
-                                            Layout.fillWidth: true; Layout.preferredHeight: 22; spacing: 8; Layout.leftMargin: 2
-                                            Text { text: modelData.label; color: "#7a8088"; font.pixelSize: 11; Layout.preferredWidth: 64 }
-                                            Text { text: modelData.value; color: "#c8c8d0"; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // ════ 色彩与 ICC 组 ════
-                            Item {
-                                Layout.fillWidth: true; Layout.preferredHeight: sectionColor.implicitHeight; Layout.topMargin: 14
-                                ColumnLayout {
-                                    id: sectionColor; anchors.fill: parent; spacing: 0
-                                    RowLayout {
-                                        Layout.fillWidth: true; Layout.bottomMargin: 6; spacing: 6
-                                        Text { text: "色彩与 ICC"; color: "#7a8290"; font.pixelSize: 10; font.bold: true; font.capitalization: Font.AllUppercase }
-                                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#22262b" }
-                                    }
-                                    Repeater {
-                                        model: [
-                                            { label: "色彩类型", value: imageView._probeData.colorType || "—" },
-                                            { label: "色彩空间", value: imageView._probeData.colorSpace || "—" },
-                                            { label: "ICC Profile", value: imageView._probeData.iccProfile || "—" },
-                                            { label: "原色", value: imageView._probeData.primaries || "—" },
-                                            { label: "白点", value: imageView._probeData.whitePoint || "—" },
-                                            { label: "传输函数", value: imageView._probeData.gamma || "—" },
-                                            { label: "色彩范围", value: imageView._probeData.colorRange || "—" },
-                                            { label: "Alpha", value: imageView._probeData.hasAlpha ? "有" : "无" }
-                                        ]
-                                        RowLayout {
-                                            Layout.fillWidth: true; Layout.preferredHeight: 22; spacing: 8; Layout.leftMargin: 2
-                                            Text { text: modelData.label; color: "#7a8088"; font.pixelSize: 11; Layout.preferredWidth: 64 }
-                                            Text {
-                                                text: modelData.value; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight
-                                                color: {
-                                                    if (modelData.label === "ICC Profile" && imageView._probeData.hasICC) return "#7eb0ff"
-                                                    if (modelData.label === "色彩范围") {
-                                                        if (imageView._probeData.colorRange === "Full Range") return "#6fcf97"
-                                                        if (imageView._probeData.colorRange === "Limited Range") return "#e8a04a"
-                                                        return "#c8c8d0"
-                                                    }
-                                                    if (modelData.label === "Alpha") return imageView._probeData.hasAlpha ? "#e8c84a" : "#8a8a8e"
-                                                    if (modelData.label === "原色" && imageView._probeData.primaries && imageView._probeData.primaries !== "—" && imageView._probeData.primaries !== "Custom") return "#7ee0d0"
-                                                    if (modelData.label === "色彩空间" && imageView._probeData.colorSpace && imageView._probeData.colorSpace !== "—") return "#7ee0d0"
-                                                    if (modelData.label === "传输函数" && imageView._probeData.gamma && imageView._probeData.gamma !== "—") return "#7ee0d0"
-                                                    return "#c8c8d0"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // ════ 元信息组 ════
-                            Item {
-                                Layout.fillWidth: true; Layout.preferredHeight: sectionMeta.implicitHeight; Layout.topMargin: 14
-                                ColumnLayout {
-                                    id: sectionMeta; anchors.fill: parent; spacing: 0
-                                    RowLayout {
-                                        Layout.fillWidth: true; Layout.bottomMargin: 6; spacing: 6
-                                        Text { text: "元信息"; color: "#7a8290"; font.pixelSize: 10; font.bold: true; font.capitalization: Font.AllUppercase }
-                                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#22262b" }
-                                    }
-                                    Repeater {
-                                        model: [
-                                            { label: "DPI", value: Number(imageView._probeData.dpiX) > 0 ? (imageView._probeData.dpiX + " × " + imageView._probeData.dpiY) : "—" },
-                                            { label: "EXIF 方向", value: imageView._probeData.exifOrientationDesc || "—" }
-                                        ]
-                                        RowLayout {
-                                            Layout.fillWidth: true; Layout.preferredHeight: 22; spacing: 8; Layout.leftMargin: 2
-                                            Text { text: modelData.label; color: "#7a8088"; font.pixelSize: 11; Layout.preferredWidth: 64 }
-                                            Text { text: modelData.value; color: "#c8c8d0"; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
-                                        }
-                                    }
-                                }
-                            }
-
-                            Item { Layout.fillHeight: true; Layout.preferredHeight: 8 }
-                        }
-                    }
-
-                    Text { visible: imageView._probing; text: "正在解析…"; color: "#5a5f66"; font.pixelSize: 11; Layout.topMargin: 8 }
-                    Text { text: imageView.pendingStatus; color: "#e05050"; font.pixelSize: 11; visible: imageView.pendingStatus.length > 0; Layout.topMargin: 4; Layout.bottomMargin: 4 }
-                }
-            }
+        MenuItem {
+            text: "修改时间 ↓（新→旧）"
+            height: 28
+            onTriggered: imageView._sortFiles("modified_desc")
+            contentItem: Text { text: parent.text; color: imageView._sortMode === "modified_desc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+            background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
+        }
+        MenuItem {
+            text: "修改时间 ↑（旧→新）"
+            height: 28
+            onTriggered: imageView._sortFiles("modified_asc")
+            contentItem: Text { text: parent.text; color: imageView._sortMode === "modified_asc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+            background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
+        }
+        MenuSeparator { height: 1; topPadding: 4; bottomPadding: 4
+            contentItem: Rectangle { color: "#33ffffff"; implicitHeight: 1 }
+            background: Rectangle { color: "transparent" }
+        }
+        MenuItem {
+            text: "名称 ↑ (A→Z)"
+            height: 28
+            onTriggered: imageView._sortFiles("name_asc")
+            contentItem: Text { text: parent.text; color: imageView._sortMode === "name_asc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+            background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
+        }
+        MenuItem {
+            text: "名称 ↓ (Z→A)"
+            height: 28
+            onTriggered: imageView._sortFiles("name_desc")
+            contentItem: Text { text: parent.text; color: imageView._sortMode === "name_desc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+            background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
+        }
+        MenuSeparator { height: 1; topPadding: 4; bottomPadding: 4
+            contentItem: Rectangle { color: "#33ffffff"; implicitHeight: 1 }
+            background: Rectangle { color: "transparent" }
+        }
+        MenuItem {
+            text: "大小 ↓ (大→小)"
+            height: 28
+            onTriggered: imageView._sortFiles("size_desc")
+            contentItem: Text { text: parent.text; color: imageView._sortMode === "size_desc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+            background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
+        }
+        MenuItem {
+            text: "大小 ↑ (小→大)"
+            height: 28
+            onTriggered: imageView._sortFiles("size_asc")
+            contentItem: Text { text: parent.text; color: imageView._sortMode === "size_asc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+            background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
+        }
+        MenuSeparator { height: 1; topPadding: 4; bottomPadding: 4
+            contentItem: Rectangle { color: "#33ffffff"; implicitHeight: 1 }
+            background: Rectangle { color: "transparent" }
+        }
+        MenuItem {
+            text: "分辨率 ↓ (高→低)"
+            height: 28
+            onTriggered: imageView._sortFiles("resolution_desc")
+            contentItem: Text { text: parent.text; color: imageView._sortMode === "resolution_desc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+            background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
+        }
+        MenuItem {
+            text: "分辨率 ↑ (低→高)"
+            height: 28
+            onTriggered: imageView._sortFiles("resolution_asc")
+            contentItem: Text { text: parent.text; color: imageView._sortMode === "resolution_asc" ? "#3d7adf" : "#e8e8ec"; font.pixelSize: 12; leftPadding: 12; verticalAlignment: Text.AlignVCenter }
+            background: Rectangle { color: parent.hovered ? "#803a3a3d" : "transparent"; radius: 4 }
         }
     }
 
-    // ═════════════════════════════════════════════════════════════════════
-    // RENDER 阶段（slotCount > 0）—— 沉浸满屏
+    // ── 剪辑工作区：图片模块的主界面（素材库 + 预览 + 属性面板 + 时间线）──
+    ImageEditorView {
+        id: editor
+        anchors.fill: parent
+        host: imageView
+        // 视频 / 画面导出结束：复用居中的黑白提示卡片
+        onExportFinished: function(ok, path, message, sizeText) {
+            imageView.canvasExportFinished(ok, path, message, sizeText)
+        }
+        onFrameExportFinished: function(ok, path, message, sizeText) {
+            imageView.canvasExportFinished(ok, path, message, sizeText)
+        }
+        onBackRequested: imageView.backToHome()
+    }
+
+    // 分析渲染区（时间线上有素材、预览区切到「分析视图」时显示）
     // ═════════════════════════════════════════════════════════════════════
     Item {
         id: imageRenderView
+        objectName: "analysisView"
+        // 分析视图：挂到剪辑工作区预览区的位置上（见下方 Component.onCompleted），
+        // 只有预览区切到「分析视图」时才显示
         anchors.fill: parent
-        visible: ImageBridge.slotCount > 0
+        visible: imageView.analysisShown
 
         // ── 中部：图片显示区 ──
         Item {
@@ -742,7 +388,7 @@ Item {
             // ── 主显示区（根据布局模式加载不同组件）──
             Loader {
                 anchors.fill: parent
-                active: ImageBridge.slotCount > 0 && !imageView.sliderCompareActive
+                active: imageView.analysisShown && !imageView.sliderCompareActive
                 sourceComponent: {
                     var mode = imageView.layoutMode
                     // auto: 1路→单显，多路→网格
@@ -765,7 +411,7 @@ Item {
             // ── 滑动对比模式 ──
             Loader {
                 anchors.fill: parent
-                active: ImageBridge.slotCount === 2 && imageView.sliderCompareActive
+                active: imageView.analysisShown && ImageBridge.slotCount === 2 && imageView.sliderCompareActive
                 sourceComponent: sliderCompareComp
             }
 
@@ -1002,6 +648,13 @@ Item {
                 id: canvasComp
                 ImageCanvasView {
                     anchors.fill: parent
+                    // 向图片视图登记自己，销毁时取消登记
+                    Component.onCompleted: imageView.canvasItem = this
+                    Component.onDestruction: {
+                        if (imageView.canvasItem === this) imageView.canvasItem = null
+                    }
+                    // 「添加图片」按钮复用同一个文件选择框：已有图片时它会把新图追加进来
+                    onAddImagesRequested: imageView._openFile()
                     slotImageFunc: function(slot) { return imageView._slotImage(slot) }
                     renderMode: imageView.renderMode
                     infoVisible: imageView.imageInfoVisible
@@ -1722,16 +1375,16 @@ Item {
                     }
 
                     Rectangle {
-                        width: 64; height: 22; radius: 3
+                        width: 76; height: 22; radius: 3
                         color: clearMa.containsMouse ? "#803a5fc0" : "#802a5fc0"
                         border.color: "#803a3a44"; border.width: 1
-                        Text { anchors.centerIn: parent; text: "返回"; color: "#fff"; font.pixelSize: 11 }
+                        Text { anchors.centerIn: parent; text: "返回预览"; color: "#fff"; font.pixelSize: 11 }
                         MouseArea {
                             id: clearMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            // 回到时间线预览。时间线上的片段仍然对应着分析通道，这里不关闭它们
                             onClicked: {
-                                ImageBridge.closeAll()
-                                imageView.currentSlot = 0
                                 imageView.sliderCompareActive = false
+                                editor.analysisView = false
                             }
                         }
                     }
@@ -1775,9 +1428,7 @@ Item {
         }
 
         // ── 播放/浏览过程中拖拽新图 ──────────────────────────────────
-        // setup 阶段的 fileDropArea 随 imageSetupView 一起隐藏，render 阶段
-        // 单独放一个覆盖整个画面区的 DropArea，复用 _handleDroppedFiles：
-        // 已有 slot 时走 ImageBridge.addFiles 追加为新通道（不打断播放）。
+        // 覆盖整个分析视图的 DropArea：拖进来的文件导入素材库并加入时间线。
         // 悬停提示走内嵌半透明 overlay，不占顶部、不加按钮。
         DropArea {
             id: renderDropArea
@@ -1786,17 +1437,11 @@ Item {
             onExited: imageView._renderDragHovering = false
             onDropped: (drop) => {
                 imageView._renderDragHovering = false; drop.accepted = true
-                var urls = drop.urls || []
-                if (urls.length > 0) { imageView._handleDroppedFiles(urls); return }
-                var txt = drop.text || ""
-                if (txt.length > 0) {
-                    var lines = txt.split("\n"); var paths = []
-                    for (var i = 0; i < lines.length; ++i) {
-                        var line = lines[i].trim()
-                        if (line.length > 0) paths.push(line)
-                    }
-                    if (paths.length > 0) imageView._handleDroppedFiles(paths)
-                }
+                // 拖到分析视图里的素材：导入素材库，并加到时间线上
+                var items = (drop.urls && drop.urls.length > 0) ? drop.urls
+                          : String(drop.text || "").split("\n")
+                var added = imageView._importPaths(items)
+                if (added.length > 0) editor.addClips(added, editor.playhead)
             }
             Rectangle {
                 anchors.fill: parent
@@ -1805,7 +1450,7 @@ Item {
                 border.color: "#5b8def"; border.width: 2
                 Text {
                     anchors.centerIn: parent
-                    text: "松开以追加新图片通道"
+                    text: "松开，把素材加入时间线"
                     color: "#e8e8ec"; font.pixelSize: 14; font.bold: true
                 }
             }
@@ -1816,10 +1461,11 @@ Item {
     // ── 文件 / 文件夹对话框 ──
     FileDialog {
         id: addFileDialog
-        title: "添加图片文件"
+        title: "添加图片 / 视频文件"
         fileMode: FileDialog.OpenFiles
         nameFilters: [
             "图片文件 (*.png *.jpg *.jpeg *.bmp *.webp *.tiff *.tif *.gif *.svg *.heic *.heif *.avif)",
+            "视频文件 (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.ts *.mts *.m2ts *.flv *.wmv *.3gp *.mpg *.mpeg)",
             "所有文件 (*)"
         ]
         onAccepted: {
@@ -1828,31 +1474,9 @@ Item {
                 newPaths.push(imageView._normalizeFilePath(selectedFiles[i]))
             }
             if (newPaths.length === 0) return
-
-            // 已有图片打开时 → 直接追加为新通道
-            if (ImageBridge.slotCount > 0) {
-                ImageBridge.addFiles(newPaths)
-                if (newPaths.length > 0)
-                    ImageBridge.setLastOpenedFolder(imageView._fileDir(newPaths[0]))
-                return
-            }
-
-            // SETUP 阶段 → 新添加的文件置顶（默认按加入时间倒序）
-            const fresh = newPaths.filter(function(p) { return imageView.pendingFiles.indexOf(p) < 0 })
-            if (fresh.length === 0) return
-            const merged = fresh.concat(imageView.pendingFiles)
-            imageView.pendingFiles = merged
-            imageView.pendingSelectedIndex = 0
-            imageView.pendingStatus = ""
-            imageView._batchProbe()
-            imageView._onFileSelected(0)
-            imageView._selectedFiles = ({})
-            imageView._selectedFiles[merged[0]] = true
-            imageView._anchorIndex = 0
-            imageView._selectAllChecked = false
+            imageView._mergeLibrary(newPaths)
             // 记忆打开位置
-            if (newPaths.length > 0)
-                ImageBridge.setLastOpenedFolder(imageView._fileDir(newPaths[0]))
+            ImageBridge.setLastOpenedFolder(imageView._fileDir(newPaths[0]))
         }
     }
     FolderDialog {
@@ -1866,54 +1490,94 @@ Item {
                 imageView.pendingStatus = "未在该文件夹中找到图片文件"
                 return
             }
-
-            // 已有图片打开时 → 直接追加为新通道
-            if (ImageBridge.slotCount > 0) {
-                ImageBridge.addFiles(found)
-                ImageBridge.setLastOpenedFolder(folder)
-                return
-            }
-
-            // 新添加的文件置顶（默认按加入时间倒序）
-            const fresh = found.filter(function(p) { return imageView.pendingFiles.indexOf(p) < 0 })
-            if (fresh.length === 0) return
-            const merged = fresh.concat(imageView.pendingFiles)
-            imageView.pendingFiles = merged
-            imageView.pendingSelectedIndex = 0
-            imageView.pendingStatus = ""
-            imageView._batchProbe()
-            imageView._onFileSelected(0)
-            imageView._selectedFiles = ({})
-            imageView._selectedFiles[merged[0]] = true
-            imageView._anchorIndex = 0
-            imageView._selectAllChecked = false
+            imageView._mergeLibrary(found)
             ImageBridge.setLastOpenedFolder(folder)
         }
     }
 
-    // ── 工具函数 ──
-    function _startAnalysis() {
-        var paths = imageView._selectedPaths()
-        if (paths.length === 0 && imageView.pendingFiles.length > 0) {
-            paths = [imageView.pendingFiles[0]]
+    // ── 素材库 ──
+    // 布局模式的中文名称（预览区标题用）
+    function _layoutName() {
+        switch (imageView.layoutMode) {
+            case "grid": return "网格"
+            case "carousel": return "轮播"
+            case "horizontal": return "横排"
+            case "canvas": return "画布"
+            default: return ImageBridge.slotCount > 1 ? "网格" : "单图"
         }
-        if (paths.length === 0) {
-            imageView.pendingStatus = "请先选择图片文件"
-            return
+    }
+    // 把若干路径并入素材库：新加入的排在最前（最新在前），已在库里的不重复。
+    // 用于文件对话框、拖入，以及恢复自动保存的工程时补齐素材。
+    function _mergeLibrary(paths) {
+        const fresh = paths.filter(function(p) { return imageView.pendingFiles.indexOf(p) < 0 })
+        if (fresh.length === 0) return
+        imageView.pendingFiles = fresh.concat(imageView.pendingFiles)
+        imageView.pendingSelectedIndex = 0
+        imageView.pendingStatus = ""
+        imageView._batchProbe()
+        imageView._onFileSelected(0)
+        imageView._selectedFiles = ({})
+        imageView._selectedFiles[fresh[0]] = true
+        imageView._anchorIndex = 0
+        imageView._selectAllChecked = false
+    }
+    // 导入文件到素材库：支持文件路径、文件夹（导入其中的图片）与 file:// 地址。
+    // 返回有效的本地路径列表（含素材库里已有的），供调用方决定是否同时加入时间线。
+    function _importPaths(items) {
+        const exts = ["png","jpg","jpeg","bmp","webp","tiff","tif","gif","svg","heic","heif","avif",
+                      "mp4","mov","mkv","avi","webm","m4v","ts","mts","m2ts","flv","wmv","3gp","mpg","mpeg"]
+        const found = []
+        for (let i = 0; i < items.length; ++i) {
+            const p = imageView._normalizeFilePath(items[i])
+            if (!p || p.length === 0) continue
+            if (Fs.isDirectoryPath(p)) {
+                const list = Fs.scanImageFolderPath(p, true) || []
+                for (let j = 0; j < list.length; ++j)
+                    if (found.indexOf(list[j]) < 0) found.push(list[j])
+                continue
+            }
+            const dot = p.lastIndexOf(".")
+            if (dot < 0 || exts.indexOf(p.substring(dot + 1).toLowerCase()) < 0) continue
+            if (found.indexOf(p) < 0) found.push(p)
         }
-        if (paths.length > ImageBridge.maxSlots) {
-            paths = paths.slice(0, ImageBridge.maxSlots)
+        if (found.length === 0) {
+            imageView.pendingStatus = "拖入的文件中未找到支持的图片或视频格式"
+            return []
         }
-        var files = []
-        for (var i = 0; i < paths.length; ++i) files.push(paths[i])
-        ImageBridge.openFiles(files)
-        ImageBridge.playAnimations()
-        imageView.currentSlot = 0
-        imageView.sliderCompareActive = false
+        imageView._mergeLibrary(found)
+        return found
+    }
+    // 兼容原有调用：拖入的文件导入素材库
+    function _handleDroppedFiles(urls) { return imageView._importPaths(urls) }
+    // 从素材库移除一个文件（不影响时间线上已经在用的片段）
+    function _removeFromLibrary(path) {
+        const arr = imageView.pendingFiles.slice()
+        const idx = arr.indexOf(path)
+        if (idx < 0) return
+        arr.splice(idx, 1)
+        imageView.pendingFiles = arr
+        if (imageView.pendingSelectedIndex >= arr.length)
+            imageView.pendingSelectedIndex = arr.length - 1
+        if (imageView._probeCache[path]) { delete imageView._probeCache[path] }
+        if (imageView._selectedFiles[path]) {
+            const sel = Object.assign({}, imageView._selectedFiles)
+            delete sel[path]
+            imageView._selectedFiles = sel
+            imageView._selectAllChecked = imageView._isAllSelected()
+        }
+        if (imageView.pendingSelectedIndex >= 0)
+            imageView._onFileSelected(imageView.pendingSelectedIndex)
     }
 
-    function _openFile() { addFileDialog.open() }
-    function _openFolder() { addFolderDialog.open() }
+    // 文件对话框从上次打开的目录开始（不同版本的界面模块里这个属性的名称不同，这里都试一下）
+    function _applyStartFolder(dlg) {
+        const dir = ImageBridge.lastOpenedFolder()
+        if (!dir || !Fs.isDirectoryPath(dir)) return
+        const url = Fs.toFileUrls([dir])[0]
+        try { dlg.currentFolder = url } catch (e) { try { dlg.folder = url } catch (e2) { } }
+    }
+    function _openFile() { _applyStartFolder(addFileDialog); addFileDialog.open() }
+    function _openFolder() { _applyStartFolder(addFolderDialog); addFolderDialog.open() }
 
     // 供顶部菜单栏「图片分析 ▸ 打开文件/文件夹」调用
     function openFileDialog() { _openFile() }
@@ -1982,32 +1646,39 @@ Item {
     function _canvasMode() { return imageView.layoutMode === "canvas" }
     // 画布模式：优先作用于选中图层；无选中时作用于全部（与"总控"语义一致）
     function _canvasTarget() { return imageView.canvasSelectedIndex }
+    // 画布模式下执行一步操作，并记入撤销历史（非画布模式没有历史，直接执行）
+    function _canvasStep(label, op) {
+        var cv = imageView.canvasItem
+        if (cv) cv._beginStep(label)
+        op()
+        if (cv) cv._endStep()
+    }
     function _zoomInAll()  {
-        if (imageView._canvasMode()) { ImageCanvas.scaleLayer(imageView._canvasTarget(), 1.25); return }
+        if (imageView._canvasMode()) { _canvasStep("放大", function() { ImageCanvas.scaleLayer(imageView._canvasTarget(), 1.25) }); return }
         for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomIn(i)
     }
     function _zoomOutAll() {
-        if (imageView._canvasMode()) { ImageCanvas.scaleLayer(imageView._canvasTarget(), 1 / 1.25); return }
+        if (imageView._canvasMode()) { _canvasStep("缩小", function() { ImageCanvas.scaleLayer(imageView._canvasTarget(), 1 / 1.25) }); return }
         for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomOut(i)
     }
     function _zoomResetAll() {
-        if (imageView._canvasMode()) { ImageCanvas.resetLayer(imageView._canvasTarget()); return }
+        if (imageView._canvasMode()) { _canvasStep("重置", function() { ImageCanvas.resetLayer(imageView._canvasTarget()) }); return }
         for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._zoomReset(i)
     }
     function _rotateCWAll()  {
-        if (imageView._canvasMode()) { ImageCanvas.rotateLayer(imageView._canvasTarget(), 90); return }
+        if (imageView._canvasMode()) { _canvasStep("旋转", function() { ImageCanvas.rotateLayer(imageView._canvasTarget(), 90) }); return }
         for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._rotateCW(i)
     }
     function _rotateCCWAll() {
-        if (imageView._canvasMode()) { ImageCanvas.rotateLayer(imageView._canvasTarget(), -90); return }
+        if (imageView._canvasMode()) { _canvasStep("旋转", function() { ImageCanvas.rotateLayer(imageView._canvasTarget(), -90) }); return }
         for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._rotateCCW(i)
     }
     function _flipHAll() {
-        if (imageView._canvasMode()) { ImageCanvas.flipLayer(imageView._canvasTarget(), true); return }
+        if (imageView._canvasMode()) { _canvasStep("水平翻转", function() { ImageCanvas.flipLayer(imageView._canvasTarget(), true) }); return }
         for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._flipH(i)
     }
     function _flipVAll() {
-        if (imageView._canvasMode()) { ImageCanvas.flipLayer(imageView._canvasTarget(), false); return }
+        if (imageView._canvasMode()) { _canvasStep("垂直翻转", function() { ImageCanvas.flipLayer(imageView._canvasTarget(), false) }); return }
         for (var i = 0; i < ImageBridge.slotCount; ++i) imageView._flipV(i)
     }
 
@@ -2091,58 +1762,6 @@ Item {
             }
         }
         imageView._probeCache = Object.assign({}, imageView._probeCache)
-    }
-
-    function _handleDroppedFiles(urls) {
-        const imageExts = ["png","jpg","jpeg","bmp","webp","tiff","tif","gif","svg","heic","heif","avif"]
-        const newPaths = []
-        // render 阶段由 addFiles 按已打开 slot 去重；pendingFiles 只是 setup 的
-        // 候选列表，此时不应参与过滤，否则拖回曾导入过的图会被误丢弃。
-        const checkPending = ImageBridge.slotCount === 0
-        for (let i = 0; i < urls.length; ++i) {
-            var localPath = imageView._normalizeFilePath(urls[i])
-            if (!localPath || localPath.length === 0) continue
-            if (Fs.isDirectoryPath(localPath)) {
-                var found = Fs.scanImageFolderPath(localPath, true) || []
-                for (let j = 0; j < found.length; ++j) {
-                    if (newPaths.indexOf(found[j]) < 0 && (!checkPending || imageView.pendingFiles.indexOf(found[j]) < 0))
-                        newPaths.push(found[j])
-                }
-                continue
-            }
-            const dotIdx = localPath.lastIndexOf(".")
-            if (dotIdx < 0) continue
-            const ext = localPath.substring(dotIdx + 1).toLowerCase()
-            if (imageExts.indexOf(ext) < 0) continue
-            if (newPaths.indexOf(localPath) < 0 && (!checkPending || imageView.pendingFiles.indexOf(localPath) < 0))
-                newPaths.push(localPath)
-        }
-        if (newPaths.length === 0) { imageView.pendingStatus = "拖入的文件中未找到支持的图片格式"; return }
-
-        // render 阶段（已有 slot）：直接追加为新通道，不打断当前播放/浏览。
-        // 与 FileDialog / FolderDialog「已有图片打开时」的处理一致；
-        // addFiles 自身会跳过已打开的重复路径并 resetAnimTimer。
-        if (ImageBridge.slotCount > 0) {
-            ImageBridge.addFiles(newPaths)
-            if (newPaths.length > 0)
-                ImageBridge.setLastOpenedFolder(imageView._fileDir(newPaths[0]))
-            return
-        }
-
-        // 新拖入的文件置顶（默认按加入时间倒序：最新在最上面）。
-        // 保持 newPaths 内部顺序，整批插到列表头部。
-        const merged = newPaths.slice().concat(imageView.pendingFiles.filter(function(p) {
-            return newPaths.indexOf(p) < 0
-        }))
-        imageView.pendingFiles = merged
-        imageView.pendingSelectedIndex = 0
-        imageView.pendingStatus = ""
-        imageView._batchProbe()
-        imageView._onFileSelected(0)
-        imageView._selectedFiles = ({})
-        imageView._selectedFiles[merged[0]] = true
-        imageView._anchorIndex = 0
-        imageView._selectAllChecked = false
     }
 
     function _sortFiles(mode) {

@@ -55,7 +55,8 @@ void ImageCanvasBridge::setSnapDistance(qreal v) {
     m_snapDistance = v; emit snapChanged();
 }
 
-// 第 index 层的 upright 包围盒（忽略旋转，与 Compositor 的 box(of:) 一致）
+// 第 index 层的包围盒。裁剪框始终正置（旋转 / 翻转只作用于框内的图片内容，
+// 不改变框），所以它就是图层在画布上的可见范围；对齐 / 吸附 / 间距都以它为准。
 QVariantMap ImageCanvasBridge::boxOf(int index) const {
     if (index < 0 || index >= m_layers.size()) return {};
     const QVariantMap m = m_layers.at(index).toMap();
@@ -133,6 +134,8 @@ QVariantList ImageCanvasBridge::resetLayout(const QVariantList& slotSizes,
         const qreal y = originY + r * (cellH + g);
         QVariantMap layer;
         layer["slot"] = i;
+        // 叠放顺序：数值大的在上面，初始与图层序号一致
+        layer["z"] = i;
         layer["x"] = x; layer["y"] = y;
         layer["w"] = iw; layer["h"] = ih;
         layer["rotation"] = 0.0;
@@ -147,6 +150,9 @@ QVariantList ImageCanvasBridge::resetLayout(const QVariantList& slotSizes,
         // 框外由 QML clip 裁掉，达到"随便裁剪"而非把整图压进框。
         layer["contentW"] = iw;
         layer["contentH"] = ih;
+        // 图片中心相对裁剪框中心的偏移：0 表示图片正好居中（未裁剪）
+        layer["contentOX"] = 0.0;
+        layer["contentOY"] = 0.0;
         out << layer;
     }
     setLayers(out);
@@ -176,8 +182,9 @@ QVariantMap ImageCanvasBridge::contentOffset(int index) const {
     if (index < 0 || index >= m_layers.size()) return {};
     const QVariantMap m = m_layers.at(index).toMap();
     QVariantMap out;
-    out["x"] = m.value("contentX", 0).toDouble();
-    out["y"] = m.value("contentY", 0).toDouble();
+    // 图片中心相对裁剪框中心的偏移（画布坐标方向，不随旋转 / 翻转）
+    out["x"] = m.value("contentOX", 0).toDouble();
+    out["y"] = m.value("contentOY", 0).toDouble();
     return out;
 }
 
@@ -240,10 +247,12 @@ QVariantMap ImageCanvasBridge::resizeLayer(int index, qreal newW, qreal newH,
 
 // 单边裁剪：edge 对应的边移动，对边固定；图片内容在画布上的绝对位置不动。
 //
-// 关键：图层框是「裁剪窗口」，不是图片本身。框左上角 (x,y) 移动时，内容
-// 必须反向补偿，使内容左上角在画布坐标系里的绝对位置 (x+offX, y+offY) 恒定：
-//     offX' = offX - (x' - x)，offY' = offY - (y' - y)
+// 关键：图层框是「裁剪窗口」，不是图片本身。裁剪时框的中心会移动，图片相对
+// 框中心的偏移 (contentOX, contentOY) 必须反向补偿框中心的位移，使图片中心
+// 在画布坐标系里的绝对位置 (x + w/2 + offX, y + h/2 + offY) 恒定：
+//     offX' = offX - (cx' - cx)，offY' = offY - (cy' - cy)
 // 否则 clip 容器会跟着框走，表现为「拖上边框整张图跟着往下动」。
+// 偏移按画布方向记录、不随旋转，所以旋转过的图层裁剪时图片同样不会移动。
 QVariantMap ImageCanvasBridge::resizeEdge(int index, const QString& edge,
                                           qreal delta, bool keepRatio) {
     QVariantMap b = boxOf(index);
@@ -253,8 +262,8 @@ QVariantMap ImageCanvasBridge::resizeEdge(int index, const QString& edge,
     qreal w = b["w"].toDouble(), h = b["h"].toDouble();
     const qreal oldW = w, oldH = h;
     const qreal oldX = x, oldY = y;
-    qreal offX = m.value("contentX", 0).toDouble();
-    qreal offY = m.value("contentY", 0).toDouble();
+    qreal offX = m.value("contentOX", 0).toDouble();
+    qreal offY = m.value("contentOY", 0).toDouble();
     if (edge == "left")        { w -= delta; x += delta; }
     else if (edge == "right")  { w += delta; }
     else if (edge == "top")    { h -= delta; y += delta; }
@@ -274,12 +283,11 @@ QVariantMap ImageCanvasBridge::resizeEdge(int index, const QString& edge,
         }
     }
     w = std::max(1.0, w); h = std::max(1.0, h);
-    // 内容反向补偿框的左上角位移：QML 里内容定位为 -contentX/Y，
-    // 故 contentX 等于框的位移量时，图片在画布上的绝对位置恒定。
-    offX += (x - oldX);
-    offY += (y - oldY);
+    // 图片中心保持不动：按框中心的位移反向补偿偏移
+    offX -= (x + w / 2.0) - (oldX + oldW / 2.0);
+    offY -= (y + h / 2.0) - (oldY + oldH / 2.0);
     m["x"] = x; m["y"] = y; m["w"] = w; m["h"] = h;
-    m["contentX"] = offX; m["contentY"] = offY;
+    m["contentOX"] = offX; m["contentOY"] = offY;
     m_layers[index] = m;
     // 只发 layersChanged：contentW/H 没变，绝不能 notifyContent()，
     // 否则每帧裁剪都会重取图、重缩放原图，出现闪屏与拖动卡顿。
@@ -306,12 +314,14 @@ QVariantMap ImageCanvasBridge::resizeCorner(int index, const QString& corner,
     const qreal nx = left ? x + (w - nw) : x;
     const qreal ny = top  ? y + (h - nh) : y;
     // 四角与四边统一为「裁剪框」语义：只改框的 x/y/w/h，contentW/H 保持不变，
-    // 并用 contentX/Y 反向补偿框左上角的位移，让图片在画布上绝对不动。
-    // 不做整体缩放（缩放由 scaleLayer / 滚轮 / 底部栏承担）。
+    // 并按框中心的位移反向补偿图片相对框中心的偏移，让图片在画布上绝对不动
+    // （同 resizeEdge）。不做整体缩放（缩放由 scaleLayer / 滚轮 / 底部栏承担）。
     QVariantMap m = m_layers.at(index).toMap();
     m["x"] = nx; m["y"] = ny; m["w"] = nw; m["h"] = nh;
-    m["contentX"] = m.value("contentX", 0).toDouble() + (nx - x);
-    m["contentY"] = m.value("contentY", 0).toDouble() + (ny - y);
+    m["contentOX"] = m.value("contentOX", 0).toDouble()
+                     - ((nx + nw / 2.0) - (x + w / 2.0));
+    m["contentOY"] = m.value("contentOY", 0).toDouble()
+                     - ((ny + nh / 2.0) - (y + h / 2.0));
     m_layers[index] = m;
     notifyLayers();
     return boxOf(index);
@@ -552,11 +562,11 @@ void ImageCanvasBridge::scaleLayer(int index, qreal factor) {
         const qreal cx = b.value("cx").toDouble(), cy = b.value("cy").toDouble();
         QVariantMap m = m_layers.at(i).toMap();
         // 底部 +/- 是整体缩放：框与内容尺寸同步变化，不是裁剪。
-        // 以框中心为锚点时，内容相对框的局部偏移也按同比例缩放。
+        // 以框中心为锚点缩放，图片相对框中心的偏移也按同比例缩放。
         m["contentW"] = m.value("contentW", b.value("w").toDouble()).toDouble() * factor;
         m["contentH"] = m.value("contentH", b.value("h").toDouble()).toDouble() * factor;
-        m["contentX"] = m.value("contentX", 0).toDouble() * factor;
-        m["contentY"] = m.value("contentY", 0).toDouble() * factor;
+        m["contentOX"] = m.value("contentOX", 0).toDouble() * factor;
+        m["contentOY"] = m.value("contentOY", 0).toDouble() * factor;
         m["w"] = std::max(1.0, w); m["h"] = std::max(1.0, h);
         m["x"] = cx - w / 2.0;     m["y"] = cy - h / 2.0;
         m_layers[i] = m;
@@ -567,11 +577,26 @@ void ImageCanvasBridge::scaleLayer(int index, qreal factor) {
     notifyContent();
 }
 
+// 旋转 90° 的整数倍。裁剪框始终正置，所以旋转后框的宽高互换、中心不变；
+// 图片内容绕「裁剪框中心」转动（旋转前看到的那块内容整体一起转），因此图片
+// 相对框中心的偏移也跟着转同样的角度。
 void ImageCanvasBridge::rotateLayer(int index, qreal degrees) {
     auto apply = [&](int i) {
         QVariantMap m = m_layers.at(i).toMap();
         const qreal r = m.value("rotation", 0).toDouble() + degrees;
         m["rotation"] = std::fmod(std::fmod(r, 360.0) + 360.0, 360.0);
+        const qreal w = m.value("w", 1).toDouble(), h = m.value("h", 1).toDouble();
+        const qreal cx = m.value("x", 0).toDouble() + w / 2.0;
+        const qreal cy = m.value("y", 0).toDouble() + h / 2.0;
+        const qreal ox = m.value("contentOX", 0).toDouble();
+        const qreal oy = m.value("contentOY", 0).toDouble();
+        // 框的宽高互换，中心不动
+        m["w"] = h; m["h"] = w;
+        m["x"] = cx - h / 2.0; m["y"] = cy - w / 2.0;
+        // 偏移随图片一起旋转。界面坐标 y 向下，正向角度为顺时针：
+        //   +90°: (ox, oy) → (-oy, ox)      -90°: (ox, oy) → (oy, -ox)
+        m["contentOX"] = degrees > 0 ? -oy :  oy;
+        m["contentOY"] = degrees > 0 ?  ox : -ox;
         m_layers[i] = m;
     };
     if (index >= 0) { if (index < m_layers.size()) apply(index); }
@@ -601,6 +626,7 @@ void ImageCanvasBridge::resetLayer(int index) {
         m["w"] = sw; m["h"] = sh;
         m["x"] = cx - sw / 2.0; m["y"] = cy - sh / 2.0;
         m["contentW"] = sw; m["contentH"] = sh;
+        m["contentOX"] = 0.0; m["contentOY"] = 0.0;
         m["rotation"] = 0.0; m["flipH"] = false; m["flipV"] = false;
         m_layers[i] = m;
     };
@@ -629,9 +655,10 @@ QVariantMap ImageCanvasBridge::compose(const QVariantList& images, int labelMode
     struct Part {
         QImage img;
         int index = 0;
+        int zOrder = 0;                            // 叠放顺序（数值大的在上面）
         // 画布坐标（预览像素）
         qreal x = 0, y = 0, w = 0, h = 0;        // 裁剪框
-        qreal cx = 0, cy = 0, cw = 0, ch = 0;    // 图片内容的左上角与尺寸
+        qreal ccx = 0, ccy = 0, cw = 0, ch = 0;  // 图片中心（画布坐标）与内容尺寸
         qreal rotation = 0;
         bool flipH = false, flipV = false;
         // 以下为导出像素
@@ -656,6 +683,7 @@ QVariantMap ImageCanvasBridge::compose(const QVariantList& images, int labelMode
         Part p;
         p.img = im;
         p.index = i;
+        p.zOrder = m.value("z", i).toInt();
         p.x = m.value("x", 0).toDouble();
         p.y = m.value("y", 0).toDouble();
         p.w = std::max(1.0, m.value("w", im.width()).toDouble());
@@ -663,10 +691,9 @@ QVariantMap ImageCanvasBridge::compose(const QVariantList& images, int labelMode
         p.cw = m.value("contentW", p.w).toDouble();
         p.ch = m.value("contentH", p.h).toDouble();
         if (p.cw <= 0 || p.ch <= 0) continue;
-        // QML 里内容定位在 (-contentX, -contentY)，
-        // 因此它在画布上的左上角是 (x - contentX, y - contentY)。
-        p.cx = p.x - m.value("contentX", 0).toDouble();
-        p.cy = p.y - m.value("contentY", 0).toDouble();
+        // 图片中心 = 裁剪框中心 + 偏移（与界面 delegate 一致）
+        p.ccx = p.x + p.w / 2.0 + m.value("contentOX", 0).toDouble();
+        p.ccy = p.y + p.h / 2.0 + m.value("contentOY", 0).toDouble();
         p.rotation = m.value("rotation", 0).toDouble();
         p.flipH = m.value("flipH", false).toBool();
         p.flipV = m.value("flipV", false).toBool();
@@ -675,21 +702,49 @@ QVariantMap ImageCanvasBridge::compose(const QVariantList& images, int labelMode
         parts << p;
     }
     if (parts.isEmpty() || scale <= 0) return {};
+    // 按叠放顺序从下到上绘制，重叠时的遮挡关系与画布上一致
+    std::stable_sort(parts.begin(), parts.end(),
+                     [](const Part& a, const Part& b) { return a.zOrder < b.zOrder; });
 
     for (Part& p : parts) {
         const qreal W = p.img.width(), H = p.img.height();
-        const qreal centerX = p.x + p.w / 2.0, centerY = p.y + p.h / 2.0;
-        // 换算到「以裁剪框中心为原点、单位为导出像素」的图层坐标系
-        const qreal left = (p.cx - centerX) * scale, top = (p.cy - centerY) * scale;
         p.dw = p.cw * scale;
         p.dh = p.ch * scale;
         p.native = std::abs(p.dw - W) < 1e-4 && std::abs(p.dh - H) < 1e-4;
+        // 图层变换与界面 delegate 一致：图片绕自身中心旋转、翻转，裁剪框是画布上
+        // 正置的矩形（不随图片旋转）。
+        // 旋转为 90° 整数倍时像素一一对应，中心也取整，保证整像素对齐；
+        // 其余角度包围盒向外取整。
+        p.axisAligned = std::fmod(std::abs(p.rotation), 90.0) < 1e-6;
+        // 换算到「以图片中心为原点、单位为导出像素」的图层坐标系
+        p.tx = p.ccx * scale;
+        p.ty = p.ccy * scale;
+        if (p.axisAligned) { p.tx = std::round(p.tx); p.ty = std::round(p.ty); }
+        // 图片左上角相对图片中心的位置
+        const qreal left = -p.dw / 2.0, top = -p.dh / 2.0;
         p.ix = std::round(left);
         p.iy = std::round(top);
+        // 把裁剪框的四个角变换到图层坐标系（与绘制相反：先逆翻转、再逆旋转），
+        // 取其包围盒作为裁剪范围。旋转是 90° 整数倍时它仍是正置矩形。
+        const qreal rad = qDegreesToRadians(p.rotation);
+        const qreal co = std::cos(rad), si = std::sin(rad);
+        const qreal fc[4][2] = {
+            { p.x, p.y }, { p.x + p.w, p.y },
+            { p.x + p.w, p.y + p.h }, { p.x, p.y + p.h }
+        };
+        qreal bx0 = 1e18, by0 = 1e18, bx1 = -1e18, by1 = -1e18;
+        for (const auto& c : fc) {
+            qreal ex = c[0] * scale - p.tx, ey = c[1] * scale - p.ty;
+            if (p.flipH) ex = -ex;
+            if (p.flipV) ey = -ey;
+            const qreal qx =  ex * co + ey * si;
+            const qreal qy = -ex * si + ey * co;
+            bx0 = std::min(bx0, qx); bx1 = std::max(bx1, qx);
+            by0 = std::min(by0, qy); by1 = std::max(by1, qy);
+        }
         // 裁剪框与图片的交集（图层坐标系）
-        const qreal bx0 = -p.w / 2.0 * scale, by0 = -p.h / 2.0 * scale;
-        const qreal x0f = std::max(bx0, left), x1f = std::min(bx0 + p.w * scale, left + p.dw);
-        const qreal y0f = std::max(by0, top),  y1f = std::min(by0 + p.h * scale, top + p.dh);
+        const qreal x0f = std::max(bx0, left), x1f = std::min(bx1, left + p.dw);
+        const qreal y0f = std::max(by0, top),  y1f = std::min(by1, top + p.dh);
         if (x1f - x0f < 0.5 || y1f - y0f < 0.5) continue;   // 没有可见内容
         int c0, c1, r0, r1;   // 可见范围相对图片左上角的整像素区间
         if (p.native) {
@@ -713,16 +768,8 @@ QVariantMap ImageCanvasBridge::compose(const QVariantList& images, int labelMode
         p.vh = r1 - r0;
         if (p.vw <= 0 || p.vh <= 0) continue;
 
-        // 图层变换与界面 delegate 一致：以裁剪框中心为原点，先旋转、再翻转
+        // 可见范围的四个角经「先旋转、再翻转」后落到画布上的位置
         // （界面实测：rotation 在内，transform 里的翻转在外；顺序反了结果会差 180°）。
-        // 旋转为 90° 整数倍时像素一一对应，中心也取整，保证整像素对齐；
-        // 其余角度包围盒向外取整。
-        p.axisAligned = std::fmod(std::abs(p.rotation), 90.0) < 1e-6;
-        p.tx = centerX * scale;
-        p.ty = centerY * scale;
-        if (p.axisAligned) { p.tx = std::round(p.tx); p.ty = std::round(p.ty); }
-        const qreal rad = qDegreesToRadians(p.rotation);
-        const qreal co = std::cos(rad), si = std::sin(rad);
         p.minX = 1e18; p.minY = 1e18; p.maxX = -1e18; p.maxY = -1e18;
         const qreal corners[4][2] = {
             { qreal(p.vx0), qreal(p.vy0) }, { qreal(p.vx0 + p.vw), qreal(p.vy0) },

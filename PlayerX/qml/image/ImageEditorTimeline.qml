@@ -1,0 +1,736 @@
+// ImageEditorTimeline.qml — 时间线面板：工具栏、刻度、片段、播放位置
+//
+// 交互（与常见剪辑软件一致）：
+//   · 点击刻度或轨道空白处、按住拖动 → 移动播放位置；点空白处同时取消选中
+//   · 点击片段 → 选中（按住 Ctrl / Shift 多选），暂停播放，播放位置对齐到片段的左端，
+//     预览同步切换到这个片段；按住片段左右拖动 → 调整顺序，其余片段自动让位，
+//     靠近片段边界或播放位置时吸附，松开后播放位置跟随被移动的片段
+//   · 拖片段两端 → 裁剪：视频裁掉开头或结尾，图片调整显示时长；后面的片段自动跟上
+//   · 把素材库里的素材拖进来 → 按插入位置的提示线加入时间线
+//   · 工具栏右侧调整时间线缩放；按住 Ctrl 滚动滚轮也可以缩放
+import QtQuick
+import PlayerX.ImageTools 1.0
+import "ImageEd.js" as Ed
+
+Item {
+    id: tl
+
+    readonly property real originX: 18       // 时间线内容左侧的留白
+    readonly property real rulerH: 26        // 刻度高度
+    // 主轨道（片段）与文字轨道：与常见剪辑软件一致，主轨道在刻度正下方，文字轨道在主轨道下方
+    readonly property real trackY: rulerH + 10
+    readonly property real trackH: 58
+    readonly property real textTrackY: trackY + trackH + 9
+    readonly property real textTrackH: 26
+    // 正在拖动的文字片段 { index, start }
+    property var textMoving: null
+    // 正在拖动排序的片段 { index, t, target, snapT }
+    property var moving: null
+    // 从素材库拖入时的插入位置（秒），小于 0 表示没有在拖入
+    property real insertT: -1
+
+    // 时间线内容覆盖的时间范围（至少铺满可视区域）
+    function contentDuration() {
+        return Math.max(ed.totalDuration() + 240 / ed.pxPerSec, (flick.width - originX - 40) / ed.pxPerSec)
+    }
+    // 刻度间隔（秒）：保证相邻刻度至少 72 像素
+    function tickStep() {
+        const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
+        for (let i = 0; i < steps.length; ++i)
+            if (steps[i] * ed.pxPerSec >= 72) return steps[i]
+        return 1200
+    }
+    function tickText(t, step) {
+        const m = Math.floor(t / 60)
+        const s = t - m * 60
+        return m + ":" + (step < 1 ? s.toFixed(1) : String(Math.round(s))).padStart(step < 1 ? 4 : 2, "0")
+    }
+    // 面板坐标（相对工作区）是否落在时间线内
+    function containsEd(x, y) {
+        const p = ed.mapFromItem(tl, 0, 0)
+        return x >= p.x && x <= p.x + tl.width && y >= p.y && y <= p.y + tl.height
+    }
+    // 工作区坐标处对应的时间
+    function timeAtEd(x) {
+        const p = ed.mapFromItem(tl, 0, 0)
+        return Math.max(0, (x - p.x - originX + flick.contentX) / ed.pxPerSec)
+    }
+    // 播放位置对应的横坐标（内容坐标）
+    function playheadX() { return originX + ed.playhead * ed.pxPerSec }
+    // 让播放位置保持在可视范围内（播放中、跳转、缩放后）
+    function ensureVisible() {
+        const x = playheadX()
+        if (x < flick.contentX + 60) flick.contentX = Math.max(0, x - 60)
+        else if (x > flick.contentX + flick.width - 90)
+            flick.contentX = x - flick.width + 90
+    }
+    function zoomBy(f) {
+        // 以当前可视范围的中点为基准缩放
+        const mid = (flick.contentX + flick.width / 2 - originX) / ed.pxPerSec
+        ed.pxPerSec = Ed.clamp(ed.pxPerSec * f, 2, 1200)
+        flick.contentX = Math.max(0, mid * ed.pxPerSec + originX - flick.width / 2)
+    }
+    // 时间线上的滚轮：上下滚动 = 横向滚动时间线；按住 Ctrl = 以指针处为基准缩放。
+    // 由下面的滚轮处理器调用（x 为指针在时间线面板中的横坐标）
+    function handleWheel(angleDelta, pixelDelta, mods, x) {
+        if ((mods & Qt.ControlModifier) !== 0) {
+            // 指针指向的时刻在缩放前后保持在屏幕同一位置
+            const fx = x + flick.contentX
+            const t = (fx - originX) / ed.pxPerSec
+            ed.pxPerSec = Ed.clamp(ed.pxPerSec * (angleDelta.y > 0 ? 1.15 : 1 / 1.15), 2, 1200)
+            flick.contentX = Ed.clamp(t * ed.pxPerSec + originX - x, 0, flick.contentWidth - flick.width)
+        } else {
+            // 触控板给出像素位移，鼠标滚轮给出滚动格数（每格 120）
+            let dx
+            if (pixelDelta.x !== 0) dx = -pixelDelta.x
+            else if (pixelDelta.y !== 0) dx = -pixelDelta.y
+            else if (angleDelta.y !== 0) dx = -angleDelta.y / 120 * 64
+            else dx = -angleDelta.x / 120 * 64
+            flick.contentX = Ed.clamp(flick.contentX + dx, 0, flick.contentWidth - flick.width)
+        }
+    }
+    function fitWidth() {
+        const total = ed.totalDuration()
+        if (total <= 0) return
+        ed.pxPerSec = Ed.clamp((flick.width - originX - 80) / total, 2, 1200)
+        flick.contentX = 0
+    }
+
+    Connections {
+        target: ed
+        function onPlayheadChanged() { tl.ensureVisible() }
+        function onPxPerSecChanged() { tl.ensureVisible() }
+    }
+
+    Rectangle { anchors.fill: parent; color: Ed.cPanel }
+    Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Ed.cLine }
+
+    // ══ 工具栏 ══
+    Item {
+        id: toolbar
+        objectName: "tlToolbar"
+        anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+        height: 38
+        Row {
+            objectName: "tlLeftRow"
+            anchors.left: parent.left; anchors.leftMargin: 8
+            anchors.verticalCenter: parent.verticalCenter; spacing: 2
+            ImageEdButton { icon: "undo"; tip: "撤销（Ctrl+Z）"; enabled: ed.canUndo; onClicked: ed.undo() }
+            ImageEdButton { icon: "redo"; tip: "重做（Ctrl+Shift+Z）"; enabled: ed.canRedo; onClicked: ed.redo() }
+            Item { width: 6; height: 1 }
+            ImageEdButton { icon: "snap"; text: "磁吸"; checked: ed.snap; tip: "拖动时吸附到片段边界与播放位置"
+                onClicked: ed.snap = !ed.snap }
+            Item { width: 6; height: 1 }
+            ImageEdButton { icon: "split"; text: "分割"; tip: "在播放位置处把片段切成两段（Ctrl+B）"
+                enabled: ed.editing && ed.clips.length > 0; onClicked: ed.splitAtPlayhead() }
+            ImageEdButton { icon: "trash"; text: "删除"; tip: "删除所选片段（Delete）"
+                enabled: ed.editing && ed.selection.length > 0; onClicked: ed.removeSelected() }
+            ImageEdButton { icon: "copy"; tip: "复制所选片段（Ctrl+C）"
+                enabled: ed.selection.length > 0; onClicked: ed.copySelected() }
+            ImageEdButton { icon: "paste"; tip: "粘贴到所选片段之后（Ctrl+V）"
+                enabled: ed.editing && ed._clipboard.length > 0; onClicked: ed.paste() }
+            Item { width: 6; height: 1 }
+            ImageEdButton { icon: "clear"; text: "清空"; tip: "清空时间线（可撤销）"
+                enabled: ed.editing && ed.clips.length > 0; onClicked: ed.clearTimeline() }
+        }
+        Row {
+            objectName: "tlRightRow"
+            anchors.right: parent.right; anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter; spacing: 4
+            Item { width: 4; height: 1 }
+            ImageEdButton { icon: "zoomOut"; tip: "缩小时间线"; onClicked: tl.zoomBy(1 / 1.4) }
+            // 窄的时候省掉缩放滑杆，避免和左侧的工具按钮重叠
+            ImageEdSlider {
+                visible: tl.width > 600
+                anchors.verticalCenter: parent.verticalCenter
+                width: 90
+                from: 0; to: 1; showFill: false
+                // 缩放范围 2 ~ 1200 像素/秒，按对数分布
+                readonly property real lo: Math.log(2)
+                readonly property real hi: Math.log(1200)
+                value: (Math.log(ed.pxPerSec) - lo) / (hi - lo)
+                onCommitted: ed.pxPerSec = Math.exp(lo + Ed.clamp(value, 0, 1) * (hi - lo))
+            }
+            ImageEdButton { icon: "zoomIn"; tip: "放大时间线"; onClicked: tl.zoomBy(1.4) }
+            ImageEdButton { icon: "fit"; text: "适应"; tip: "时间线铺满宽度"; onClicked: tl.fitWidth() }
+        }
+    }
+
+    // ══ 时间线内容（可横向滚动）══
+    Flickable {
+        id: flick
+        objectName: "tlFlick"
+        anchors.top: toolbar.bottom; anchors.bottom: parent.bottom
+        anchors.left: parent.left; anchors.right: parent.right
+        anchors.bottomMargin: 8
+        contentWidth: Math.max(width, ed.totalDuration() * ed.pxPerSec + originX + 240)
+        contentHeight: height
+        flickableDirection: Flickable.HorizontalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+
+        Item {
+            id: content
+            width: Math.max(flick.width, ed.totalDuration() * ed.pxPerSec + tl.originX + 240)
+            height: flick.height
+
+            // 刻度
+            Item {
+                id: ruler
+                width: parent.width; height: tl.rulerH
+                readonly property real step: tl.tickStep()
+                Repeater {
+                    // 小刻度
+                    model: Math.max(0, Math.ceil(tl.contentDuration() / (ruler.step / 5)) + 1)
+                    Rectangle {
+                        required property int index
+                        visible: (ruler.step / 5) * ed.pxPerSec >= 7 && index % 5 !== 0
+                        x: tl.originX + index * (ruler.step / 5) * ed.pxPerSec
+                        y: ruler.height - 5
+                        width: 1; height: 5
+                        color: Ed.cDim2
+                    }
+                }
+                Repeater {
+                    model: Math.max(0, Math.floor(tl.contentDuration() / ruler.step) + 1)
+                    Item {
+                        required property int index
+                        x: tl.originX + index * ruler.step * ed.pxPerSec
+                        y: 0
+                        width: ruler.step * ed.pxPerSec; height: ruler.height
+                        Rectangle { y: parent.height - 9; width: 1; height: 9; color: Ed.cDim2 }
+                        Text { x: 5; anchors.verticalCenter: parent.verticalCenter
+                            text: tl.tickText(index * ruler.step, ruler.step)
+                            color: Ed.cDim; font.pixelSize: 10 }
+                    }
+                }
+            }
+
+            // 轨道空白处：按下拖动移动播放位置；点击取消选中
+            MouseArea {
+                objectName: "trackMa"
+                y: tl.rulerH
+                width: parent.width; height: parent.height - tl.rulerH
+                preventStealing: true
+                cursorShape: Qt.ClosedHandCursor
+                onPressed: (m) => {
+                    if (ed.selection.length > 0) ed.selection = []
+                    if (ed.host) ed.host._clearSelection()
+                    ed.pause()
+                    ed.playhead = Ed.clamp((m.x - tl.originX) / ed.pxPerSec, 0, ed.totalDuration())
+                }
+                onPositionChanged: (m) => {
+                    if (pressed) ed.playhead = Ed.clamp((m.x - tl.originX) / ed.pxPerSec, 0, ed.totalDuration())
+                }
+            }
+            // 文字轨道上的文字片段
+            Repeater {
+                model: ed.texts.length
+                delegate: textDelegate
+            }
+
+            // 轨道底色
+            Rectangle {
+                x: tl.originX - 8; y: tl.trackY - 7
+                width: parent.width - tl.originX + 16; height: tl.trackH + 14
+                color: Ed.cBg
+                radius: 6
+                Rectangle { anchors.fill: parent; color: "transparent"; border.color: Ed.cLine; border.width: 1; radius: 6 }
+            }
+
+            // 片段
+            Repeater {
+                model: ed.clips.length
+                delegate: clipDelegate
+            }
+
+            // 素材拖入时的插入位置提示线
+            Rectangle {
+                visible: tl.insertT >= 0
+                x: tl.originX + tl.insertT * ed.pxPerSec - 1
+                y: tl.trackY - 4
+                width: 2; height: tl.trackH + 8
+                color: Ed.cSel
+                Rectangle { anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter
+                    width: 8; height: 5; color: Ed.cSel }
+            }
+
+            // 播放位置指示线
+            Rectangle {
+                x: tl.playheadX()
+                y: 0; width: 1; height: parent.height
+                color: "#ffffff"
+                Rectangle {
+                    anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter
+                    width: 11; height: 13; color: "transparent"
+                    // 顶部的三角手柄
+                    Canvas {
+                        anchors.fill: parent
+                        onPaint: {
+                            const c = getContext("2d")
+                            c.reset()
+                            c.fillStyle = "#ffffff"
+                            c.beginPath()
+                            c.moveTo(0, 0); c.lineTo(parent.width, 0); c.lineTo(parent.width, 6)
+                            c.lineTo(parent.width / 2, parent.height); c.lineTo(0, 6)
+                            c.closePath(); c.fill()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 刻度条上的拖动（盖在滚动区域之上，不随内容滚动）
+    MouseArea {
+        objectName: "rulerMa"
+        // 紧贴在工具栏下方。注意 bottom 是锚线而不是数值，这里要用「纵坐标 + 高度」
+        y: toolbar.y + toolbar.height; height: tl.rulerH
+        width: parent.width
+        cursorShape: Qt.ClosedHandCursor
+        preventStealing: true
+        onPressed: (m) => { ed.pause(); ed.playhead = Ed.clamp((m.x - tl.originX + flick.contentX) / ed.pxPerSec, 0, ed.totalDuration()) }
+        onPositionChanged: (m) => { if (pressed) ed.playhead = Ed.clamp((m.x - tl.originX + flick.contentX) / ed.pxPerSec, 0, ed.totalDuration()) }
+    }
+
+    // 滚轮处理器：时间线是一个可滚动区域，滚动区域会优先拿走滚轮事件，
+    // 放在各控件上的滚轮处理收不到；专用的滚轮处理器优先级更高
+    WheelHandler {
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: (event) => tl.handleWheel(event.angleDelta, event.pixelDelta, event.modifiers, point.position.x)
+    }
+
+    // 两条轨道下方的空白处：按住拖动框选片段。
+    // 轨道的位置是相对滚动区域（flick）计算的，而这里相对整个面板，所以要加上 flick.y。
+    // 否则这块区域会向上盖住轨道的下部：点片段的下半部分会被当成框选，只选中而不切换预览
+    MouseArea {
+        id: marqueeMa
+        objectName: "tlMarquee"
+        y: flick.y + tl.textTrackY + tl.textTrackH + 10
+        width: parent.width
+        height: Math.max(0, flick.y + flick.height - y)
+        preventStealing: true
+        cursorShape: Qt.CrossCursor
+        property real sx: 0
+        property real sy: 0
+        onPressed: (m) => {
+            sx = m.x; sy = m.y
+            marquee.x = m.x; marquee.y = m.y + y
+            marquee.width = 0; marquee.height = 0
+            marquee.visible = true
+        }
+        onPositionChanged: (m) => {
+            if (!pressed) return
+            marquee.x = Math.min(sx, m.x)
+            marquee.y = Math.min(sy, m.y) + y
+            marquee.width = Math.abs(m.x - sx)
+            marquee.height = Math.abs(m.y - sy)
+        }
+        onReleased: {
+            marquee.visible = false
+            // 换算成时间线上的时间范围，选中与之相交的片段
+            const x1 = Math.min(sx, mouseX) + flick.contentX - tl.originX
+            const x2 = Math.max(sx, mouseX) + flick.contentX - tl.originX
+            // 只点了一下、没有拖动：当作点击空白处，取消选中
+            if (x2 - x1 < 3) {
+                if (ed.selection.length > 0) ed.selection = []
+                ed.selectedText = -1
+                if (ed.host) ed.host._clearSelection()
+                return
+            }
+            const t1 = x1 / ed.pxPerSec, t2 = x2 / ed.pxPerSec
+            const sel = []
+            for (let i = 0; i < ed.clips.length; ++i) {
+                const s = ed.clipStart(i), e = s + ed.displayDur(ed.clips[i])
+                if (e > t1 + 0.01 && s < t2 - 0.01) sel.push(i)
+            }
+            ed.selection = sel
+            ed.selectedText = -1
+            if (ed.host) ed.host._clearSelection()
+            // 框选后只选中一个片段：与单击一样，播放位置对齐到它的左端，预览显示它
+            if (sel.length === 1) ed.focusClip(sel[0])
+        }
+        onCanceled: marquee.visible = false
+    }
+    // 框选的范围提示
+    Rectangle {
+        id: marquee
+        visible: false
+        z: 50
+        color: "#22ffffff"
+        border.color: Ed.cSel
+        border.width: 1
+    }
+
+    // 横向滚动指示
+    Rectangle {
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 2
+        anchors.left: parent.left; anchors.right: parent.right; anchors.leftMargin: 12; anchors.rightMargin: 12
+        height: 3; radius: 1.5; color: Ed.cLine
+        visible: flick.contentWidth > flick.width + 2
+        Rectangle {
+            height: parent.height; radius: parent.height / 2; color: Ed.cDim2
+            width: Math.max(24, parent.width * flick.width / flick.contentWidth)
+            x: (parent.width - width) * (flick.contentX / Math.max(1, flick.contentWidth - flick.width))
+            Behavior on color { ColorAnimation { duration: 80 } }
+        }
+    }
+
+    // 空时间线的提示
+    Item {
+        anchors.fill: flick
+        visible: ed.clips.length === 0
+        Rectangle {
+            x: tl.originX - 8; y: tl.trackY - 7
+            width: parent.width - tl.originX + 16; height: tl.trackH + 14
+            color: "transparent"; radius: 8
+            border.color: Ed.cLine2; border.width: 1
+        }
+        Text {
+            x: tl.originX; y: tl.trackY
+            width: parent.width - tl.originX; height: tl.trackH
+            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+            text: ed._drag !== null ? "松开，把素材加入时间线" : "素材拖拽到这里，开始你的大作吧~"
+            color: ed._drag !== null ? Ed.cText : Ed.cDim
+            font.pixelSize: 13
+        }
+    }
+
+    // 接收从访达拖入的文件
+    DropArea {
+        anchors.fill: flick
+        onEntered: (drag) => { drag.accepted = (drag.urls && drag.urls.length > 0) || drag.hasText }
+        onDropped: (drop) => {
+            if (drop.urls && drop.urls.length > 0) {
+                const added = ed.host ? ed.host._importPaths(drop.urls) : []
+                if (added.length > 0) ed.addClips(added, tl.snapDrop(drop.x))
+            } else if (drop.hasText) {
+                const added = ed.host ? ed.host._importPaths(drop.text.split("\n")) : []
+                if (added.length > 0) ed.addClips(added, tl.snapDrop(drop.x))
+            }
+        }
+    }
+    function snapDrop(x) {
+        return ed.snapTime(Math.max(0, (x - tl.originX + flick.contentX) / ed.pxPerSec))
+    }
+
+    // ══ 文字片段 ══
+    Component {
+        id: textDelegate
+        Item {
+            id: textItem
+            required property int index
+            readonly property var td: ed.texts[index] || ({ start: 0, dur: 0.5, text: "" })
+            readonly property bool sel: ed.selectedText === index
+            readonly property bool isMoving: tl.textMoving !== null && tl.textMoving.index === index
+            x: tl.originX + (isMoving ? tl.textMoving.start : td.start) * ed.pxPerSec
+            y: tl.textTrackY
+            width: Math.max(14, (isMoving ? tl.textMoving.dur : td.dur) * ed.pxPerSec)
+            height: tl.textTrackH
+            z: 8
+
+            Rectangle {
+                anchors.fill: parent
+                radius: 4
+                color: textItem.sel ? "#3a3a42" : "#2a2a30"
+                border.width: textItem.sel ? 2 : 1
+                border.color: textItem.sel ? Ed.cSel : (textMa.containsMouse ? Ed.cDim : Ed.cLine2)
+                clip: true
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left; anchors.leftMargin: 6
+                    spacing: 5
+                    Text { text: "T"; color: Ed.cDim; font.pixelSize: 11; font.bold: true
+                        anchors.verticalCenter: parent.verticalCenter }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: textItem.td.text
+                        color: Ed.cText; font.pixelSize: 11
+                        elide: Text.ElideRight
+                        width: Math.max(0, textItem.width - 28)
+                    }
+                }
+            }
+            // 主体：点击选中；左右拖动调整起点
+            MouseArea {
+                id: textMa
+                objectName: "textBody"
+                anchors.fill: parent
+                anchors.leftMargin: 7; anchors.rightMargin: 7
+                acceptedButtons: Qt.LeftButton
+                hoverEnabled: true
+                cursorShape: Qt.OpenHandCursor
+                preventStealing: true
+                property real pressX: 0
+                property real pressStart: 0
+                property bool moved: false
+                // 按下时没有按 Ctrl / Shift：这次是单独点选
+                property bool plainClick: false
+                property var before: null
+                onPressed: (m) => {
+                    pressX = textMa.mapToItem(content, m.x, m.y).x
+                    pressStart = textItem.td.start
+                    moved = false
+                    plainClick = (m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier)) === 0
+                    ed.clickText(textItem.index, m.modifiers)
+                }
+                onPositionChanged: (m) => {
+                    if (!pressed) return
+                    const x = textMa.mapToItem(content, m.x, m.y).x
+                    if (!moved) {
+                        if (Math.abs(x - pressX) < 6) return
+                        moved = true
+                        before = ed._snap()
+                    }
+                    const total = ed.totalDuration()
+                    let st = pressStart + (x - pressX) / ed.pxPerSec
+                    if (ed.snap) {
+                        const tol = 8 / ed.pxPerSec
+                        if (Math.abs(st - ed.playhead) < tol) st = ed.playhead
+                    }
+                    st = Ed.clamp(st, 0, Math.max(0, total - 0.2))
+                    tl.textMoving = { index: textItem.index, start: st, dur: textItem.td.dur }
+                }
+                onReleased: {
+                    if (moved && tl.textMoving !== null) {
+                        const mv = tl.textMoving
+                        const b = before
+                        tl.textMoving = null
+                        ed.moveText(mv.index, mv.start, b)
+                        // 拖动后播放位置跟随这条文字，预览里继续能看到它
+                        ed.focusText(mv.index)
+                    } else if (plainClick) {
+                        // 单击（没有拖动）：暂停播放，播放位置对齐到这条文字的左端，预览里就能看到它
+                        ed.focusText(textItem.index)
+                    }
+                    before = null
+                }
+                onCanceled: { tl.textMoving = null; before = null }
+            }
+            // 左端：推迟起点（结束时间不变）
+            Rectangle {
+                width: 7; height: parent.height
+                anchors.left: parent.left
+                color: tlm.containsMouse || tlm.pressed ? Ed.cSel : "transparent"
+                MouseArea {
+                    id: tlm
+                    objectName: "textTrimL"
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
+                    preventStealing: true
+                    property var before: null
+                    property real anchorX: 0
+                    onPressed: (m) => { before = ed._snap(); anchorX = tlm.mapToItem(content, m.x, 0).x }
+                    onPositionChanged: (m) => { if (pressed) _apply(m) }
+                    function _apply(m) {
+                        const b = before.texts[textItem.index]
+                        const dt = (tlm.mapToItem(content, m.x, 0).x - anchorX) / ed.pxPerSec
+                        const start = Ed.clamp(b.start + dt, 0, b.start + b.dur - 0.2)
+                        ed._setText(textItem.index, { start: start, dur: b.dur - (start - b.start) })
+                    }
+                    onReleased: { if (before) { ed._commit(before); before = null } }
+                }
+            }
+            // 右端：调整时长
+            Rectangle {
+                width: 7; height: parent.height
+                anchors.right: parent.right
+                color: trm.containsMouse || trm.pressed ? Ed.cSel : "transparent"
+                MouseArea {
+                    id: trm
+                    objectName: "textTrimR"
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
+                    preventStealing: true
+                    property var before: null
+                    property real anchorX: 0
+                    onPressed: (m) => { before = ed._snap(); anchorX = trm.mapToItem(content, m.x, 0).x }
+                    onPositionChanged: (m) => { if (pressed) _apply(m) }
+                    function _apply(m) {
+                        const b = before.texts[textItem.index]
+                        const dt = (trm.mapToItem(content, m.x, 0).x - anchorX) / ed.pxPerSec
+                        ed._setText(textItem.index, { dur: Ed.clamp(b.dur + dt, 0.2, ed.totalDuration() - b.start) })
+                    }
+                    onReleased: { if (before) { ed._commit(before); before = null } }
+                }
+            }
+        }
+    }
+
+    // ══ 片段 ══
+    Component {
+        id: clipDelegate
+        Item {
+            id: clipItem
+            required property int index
+            readonly property var c: ed.clips[index] || ({ isVideo: false, tout: 0.05, name: "" })
+            readonly property bool sel: ed.selection.indexOf(clipItem.index) >= 0
+            readonly property bool isMoving: tl.moving !== null && tl.moving.index === clipItem.index
+            x: tl.originX + (clipItem.isMoving ? tl.moving.t : ed.displayStart(clipItem.index)) * ed.pxPerSec
+            y: tl.trackY
+            width: Math.max(5, ed.displayDur(clipItem.c) * ed.pxPerSec)
+            height: tl.trackH
+            z: clipItem.isMoving ? 10 : 1
+            opacity: clipItem.isMoving ? 0.92 : 1
+
+            Rectangle {
+                anchors.fill: parent
+                radius: 5
+                color: clipItem.c.isVideo ? Ed.cClipVid : Ed.cClipImg
+                border.width: clipItem.sel ? 2 : 1
+                border.color: clipItem.sel ? Ed.cSel : (bodyMa.containsMouse ? Ed.cDim : Ed.cLine2)
+                clip: true
+                Behavior on border.color { ColorAnimation { duration: 80 } }
+                // 图片片段：缩略图铺满
+                Repeater {
+                    model: clipItem.c.isVideo ? 0 : Math.ceil(clipItem.width / 62)
+                    ImageDisplayItem {
+                        required property int index
+                        x: index * 62 + 3; y: 3
+                        width: Math.min(56, Math.max(1, clipItem.width - index * 62 - 6)); height: clipItem.height - 6
+                        image: ImageBridge.thumbnail(clipItem.c.path, 240)
+                    }
+                }
+                // 视频片段：左侧一张缩略图
+                ImageDisplayItem {
+                    id: clipThumb
+                    visible: clipItem.c.isVideo && ed._thumbs[clipItem.c.path] !== undefined
+                    x: 3; y: 3; width: Math.min(72, clipItem.width - 6); height: clipItem.height - 6
+                    // 缩略图由底层直接提供；还没有时保持隐藏
+                    image: { const v = ed._thumbVer; return ed.mediaEngine.thumbImage(clipItem.c.path) }
+                    Component.onCompleted: ed.requestVideoThumb(clipItem.c.path)
+                }
+                // 名称与时长
+                Rectangle {
+                    x: 3; y: 3
+                    width: nameText.implicitWidth + 10; height: 16; radius: 3
+                    color: "#c8101012"
+                    visible: clipItem.width > 26
+                    Text {
+                        id: nameText
+                        anchors.centerIn: parent
+                        text: (clipItem.c.isVideo ? "" : "") + (clipItem.c.name || "")
+                        color: Ed.cText; font.pixelSize: 10
+                        elide: Text.ElideRight
+                        width: Math.min(implicitWidth, Math.max(10, clipItem.width - 12))
+                    }
+                }
+                Text {
+                    anchors.left: parent.left; anchors.leftMargin: 6; anchors.bottom: parent.bottom; anchors.bottomMargin: 4
+                    visible: clipItem.width > 54
+                    text: clipItem.c.isVideo
+                          ? "视频 " + Ed.secText(ed.displayDur(clipItem.c)) + (clipItem.c.speed !== 1 ? " · " + clipItem.c.speed + " 倍速" : "")
+                          : Ed.secText(clipItem.c.tout)
+                    color: "#e6f3f3f5"; font.pixelSize: 10
+                }
+                // 选中时的一层提亮
+                Rectangle { anchors.fill: parent; color: clipItem.sel ? "#14ffffff" : "transparent" }
+            }
+
+            // 片段主体：点击选中；按住左右拖动调整顺序
+            MouseArea {
+                id: bodyMa
+                objectName: "clipBody"
+                anchors.fill: parent
+                anchors.leftMargin: 8; anchors.rightMargin: 8
+                acceptedButtons: Qt.LeftButton
+                hoverEnabled: true
+                cursorShape: Qt.OpenHandCursor
+                // 不让时间线的滚动区域抢走鼠标，否则拖动一开始就会被取消
+                preventStealing: true
+                property real pressX: 0
+                property bool moved: false
+                // 按下时没有按 Ctrl / Shift：这次是单独点选
+                property bool plainClick: false
+                property var before: null
+                onPressed: (m) => {
+                    pressX = bodyMa.mapToItem(content, m.x, m.y).x
+                    moved = false
+                    plainClick = (m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier)) === 0
+                    ed.clickClip(clipItem.index, m.modifiers)
+                }
+                onPositionChanged: (m) => {
+                    if (!pressed) return
+                    const x = bodyMa.mapToItem(content, m.x, m.y).x
+                    const dx = x - pressX
+                    if (!moved) {
+                        if (Math.abs(dx) < 6) return
+                        moved = true
+                        before = ed._snap()
+                        ed.pause()
+                    }
+                    const start = ed.clipStart(clipItem.index)
+                    tl.moving = ed._dragPos(clipItem.index, start + dx / ed.pxPerSec)
+                }
+                onReleased: {
+                    if (moved && tl.moving !== null) {
+                        const mv = tl.moving
+                        tl.moving = null
+                        // 拖动排序后：播放位置跟随这个片段（在它新的左端），预览继续显示它
+                        ed.focusClip(ed.moveClip(mv.index, mv.target, before))
+                    } else if (plainClick) {
+                        // 单击（没有拖动）：暂停播放，播放位置对齐到片段的左端，预览同步切换到它
+                        ed.focusClip(clipItem.index)
+                    }
+                    before = null
+                }
+                onCanceled: { tl.moving = null; before = null }
+            }
+            // 左端：裁剪开头（图片为缩短时长，右端位置不变）
+            Rectangle {
+                width: 9; height: parent.height
+                anchors.left: parent.left
+                color: trimLMa.containsMouse || trimLMa.pressed ? Ed.cSel : "transparent"
+                MouseArea {
+                    id: trimLMa; anchors.fill: parent
+                    objectName: "clipTrimL"
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
+                    preventStealing: true
+                    property var before: null
+                    property real anchorX: 0
+                    onPressed: (m) => { before = ed._snap(); anchorX = trimLMa.mapToItem(content, m.x, 0).x }
+                    onPositionChanged: (m) => { if (!pressed) return; _apply(m) }
+                    function _apply(m) {
+                        const dt = (trimLMa.mapToItem(content, m.x, 0).x - anchorX) / ed.pxPerSec
+                        const c = ed.clips[clipItem.index]
+                        if (c.isVideo)
+                            ed._setClip(clipItem.index, { tin: Ed.clamp(before.clips[clipItem.index].tin + dt * (c.speed || 1), 0, c.tout - 0.05) })
+                        else
+                            ed._setClip(clipItem.index, { tout: Ed.clamp(before.clips[clipItem.index].tout - dt, 0.2, 600) })
+                    }
+                    onReleased: { if (before) { ed._commit(before); before = null } }
+                }
+            }
+            // 右端：视频裁剪结尾；图片调整显示时长
+            Rectangle {
+                width: 9; height: parent.height
+                anchors.right: parent.right
+                color: trimRMa.containsMouse || trimRMa.pressed ? Ed.cSel : "transparent"
+                MouseArea {
+                    id: trimRMa; anchors.fill: parent
+                    objectName: "clipTrimR"
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
+                    preventStealing: true
+                    property var before: null
+                    property real anchorX: 0
+                    onPressed: (m) => { before = ed._snap(); anchorX = trimRMa.mapToItem(content, m.x, 0).x }
+                    onPositionChanged: (m) => { if (!pressed) return; _apply(m) }
+                    function _apply(m) {
+                        const dt = (trimRMa.mapToItem(content, m.x, 0).x - anchorX) / ed.pxPerSec
+                        const c = ed.clips[clipItem.index]
+                        const b = before.clips[clipItem.index]
+                        if (b.isVideo)
+                            ed._setClip(clipItem.index, { tout: Ed.clamp(b.tout + dt * (b.speed || 1), b.tin + 0.05, b.srcDuration) })
+                        else
+                            ed._setClip(clipItem.index, { tout: Ed.clamp(b.tout + dt, 0.2, 600) })
+                    }
+                    onReleased: { if (before) { ed._commit(before); before = null } }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1426 @@
+// ImageEditorView.qml — 图片剪辑工作区（图片模块的主界面，布局参考剪映）
+//
+// 「开始分析」和「剪辑」合并成了一个工作区：
+//   · 左侧  素材库：导入、搜索、排序、缩略图；双击 / 点 + / 拖到时间线即加入时间线
+//   · 中间  预览  ：显示播放位置处的画面，可播放、逐帧；可切换到「分析视图」
+//                   （网格 / 轮播 / 画布 / 滑动对比 / Alpha 等，即原来的图片分析渲染区）
+//   · 右侧  面板分两页。「属性」：没选中时是草稿参数，选中素材时是文件信息，
+//                   选中片段或文字时是对应的设置；「图片信息」：原右侧栏的信息卡片
+//                   （文件信息、色彩与 ICC、像素统计与直方图），跟随当前通道
+//   · 底部  时间线：刻度、片段（主轨道）、文字轨道、播放位置；点击片段时播放位置对齐到它的左端、
+//     预览同步切换；拖动排序、拖两端裁剪、框选、分割、删除等
+//   · 文字  素材库的「文本」类别提供常用样式，文字排在时间线的文字轨道上，
+//           可以在预览里拖动位置，导出时按时间段叠加到成片里
+//
+// 时间线上的片段同时对应图片分析通道（最多前 9 个），所以分析视图里看到的就是
+// 时间线上的素材。每一步可撤销的操作都会自动保存，重新打开应用后恢复。
+//
+// 数据只有一个 clips 数组，每个片段：
+//   { id, path, name, isVideo, srcDuration, hasAudio, width, height,
+//     tin, tout, speed, volume, fadeIn, fadeOut, rotation, flipH, flipV, scale, posX, posY,
+//     cropL, cropT, cropR, cropB（裁剪框：从画面左、上、右、下裁掉的比例，未裁剪时为 0）}
+// 视频：使用源时间 [tin, tout)，按 speed 变速；图片：显示 tout 秒。
+// 撤销 / 重做采用快照方式：每次操作前记下整个时间线，回退时整体恢复。
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PlayerX.ImageTools 1.0
+import "ImageEd.js" as Ed
+
+Item {
+    id: ed
+
+    // 外层的图片视图：提供素材库（pendingFiles）、文件对话框、排序菜单等
+    property var host: null
+    property alias libraryPanel: libraryPanel
+    property alias previewPanel: previewPanel
+    property alias timelinePanel: timelinePanel
+    property alias inspectorPanel: inspectorPanel
+    // 一次导出结束。ok 表示是否成功；path 为保存路径（失败时为空）；
+    // message 为可直接展示的文字；sizeText 为成片时长与尺寸（如 "12.5 秒 · 1920 × 1080"）。
+    signal exportFinished(bool ok, string path, string message, string sizeText)
+    // 「导出当前画面为图片」结束，参数含义同上（sizeText 为图片尺寸，如 "1920 × 1080 像素"）
+    signal frameExportFinished(bool ok, string path, string message, string sizeText)
+
+    // ── 时间线数据 ──
+    property var clips: []
+    // 选中的片段序号（升序）
+    property var selection: []
+    // ── 文字（叠加在画面上方的一层，可以和主轨道上的片段错开摆放）──
+    // 每条文字：{ id, start, dur, text, size, color, bold, outline, x, y }
+    //   start / dur  在时间线上的起点与时长（秒）
+    //   size         字号（导出画面上的像素）
+    //   outline      描边颜色（"" 表示不描边）
+    //   x, y         相对画面中心的偏移，取画面宽高的比例（0 = 居中）
+    property var texts: []
+    // 选中的文字序号；-1 表示没有选中
+    property int selectedText: -1
+    // 单选时的序号；没有选中或选中多个时为 -1
+    readonly property int selected: selection.length === 1 ? selection[0] : -1
+    // 播放位置（秒，从时间线开头算起）
+    property real playhead: 0
+    property bool playing: false
+    property int playingIndex: -1
+    property bool loop: false
+    property bool snap: true
+    // 时间线缩放：每秒对应的像素数
+    property real pxPerSec: 80
+
+    // ── 草稿参数 ──
+    property string draftName: ""
+    property int fps: 30
+    property string exportSize: "auto"     // auto = 跟随第一个视频片段的分辨率
+    property string exportBg: "black"      // black / white
+    property real imageDuration: 3         // 新加入时间线的图片默认显示时长
+    property bool exporting: false
+    property real exportRatio: 0
+    property bool exportDialogOpen: false
+    // 正在导出当前画面为图片：期间预览区不再取视频帧（取帧一次只能处理一个请求，会互相打断）
+    property bool frameExportBusy: false
+
+    // ── 界面布局 ──
+    property bool analysisView: false      // 预览区显示「分析视图」
+    // 用户点了顶部栏的「返回」：由外层（图片模块 → 主界面）决定回到哪里
+    signal backRequested()
+    property bool immersive: false         // 隐藏两侧面板与时间线，让预览区占满
+    property real libWidth: 300
+    property real inspWidth: 320
+    property real timelineHeight: 252
+    // 右侧面板被手动收起（面板上的收起按钮；预览区标题栏上有重新展开的按钮）
+    property bool inspectorHidden: false
+    // 右侧面板当前显示的一页：props = 属性（草稿参数 / 素材 / 片段 / 文字），info = 图片信息
+    property string inspectorTab: "props"
+    // 窗口太窄时右侧面板自动让位，保证中间的预览区可用
+    readonly property bool inspectorVisible: !inspectorHidden && width - libWidth - inspWidth >= 340
+    property string notice: ""
+
+    readonly property bool editing: !exporting
+    readonly property bool canUndo: _undo.length > 0
+    readonly property bool canRedo: _redo.length > 0
+    readonly property string inspectorMode: selection.length > 0 ? "clip"
+                                       : (selectedText >= 0 ? "text"
+                                       : (host && host._selectedCount() === 1 ? "media" : "draft"))
+    // 时间线当前所在的轨道位置上显示的文字（播放位置落在其时间范围内的文字）
+    function textsAt(t) {
+        const out = []
+        for (let i = 0; i < texts.length; ++i)
+            if (t >= texts[i].start - 0.0005 && t < texts[i].start + texts[i].dur - 0.0005) out.push(i)
+        return out
+    }
+    // 正在输入文字（草稿名称等）时，不响应剪辑用的快捷键
+    readonly property bool typing: {
+        const f = Window.activeFocusItem
+        return !!(f && f.hasOwnProperty("cursorPosition"))
+    }
+
+    // 内部状态
+    property var _undo: []
+    property var _redo: []
+    property var _clipboard: []
+    property int _nextId: 1
+    property var _probeCache: ({})      // 路径 → 探测信息
+    property var _probeQueue: []        // 等待探测的视频
+    property var _thumbs: ({})          // 视频路径 → 缩略图
+    property int _thumbVer: 0
+    property var _thumbQueue: []
+    property int _thumbReq: 0
+    // 从素材库拖向时间线的素材 { paths, x, y }（坐标为工作区内坐标）
+    property var _drag: null
+
+    MediaEdit { id: media }
+    // 取帧、导出用的底层对象（预览区也要用它取视频画面）
+    property alias mediaEngine: media
+
+    // ── 时间计算 ──
+    function displayDur(c) {
+        return c.isVideo ? Math.max(0.05, (c.tout - c.tin) / (c.speed || 1)) : Math.max(0.05, c.tout)
+    }
+    function totalDuration() {
+        let t = 0
+        for (let i = 0; i < clips.length; ++i) t += displayDur(clips[i])
+        return t
+    }
+    function clipStart(index) {
+        let t = 0
+        for (let i = 0; i < index && i < clips.length; ++i) t += displayDur(clips[i])
+        return t
+    }
+    // 播放位置落在哪个片段里；没有片段时返回 -1
+    function clipIndexAt(t) {
+        if (clips.length === 0) return -1
+        let acc = 0
+        for (let i = 0; i < clips.length; ++i) {
+            acc += displayDur(clips[i])
+            if (t < acc) return i
+        }
+        return clips.length - 1
+    }
+    // 片段在时间线上的起始时间。拖动排序时，按「被拖片段放到目标位置」的临时顺序排列
+    function displayStart(i) {
+        const m = timelinePanel.moving
+        if (!m || m.index === i) return clipStart(i)
+        let t = 0, k = 0
+        const d = displayDur(clips[m.index])
+        for (let j = 0; j < clips.length; ++j) {
+            if (j === m.index) continue
+            if (k === m.target) t += d
+            if (j === i) return t
+            t += displayDur(clips[j])
+            ++k
+        }
+        return t + d
+    }
+
+    // ── 探测 ──
+    // 界面显示只用缓存里的结果（只读，不触发探测），探测在素材库变化时预先完成。
+    // 这样界面在读取结果时不会反过来改动缓存，避免循环绑定。
+    function probeCached(path) {
+        const p = _probeCache[path]
+        if (p) return p
+        return { ok: false, isVideo: media.isVideoFile(path), duration: 0, width: 0, height: 0, hasAudio: false }
+    }
+    // 实际探测：图片走图片模块的快速探测（只读文件头），视频才调用视频探测工具
+    function _realProbe(path) {
+        if (!media.isVideoFile(path)) {
+            const p = ImageBridge.probeFile(path)
+            if (p && Number(p.width) > 0 && Number(p.height) > 0)
+                return { ok: true, isVideo: false, duration: 0, width: Number(p.width),
+                         height: Number(p.height), hasAudio: false }
+        }
+        return media.probe(path)
+    }
+    // 取某个文件的探测结果；缓存里没有时立即探测
+    function _probe(path) {
+        if (_probeCache[path]) return _probeCache[path]
+        const c = Object.assign({}, _probeCache)
+        c[path] = _realProbe(path)
+        _probeCache = c
+        return c[path]
+    }
+    // 预先探测一批文件：图片立即完成；视频探测较慢，放进队列由定时器逐个处理，
+    // 一次导入很多视频时界面不会卡住
+    function preloadProbes(paths) {
+        const c = Object.assign({}, _probeCache)
+        let changed = false
+        const queue = _probeQueue.slice()
+        for (let i = 0; i < paths.length; ++i) {
+            const p = paths[i]
+            if (c[p]) continue
+            if (media.isVideoFile(p)) {
+                if (queue.indexOf(p) < 0) queue.push(p)
+            } else {
+                c[p] = _realProbe(p)
+                changed = true
+            }
+        }
+        _probeQueue = queue
+        if (changed) _probeCache = c
+        probePump.restart()
+    }
+    Timer {
+        id: probePump
+        interval: 60
+        running: ed._probeQueue.length > 0
+        repeat: true
+        onTriggered: {
+            if (ed._probeQueue.length === 0) return
+            const path = ed._probeQueue[0]
+            ed._probeQueue = ed._probeQueue.slice(1)
+            if (ed._probeCache[path]) return
+            const c = Object.assign({}, ed._probeCache)
+            c[path] = ed._realProbe(path)
+            ed._probeCache = c
+        }
+    }
+    function _makeClip(path) {
+        const info = _probe(path)
+        if (!info || !info.ok) return null
+        const isVideo = !!info.isVideo
+        return { id: _nextId++, path: path, name: Ed.baseName(path), isVideo: isVideo,
+                 srcDuration: info.duration || 0, hasAudio: !!info.hasAudio,
+                 width: info.width || 0, height: info.height || 0,
+                 tin: 0, tout: isVideo ? (info.duration || 0) : imageDuration, speed: 1,
+                 volume: 1, fadeIn: 0, fadeOut: 0, rotation: 0, flipH: false, flipV: false,
+                 scale: 1, posX: 0, posY: 0, cropL: 0, cropT: 0, cropR: 0, cropB: 0 }
+    }
+
+    // ── 撤销 / 重做 ──
+    function _snap() {
+        return { clips: JSON.parse(JSON.stringify(clips)), sel: selection.slice(),
+                 texts: JSON.parse(JSON.stringify(texts)), selText: selectedText }
+    }
+    function _commit(before) {
+        let stack = _undo.concat([before])
+        if (stack.length > 80) stack = stack.slice(stack.length - 80)
+        _undo = stack
+        _redo = []
+        _afterChange()
+    }
+    function undo() {
+        if (!editing || _undo.length === 0) return
+        const st = _undo[_undo.length - 1]
+        _undo = _undo.slice(0, -1)
+        _redo = _redo.concat([_snap()])
+        _apply(st)
+    }
+    function redo() {
+        if (!editing || _redo.length === 0) return
+        const st = _redo[_redo.length - 1]
+        _redo = _redo.slice(0, -1)
+        _undo = _undo.concat([_snap()])
+        _apply(st)
+    }
+    function _apply(st) {
+        clips = JSON.parse(JSON.stringify(st.clips))
+        texts = JSON.parse(JSON.stringify(st.texts || []))
+        selection = st.sel.filter(function(i) { return i >= 0 && i < clips.length })
+        selectedText = st.selText >= 0 && st.selText < texts.length ? st.selText : -1
+        playhead = Math.min(playhead, totalDuration())
+        _afterChange()
+    }
+    // 数据变化后的收尾：同步分析通道、自动保存、刷新预览
+    function _afterChange() {
+        selection = selection.filter(function(i) { return i >= 0 && i < clips.length })
+        if (selectedText >= texts.length) selectedText = -1
+        playhead = Math.max(0, Math.min(playhead, totalDuration()))
+        _syncSlots()
+        _saveLater.restart()
+        if (!playing) previewPanel.refresh()
+    }
+
+    // ── 加入时间线 ──
+    // 从时间线开头算起，时间 t 处应该插在第几个片段之前。
+    // 时间线是首尾相接的，素材只能插在片段的边界上：落点在某个片段的前一半
+    // 就插在它前面，后一半就插在它后面。
+    function insertIndexAt(t) {
+        let acc = 0
+        for (let i = 0; i < clips.length; ++i) {
+            const d = displayDur(clips[i])
+            if (t < acc + d) return t - acc < d / 2 ? i : i + 1
+            acc += d
+        }
+        return clips.length
+    }
+    // 磁吸：把时间 t 吸附到最近的片段边界或播放位置（容差内），返回吸附后的时间
+    function snapTime(t) {
+        if (!snap) return t
+        const tol = 8 / pxPerSec
+        let acc = 0, best = tol, out = t
+        for (let i = 0; i <= clips.length; ++i) {
+            if (Math.abs(acc - t) < best) { best = Math.abs(acc - t); out = acc }
+            if (i < clips.length) acc += displayDur(clips[i])
+        }
+        if (Math.abs(playhead - t) < best) out = playhead
+        return out
+    }
+    // 把素材加到时间线。atTime >= 0 时插到该时间处（自动吸附到片段边界），
+    // 否则加到时间线末尾。新加入的片段会被选中，播放位置移到它们的末尾。
+    function addClips(paths, atTime) {
+        if (!editing) return []
+        pause()
+        const made = []
+        for (let i = 0; i < paths.length; ++i) {
+            if (!Fs.fileExists(paths[i])) continue
+            const c = _makeClip(paths[i])
+            if (c) made.push(c)
+        }
+        if (made.length === 0) {
+            showNotice("这些文件无法识别，没有加入时间线")
+            return []
+        }
+        const t = atTime >= 0 ? snapTime(Math.max(0, atTime)) : -1
+        let idx = t >= 0 ? insertIndexAt(t) : clips.length
+        const before = _snap()
+        const list = clips.slice()
+        for (let i = 0; i < made.length; ++i) list.splice(idx + i, 0, made[i])
+        clips = list
+        const sel = []
+        for (let i = 0; i < made.length; ++i) sel.push(idx + i)
+        selection = sel
+        playhead = clipStart(idx)
+        for (let i = 0; i < made.length; ++i) playhead += displayDur(made[i])
+        _commit(before)
+        return sel
+    }
+    // 从素材库加入（双击或点 +）
+    function addFromLibrary(paths) { return addClips(paths, playhead) }
+    // 把第 from 个片段移到第 to 个位置；返回它移动后的序号
+    function moveClip(from, to, before) {
+        if (from === to) { _afterChange(); return from }
+        const list = clips.slice()
+        const c = list.splice(from, 1)[0]
+        list.splice(to, 0, c)
+        clips = list
+        selection = [to]
+        _commit(before)
+        return to
+    }
+
+    // ── 选中 ──
+    function clickClip(index, mods) {
+        const ctrl = (mods & Qt.ControlModifier) !== 0 || (mods & Qt.MetaModifier) !== 0
+        const shift = (mods & Qt.ShiftModifier) !== 0
+        if (shift && selection.length > 0) {
+            const a = Math.min(selection[0], index), b = Math.max(selection[selection.length - 1], index)
+            const s = []
+            for (let i = a; i <= b; ++i) s.push(i)
+            selection = s
+        } else if (ctrl) {
+            const s = selection.slice()
+            const at = s.indexOf(index)
+            if (at >= 0) s.splice(at, 1)
+            else { s.push(index); s.sort(function(x, y) { return x - y }) }
+            selection = s
+        } else {
+            selection = [index]
+        }
+        if (host) host._clearSelection()
+        selectedText = -1
+    }
+    // 让预览显示第 i 个片段：暂停播放，播放位置对齐到它的左端。
+    // 单击片段、拖动排序后调用。播放中如果不先暂停，播放位置跳过去之后会继续前进，
+    // 几秒后又进入下一个片段，看起来就像没有切换
+    function focusClip(i) {
+        if (i < 0 || i >= clips.length) return
+        pause()
+        playhead = clipStart(i)
+    }
+    // 让预览显示第 i 条文字：暂停播放，播放位置对齐到它的左端（预览只显示播放位置处的文字）
+    function focusText(i) {
+        if (i < 0 || i >= texts.length) return
+        pause()
+        playhead = texts[i].start
+    }
+    function selectAll() {
+        const s = []
+        for (let i = 0; i < clips.length; ++i) s.push(i)
+        selection = s
+    }
+
+    // ── 片段操作（都会记入撤销历史）──
+    function _setClip(i, patch) {
+        const a = clips.slice()
+        a[i] = Object.assign({}, a[i], patch)
+        clips = a
+    }
+    function patchClip(i, patch) {
+        if (!editing || i < 0 || i >= clips.length) return
+        const c = clips[i]
+        let changed = false
+        for (const k in patch) if (c[k] !== patch[k]) changed = true
+        if (!changed) return
+        const before = _snap()
+        _setClip(i, patch)
+        _commit(before)
+    }
+    // 同时修改多个片段（多选时）
+    function patchSelected(patch) {
+        if (!editing || selection.length === 0) return
+        const before = _snap()
+        for (let i = 0; i < selection.length; ++i) _setClip(selection[i], patch)
+        _commit(before)
+    }
+    function splitAtPlayhead() {
+        if (!editing) return
+        // 先看选中的片段里有没有包含播放位置的；都没有时（或没有选中）分割播放位置所在的片段
+        let list = selection.filter(function(i) {
+            const local = playhead - clipStart(i)
+            return local >= 0.05 && local < displayDur(clips[i]) - 0.05
+        })
+        if (list.length === 0 && clipIndexAt(playhead) >= 0) list.push(clipIndexAt(playhead))
+        pause()
+        const before = _snap()
+        let made = 0
+        const sel = []
+        for (let k = list.length - 1; k >= 0; --k) {
+            const i = list[k]
+            const c = clips[i]
+            const local = playhead - clipStart(i)
+            // 播放位置太靠近片段两端时不分割，避免产生看不见的碎片段
+            if (local < 0.05 || displayDur(c) - local < 0.05) continue
+            const a = Object.assign({}, c)
+            const b = Object.assign({}, c, { id: _nextId++ })
+            if (c.isVideo) {
+                const t = Math.min(c.tout, c.tin + local * (c.speed || 1))
+                a.tout = t
+                b.tin = t
+            } else {
+                a.tout = local
+                b.tout = displayDur(c) - local
+            }
+            const arr = clips.slice()
+            arr.splice(i, 1, a, b)
+            clips = arr
+            sel.push(i + 1)
+            ++made
+        }
+        if (made === 0) return
+        sel.sort(function(x, y) { return x - y })
+        // 分割后选中切出来的后半段（与常见剪辑软件一致）
+        selection = sel
+        _commit(before)
+    }
+    function removeSelected() {
+        if (!editing || selection.length === 0) return
+        pause()
+        const before = _snap()
+        const set = {}
+        for (let i = 0; i < selection.length; ++i) set[selection[i]] = true
+        const keep = []
+        for (let i = 0; i < clips.length; ++i) if (!set[i]) keep.push(clips[i])
+        const first = selection[0]
+        clips = keep
+        selection = keep.length > 0 ? [Math.min(first, keep.length - 1)] : []
+        playhead = Math.min(playhead, totalDuration())
+        _commit(before)
+    }
+    function duplicateSelected() {
+        if (!editing || selection.length === 0) return
+        const before = _snap()
+        const list = clips.slice()
+        const sel = []
+        let at = selection[selection.length - 1] + 1
+        for (let k = 0; k < selection.length; ++k) {
+            const c = Object.assign({}, clips[selection[k]], { id: _nextId++ })
+            list.splice(at, 0, c)
+            sel.push(at)
+            ++at
+        }
+        clips = list
+        selection = sel
+        _commit(before)
+    }
+    function copySelected() {
+        if (selection.length === 0) return
+        _clipboard = JSON.parse(JSON.stringify(selection.map(function(i) { return clips[i] })))
+        showNotice("已复制 " + _clipboard.length + " 个片段")
+    }
+    function paste() {
+        if (!editing || _clipboard.length === 0) return
+        const before = _snap()
+        const list = clips.slice()
+        let at = selection.length > 0 ? selection[selection.length - 1] + 1 : insertIndexAt(playhead)
+        const sel = []
+        for (let k = 0; k < _clipboard.length; ++k) {
+            list.splice(at, 0, Object.assign({}, _clipboard[k], { id: _nextId++ }))
+            sel.push(at)
+            ++at
+        }
+        clips = list
+        selection = sel
+        _commit(before)
+    }
+    function clearTimeline() {
+        if (!editing || clips.length === 0) return
+        pause()
+        const before = _snap()
+        clips = []
+        texts = []
+        selection = []
+        selectedText = -1
+        playhead = 0
+        _commit(before)
+        showNotice("时间线已清空（可撤销）")
+    }
+
+    // ── 视频缩略图 ──
+    // 结果放在 _thumbs[路径] 里；取不到的记为 null，避免反复请求
+    function requestVideoThumb(path) {
+        if (_thumbs[path] !== undefined) return
+        media.requestThumb(path, 240)
+    }
+
+    // ── 从素材库拖到时间线 ──
+    // 素材库和时间线在同一个窗口里，这里用工作区自己的拖拽（一个跟随指针的缩略图 +
+    // 时间线上的插入提示线），不经过系统的拖放，松手时按指针位置加入时间线。
+    function beginLibraryDrag(paths, thumb, isVideo) {
+        pause()
+        _drag = { paths: paths.slice(), thumb: thumb, isVideo: isVideo, x: 0, y: 0 }
+    }
+    // x, y 为工作区坐标
+    function updateDrag(x, y) {
+        if (!_drag) return
+        _drag = Object.assign({}, _drag, { x: x, y: y })
+        timelinePanel.insertT = timelinePanel.containsEd(x, y) ? timelinePanel.snapDrop(
+                                 x - ed.mapFromItem(timelinePanel, 0, 0).x) : -1
+    }
+    function endDrag() {
+        if (!_drag) return
+        const paths = _drag.paths
+        const t = timelinePanel.insertT
+        _drag = null
+        timelinePanel.insertT = -1
+        if (t >= 0) addClips(paths, t)
+    }
+    function cancelDrag() {
+        _drag = null
+        timelinePanel.insertT = -1
+    }
+
+    // ── 拖动排序 ──
+    // 被拖片段的起点移到 tRaw 时：返回它应该插到哪里（其余片段之间的位置）、
+    // 磁吸后的起点 snapT（没有吸附时为 -1）。吸附只看其它片段的边界，这样片段
+    // 总能和邻接片段首尾相接，不会出现空隙或重叠。
+    function _dragPos(index, tRaw) {
+        const d = displayDur(clips[index])
+        const bounds = [0]
+        for (let j = 0; j < clips.length; ++j)
+            if (j !== index) bounds.push(bounds[bounds.length - 1] + displayDur(clips[j]))
+        let t = Ed.clamp(tRaw, 0, bounds[bounds.length - 1])
+        let snapT = -1, target = -1
+        if (snap) {
+            const tol = 8 / pxPerSec
+            let best = tol
+            for (let k = 0; k < bounds.length; ++k) {
+                const dist = Math.abs(bounds[k] - t)
+                if (dist < best) { best = dist; snapT = bounds[k]; target = k }
+            }
+            // 没有对齐边界时，也可以吸附到播放位置
+            if (snapT < 0 && Math.abs(playhead - t) < tol) t = playhead
+        }
+        if (snapT >= 0) {
+            t = snapT
+        } else {
+            // 按片段中心越过其它片段的中心来决定落点
+            const c = t + d / 2
+            let acc = 0
+            target = 0
+            for (let j = 0; j < clips.length; ++j) {
+                if (j === index) continue
+                if (c >= acc + displayDur(clips[j]) / 2) ++target
+                acc += displayDur(clips[j])
+            }
+        }
+        return { index: index, t: t, target: target, snapT: snapT }
+    }
+
+    // ── 文字 ──
+    // 新建一条文字：加到播放位置，默认显示 3 秒（不超过时间线末尾）
+    function addText(preset) {
+        if (!editing) return -1
+        const before = _snap()
+        const total = totalDuration()
+        const p = preset || {}
+        const want = p.dur || 3
+        // 加在播放位置；离时间线末尾不够默认时长时，往前挪到能完整显示为止
+        const start = Ed.clamp(playhead, 0, Math.max(0, total - want))
+        const t = { id: _nextId++, start: start, dur: Math.min(want, Math.max(0.5, total - start)),
+                    text: p.text || "输入文字", size: p.size || 48, color: p.color || "#ffffff",
+                    bold: !!p.bold, outline: p.outline || "", x: p.x || 0, y: p.y || 0 }
+        texts = texts.concat([t])
+        selection = []
+        selectedText = texts.length - 1
+        if (host) host._clearSelection()
+        _commit(before)
+        return selectedText
+    }
+    function _setText(i, patch) {
+        const a = texts.slice()
+        a[i] = Object.assign({}, a[i], patch)
+        texts = a
+    }
+    function patchText(i, patch) {
+        if (!editing || i < 0 || i >= texts.length) return
+        let changed = false
+        for (const k in patch) if (texts[i][k] !== patch[k]) changed = true
+        if (!changed) return
+        const before = _snap()
+        _setText(i, patch)
+        _commit(before)
+    }
+    function removeText(i) {
+        if (!editing || i < 0 || i >= texts.length) return
+        const before = _snap()
+        const list = texts.slice()
+        list.splice(i, 1)
+        texts = list
+        selectedText = -1
+        _commit(before)
+    }
+    function duplicateText(i) {
+        if (!editing || i < 0 || i >= texts.length) return
+        const before = _snap()
+        const list = texts.slice()
+        list.splice(i + 1, 0, Object.assign({}, texts[i], { id: _nextId++ }))
+        texts = list
+        selectedText = i + 1
+        _commit(before)
+    }
+    // 拖动文字片段：起点移到 t（吸附到播放位置与主轨道片段的边界）
+    function moveText(i, t, before) {
+        const dur = texts[i].dur
+        const start = Ed.clamp(snapTime(t), 0, Math.max(0, totalDuration() - Math.min(dur, 0.5)))
+        if (Math.abs(texts[i].start - start) < 0.0005) { _afterChange(); return }
+        _setText(i, { start: start })
+        _commit(before)
+    }
+    function clickText(i, mods) {
+        const ctrl = (mods & Qt.ControlModifier) !== 0 || (mods & Qt.MetaModifier) !== 0
+        if (ctrl && selectedText === i) { selectedText = -1; return }
+        selection = []
+        selectedText = i
+        if (host) host._clearSelection()
+    }
+
+    // ── 导出时把文字渲染成图片 ──
+    // 文字在导出画面上的位置、字号与预览一致：按导出尺寸把每条文字渲染成一张透明背景的
+    // 图片，导出时叠加到对应的时间段上。
+    function _exportTexts(done, index, list) {
+        if (index >= texts.length) { done(list); return }
+        const t = texts[index]
+        textRender.render(t, _exportDims.w, _exportDims.h, function(path) {
+            if (path.length > 0) list.push({ path: path, start: t.start, end: t.start + t.dur })
+            _exportTexts(done, index + 1, list)
+        })
+    }
+
+    // ── 分析通道同步 ──
+    // 时间线上的图片片段依次对应图片分析通道（最多 9 个），供分析视图使用。
+    // 视频片段不占通道。只有片段的文件组成发生变化时才重新打开，
+    // 裁剪、调速度等操作不会触发重载。
+    function imagePaths() {
+        const out = []
+        for (let i = 0; i < clips.length && out.length < ImageBridge.maxSlots; ++i)
+            if (!clips[i].isVideo) out.push(clips[i].path)
+        return out
+    }
+    property bool _syncing: false
+    function _syncSlots() {
+        // 打开通道的过程中通道数量会变化，并再次触发对本函数的调用；同步期间不再响应
+        if (_syncing) return
+        const paths = imagePaths()
+        let same = ImageBridge.slotCount === paths.length
+        for (let i = 0; same && i < paths.length; ++i)
+            if (ImageBridge.filePath(i) !== paths[i]) same = false
+        if (same) return
+        _syncing = true
+        try {
+            if (paths.length === 0) ImageBridge.closeAll()
+            else {
+                ImageBridge.openFiles(paths)
+                ImageBridge.playAnimations()
+            }
+        } finally {
+            _syncing = false
+        }
+    }
+    // 时间线里用到、但素材库里没有的文件（如恢复了自动保存的工程），补进素材库
+    function ensureLibrary() {
+        if (!host || clips.length === 0) return
+        const paths = []
+        for (let i = 0; i < clips.length; ++i) paths.push(clips[i].path)
+        host._mergeLibrary(paths)
+    }
+
+    // ── 自动保存 ──
+    function _saveProject() {
+        media.saveProject(JSON.stringify({ v: 1, clips: clips, texts: texts, nextId: _nextId, fps: fps,
+                                           draftName: draftName, exportSize: exportSize,
+                                           exportBg: exportBg, imageDuration: imageDuration,
+                                           pxPerSec: pxPerSec, playhead: playhead,
+                                           // 界面设置：面板宽度、时间线高度、素材库的查看方式
+                                           libWidth: libWidth, inspWidth: inspWidth,
+                                           timelineHeight: timelineHeight, snap: snap, loop: loop,
+                                           railTab: libraryPanel.railTab, listMode: libraryPanel.listMode }))
+    }
+    function _loadProject() {
+        let d = null
+        try {
+            const s = media.loadProject()
+            if (s.length > 0) d = JSON.parse(s)
+        } catch (e) { d = null }
+        if (!d || !Array.isArray(d.clips)) return
+        const defaults = { speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, rotation: 0,
+                           flipH: false, flipV: false, scale: 1, posX: 0, posY: 0,
+                           cropL: 0, cropT: 0, cropR: 0, cropB: 0 }
+        const list = []
+        let maxId = 0
+        for (let i = 0; i < d.clips.length; ++i) {
+            const c = d.clips[i]
+            if (!c || typeof c.path !== "string") continue
+            const full = Object.assign({}, defaults, c)
+            if (typeof full.id !== "number") full.id = ++maxId
+            maxId = Math.max(maxId, full.id)
+            list.push(full)
+        }
+        clips = list
+        texts = Array.isArray(d.texts) ? d.texts.filter(function(t) { return t && typeof t.text === "string" }) : []
+        for (let k = 0; k < texts.length; ++k) {
+            texts[k] = Object.assign({ size: 48, color: "#ffffff", bold: false, outline: "", x: 0, y: 0, dur: 3, start: 0 }, texts[k])
+            if (typeof texts[k].id !== "number") texts[k].id = ++maxId
+            maxId = Math.max(maxId, texts[k].id)
+        }
+        _nextId = Math.max(maxId + 1, d.nextId || 1)
+        fps = d.fps === 24 || d.fps === 60 ? d.fps : 30
+        draftName = d.draftName || ""
+        exportSize = ["auto", "1280x720", "1920x1080", "1080x1920", "720x720"].indexOf(d.exportSize) >= 0 ? d.exportSize : "auto"
+        exportBg = d.exportBg === "white" ? "white" : "black"
+        imageDuration = d.imageDuration > 0 ? d.imageDuration : 3
+        pxPerSec = d.pxPerSec > 0 ? d.pxPerSec : 80
+        playhead = Math.max(0, Math.min(d.playhead || 0, totalDuration()))
+        libWidth = Ed.clamp(d.libWidth || 300, 230, 520)
+        inspWidth = Ed.clamp(d.inspWidth || 320, 280, 480)
+        timelineHeight = Ed.clamp(d.timelineHeight || 252, 150, 460)
+        snap = d.snap !== false
+        loop = d.loop === true
+        libraryPanel.railTab = d.railTab === "text" ? "text" : "media"
+        libraryPanel.listMode = d.listMode === true
+        _syncSlots()
+    }
+
+    // ── 导出 ──
+    readonly property var _exportDims: {
+        const wh = String(exportSize).split("x")
+        if (wh[0] !== "auto") return { w: Number(wh[0]), h: Number(wh[1]) }
+        for (let i = 0; i < clips.length; ++i)
+            if (clips[i].isVideo && clips[i].width > 0 && clips[i].height > 0)
+                return { w: clips[i].width, h: clips[i].height }
+        return { w: 1280, h: 720 }
+    }
+    function startExport() {
+        if (!editing || clips.length === 0) return
+        pause()
+        const list = []
+        for (let i = 0; i < clips.length; ++i) {
+            const c = clips[i]
+            // 图片片段带上已经解码好的画面（经过色彩管理）：视频工具读不了 AVIF、HEIC、
+            // SVG 这类格式时，底层会改用这份画面
+            let img = undefined
+            if (!c.isVideo) {
+                for (let s = 0; s < ImageBridge.slotCount; ++s)
+                    if (ImageBridge.filePath(s) === c.path) { img = ImageBridge.image(s); break }
+            }
+            list.push({ path: c.path, isVideo: c.isVideo, tin: c.tin, tout: c.tout,
+                        speed: c.speed, hasAudio: c.hasAudio, fadeIn: c.fadeIn,
+                        fadeOut: c.fadeOut, volume: c.volume, rotation: c.rotation,
+                        flipH: c.flipH, flipV: c.flipV, scale: c.scale,
+                        posX: c.posX, posY: c.posY, image: img,
+                        cropL: c.cropL, cropT: c.cropT, cropR: c.cropR, cropB: c.cropB,
+                        // 素材的宽高：底层计算裁剪后的画面位置时要用
+                        width: c.width, height: c.height })
+        }
+        exporting = true
+        exportRatio = 0
+        // 文字先渲染成与导出画面同尺寸的图片，再交给底层按时间段叠加
+        _exportTexts(function(overlays) {
+            media.exportTimeline(list, { width: _exportDims.w, height: _exportDims.h,
+                                         fps: fps, bgColor: exportBg, texts: overlays })
+        }, 0, [])
+    }
+    function cancelExport() {
+        media.cancelExport()
+        exporting = false
+    }
+    // ── 导出当前画面为图片 ──
+    // 把成片在播放位置处的画面（含文字）按导出尺寸存成 PNG，保存到下载文件夹
+    function exportFrame() {
+        if (!editing || clips.length === 0) return
+        pause()
+        exportDialogOpen = false
+        const i = clipIndexAt(playhead)
+        if (i < 0) return
+        const W = _exportDims.w, H = _exportDims.h
+        frameRender.width = W
+        frameRender.height = H
+        frameExportBusy = true
+        frameExportWatchdog.restart()
+        frameRender.setup(clips[i], playhead, function(ok, path) {
+            frameExportWatchdog.stop()
+            frameExportBusy = false
+            frameExportFinished(ok, path, ok ? Ed.baseName(path) : "画面导出失败，请重试",
+                                ok ? W + " × " + H + " 像素" : "")
+            // 没取到画面（文件读不了等）时也要结束等待状态
+            previewPanel.refresh()
+        })
+    }
+
+    // 预览到哪张图片，右侧的「图片信息」卡片就显示哪张
+    onPlayheadChanged: {
+        if (analysisView || !host) return
+        const i = clipIndexAt(playhead)
+        if (i < 0 || clips[i].isVideo) return
+        for (let s = 0; s < ImageBridge.slotCount; ++s)
+            if (ImageBridge.filePath(s) === clips[i].path) {
+                if (host.currentSlot !== s) host.currentSlot = s
+                break
+            }
+    }
+
+    // 「图片信息」显示哪一张：分析视图里是当前通道；时间线预览里是播放位置处的图片片段。
+    // 播放位置在视频片段上或空处时，沿用当前通道（显示上一次看的那张）。
+    readonly property int infoSlot: {
+        const n = ImageBridge.slotCount
+        if (n === 0) return 0
+        let s = host ? host.currentSlot : 0
+        if (!analysisView) {
+            const i = clipIndexAt(playhead)
+            if (i >= 0 && !clips[i].isVideo) {
+                for (let k = 0; k < n; ++k)
+                    if (ImageBridge.filePath(k) === clips[i].path) { s = k; break }
+            }
+        }
+        return Ed.clamp(s, 0, n - 1)
+    }
+    // 显示右侧面板的「图片信息」页。
+    // 指定了片段（或当前正好选中一个片段）时，把播放位置移到这个片段上，
+    // 让预览画面和「图片信息」显示的是同一张图片。
+    function showImageInfo(clipIndex) {
+        inspectorTab = "info"
+        inspectorHidden = false
+        let i = clipIndex !== undefined ? clipIndex : (selection.length === 1 ? selection[0] : -1)
+        if (analysisView || i < 0 || i >= clips.length || clips[i].isVideo) return
+        pause()
+        playhead = clipStart(i)
+        if (host) {
+            for (let k = 0; k < ImageBridge.slotCount; ++k)
+                if (ImageBridge.filePath(k) === clips[i].path) { host.currentSlot = k; break }
+        }
+    }
+    function toggleInspector() { inspectorHidden = !inspectorHidden }
+    // 「图片信息」切换到上一张 / 下一张：分析视图里切换当前通道；时间线预览里跳到对应片段
+    function stepInfoChannel(delta) {
+        const n = ImageBridge.slotCount
+        if (n === 0) return
+        if (analysisView) {
+            if (host) host.currentSlot = Ed.clamp(infoSlot + delta, 0, n - 1)
+            return
+        }
+        const cur = infoSlot
+        for (let step = 1; step <= n; ++step) {
+            const k = ((cur + delta * step) % n + n) % n
+            const path = ImageBridge.filePath(k)
+            for (let i = 0; i < clips.length; ++i) {
+                if (clips[i].isVideo || clips[i].path !== path) continue
+                pause()
+                playhead = clipStart(i)
+                selection = [i]
+                selectedText = -1
+                if (host) host.currentSlot = k
+                return
+            }
+        }
+    }
+    // 进入分析视图时自动切到「图片信息」，回到时间线预览时切回「属性」
+    onAnalysisViewChanged: inspectorTab = analysisView ? "info" : "props"
+
+    // 界面设置有变化时也自动保存
+    onLibWidthChanged: _saveLater.restart()
+    onInspWidthChanged: _saveLater.restart()
+    onTimelineHeightChanged: _saveLater.restart()
+    onSnapChanged: _saveLater.restart()
+    onLoopChanged: _saveLater.restart()
+
+    // 点顶栏的「导出」时打开导出面板；导出结束或取消后关闭
+    onExportDialogOpenChanged: {
+        if (exportDialogOpen) exportDialog.open()
+        else exportDialog.close()
+    }
+
+    // 导出画面的兜底：取帧长时间没有返回时结束等待并提示
+    Timer {
+        id: frameExportWatchdog
+        interval: 8000
+        onTriggered: {
+            if (!frameExportBusy) return
+            frameExportBusy = false
+            frameRender.pendingDone = null
+            frameExportFinished(false, "", "画面导出超时，请重试", "")
+        }
+    }
+
+    // ── 提示 ──
+    function showNotice(text) {
+        notice = text
+        noticeTimer.restart()
+    }
+    Timer { id: noticeTimer; interval: 2600; onTriggered: ed.notice = "" }
+    // 在时间线预览下，如果分析通道被其它入口改动（如顶部菜单关闭全部），
+    // 重新与时间线对应；分析视图内的操作（如移除图层）不受影响
+    Connections {
+        target: ImageBridge
+        function onSlotCountChanged() { if (!ed.analysisView) ed._syncSlots() }
+    }
+    Connections {
+        target: host
+        function onPendingFilesChanged() { if (host) ed.preloadProbes(host.pendingFiles) }
+        function onPendingStatusChanged() {
+            if (host && host.pendingStatus.length > 0) showNotice(host.pendingStatus)
+        }
+    }
+    Timer { id: _saveLater; interval: 600; onTriggered: ed._saveProject() }
+    // 稍后自动保存（连续修改只保存一次）
+    function scheduleSave() { _saveLater.restart() }
+
+    Component.onCompleted: {
+        _loadProject()
+        if (host) preloadProbes(host.pendingFiles)
+        if (draftName === "")
+            draftName = "草稿 " + Qt.formatDateTime(new Date(), "M月d日")
+    }
+
+    // ── 播放 ──
+    // 播放过程中每 1/15 秒前进一次（与视频预览的取帧节奏一致）
+    readonly property real playTick: 1 / 15
+    function togglePlay() { if (playing) pause(); else play() }
+    function play() {
+        if (!editing || clips.length === 0) return
+        if (analysisView) analysisView = false
+        if (playhead >= totalDuration() - 0.001) playhead = 0
+        playing = true
+        _playClip(clipIndexAt(playhead))
+    }
+    function pause() {
+        if (!playing && playingIndex < 0) return
+        playing = false
+        playingIndex = -1
+        media.stopPreview()
+        imageClock.stop()
+        previewPanel.refresh()
+    }
+    // 从当前播放位置开始播放第 i 个片段
+    function _playClip(i) {
+        if (!playing) return
+        if (i < 0 || i >= clips.length) { _playEnded(); return }
+        playingIndex = i
+        const c = clips[i]
+        const left = clipStart(i) + displayDur(c) - playhead
+        if (!c.isVideo) {
+            // 图片：画面静止，播放位置按固定节奏连续前进，走完这个片段后进入下一个
+            const saved = playing
+            playing = false
+            previewPanel.refresh()
+            playing = saved
+            imageClock.restart()
+            return
+        }
+        const g = previewPanel.frameSize(c)
+        const local = playhead - clipStart(i)
+        media.startPreview(c.path, Math.min(c.tout, c.tin + local * (c.speed || 1)),
+                           c.tout, c.speed || 1, g.w, g.h)
+    }
+    function _playEnded() {
+        playhead = totalDuration()
+        if (loop) { playhead = 0; play() } else pause()
+    }
+    // 播放图片片段时的节拍：每秒 30 次
+    Timer {
+        id: imageClock
+        interval: 33
+        repeat: true
+        onTriggered: {
+            const i = ed.playingIndex
+            if (!ed.playing || i < 0 || i >= ed.clips.length) { stop(); return }
+            const end = ed.clipStart(i) + ed.displayDur(ed.clips[i])
+            if (ed.playhead + 1 / 30 >= end) ed._nextClip()
+            else ed.playhead = Math.min(end, ed.playhead + 1 / 30)
+        }
+    }
+    function _nextClip() {
+        if (!playing) return
+        const i = playingIndex + 1
+        if (i >= clips.length) { _playEnded(); return }
+        playhead = clipStart(i)
+        _playClip(i)
+    }
+    // 逐帧前进 / 后退（n 为帧数，可正可负）
+    function step(n) {
+        pause()
+        playhead = Ed.clamp(playhead + n / fps, 0, totalDuration())
+    }
+    function jumpTo(t) {
+        pause()
+        playhead = Ed.clamp(t, 0, totalDuration())
+    }
+    // 选中上一个 / 下一个片段，播放位置移到它的开头
+    function selectAdjacent(dir) {
+        if (clips.length === 0) return
+        pause()
+        let cur = clipIndexAt(playhead)
+        if (selection.length > 0) cur = dir > 0 ? selection[selection.length - 1] : selection[0]
+        const i = Ed.clamp(cur + dir, 0, clips.length - 1)
+        selection = [i]
+        playhead = clipStart(i)
+        if (host) host._clearSelection()
+    }
+
+    Connections {
+        target: media
+        // 预览画面固定每秒 15 帧，每收到一帧播放位置前进 1/15 秒
+        function onPreviewFrame(image) {
+            if (!ed.playing) return
+            previewPanel.videoImage = image
+            const i = ed.playingIndex
+            if (i < 0 || i >= ed.clips.length) return
+            const end = ed.clipStart(i) + ed.displayDur(ed.clips[i])
+            ed.playhead = Math.min(end, ed.playhead + ed.playTick)
+        }
+        function onPreviewEnded() { if (ed.playing) ed._nextClip() }
+        function onThumbReady(path, image) {
+            const t = Object.assign({}, ed._thumbs)
+            t[path] = image
+            ed._thumbs = t
+            ed._thumbVer++
+        }
+        function onExportProgress(ratio) { ed.exportRatio = ratio }
+        function onExportFinished(ok, path, message) {
+            ed.exporting = false
+            ed.exportDialogOpen = false
+            const d = ed._exportDims
+            ed.exportFinished(ok, path,
+                              ok ? Ed.baseName(path) : message,
+                              ok ? Ed.durText(ed.totalDuration()) + " · " + d.w + " × " + d.h : "")
+        }
+    }
+
+    // ══ 快捷键 ══
+    // 空格、左右方向键由全局快捷键按当前模块分发到本工作区。
+    // 素材库的右键菜单开着时，下面的快捷键都不生效：按键会先交给快捷键再交给菜单，
+    // 不暂停的话 Esc、上下键会被这里接走，菜单就没法用键盘操作，Esc 也关不掉菜单。
+    Shortcut { sequence: "Up"; enabled: ed.visible && !ed.libraryPanel.menuOpen && ed.editing && !ed.analysisView && !ed.typing
+               onActivated: ed.selectAdjacent(-1) }
+    Shortcut { sequence: "Down"; enabled: ed.visible && !ed.libraryPanel.menuOpen && ed.editing && !ed.analysisView && !ed.typing
+               onActivated: ed.selectAdjacent(1) }
+    Shortcut { sequence: "Shift+Left"; enabled: ed.visible && !ed.libraryPanel.menuOpen && !ed.analysisView && !ed.typing
+               onActivated: ed.step(-ed.fps) }
+    Shortcut { sequence: "Shift+Right"; enabled: ed.visible && !ed.libraryPanel.menuOpen && !ed.analysisView && !ed.typing
+               onActivated: ed.step(ed.fps) }
+    Shortcut { sequence: "Home"; enabled: ed.visible && !ed.libraryPanel.menuOpen && !ed.analysisView && !ed.typing
+               onActivated: ed.jumpTo(0) }
+    Shortcut { sequence: "End"; enabled: ed.visible && !ed.libraryPanel.menuOpen && !ed.analysisView && !ed.typing
+               onActivated: ed.jumpTo(ed.totalDuration()) }
+    Shortcut { sequence: "Ctrl+B"; enabled: ed.visible && !ed.libraryPanel.menuOpen && ed.editing && !ed.analysisView && !ed.typing
+               onActivated: ed.splitAtPlayhead() }
+    Shortcut { sequence: "Delete"; enabled: ed.visible && !ed.libraryPanel.menuOpen && ed.editing && !ed.analysisView && !ed.typing
+                                           && (ed.selection.length > 0 || ed.selectedText >= 0)
+               onActivated: { if (ed.selectedText >= 0) { ed.removeText(ed.selectedText) } else { ed.removeSelected() } } }
+    Shortcut { sequence: "Backspace"; enabled: ed.visible && !ed.libraryPanel.menuOpen && ed.editing && !ed.analysisView && !ed.typing
+                                             && (ed.selection.length > 0 || ed.selectedText >= 0)
+               onActivated: { if (ed.selectedText >= 0) { ed.removeText(ed.selectedText) } else { ed.removeSelected() } } }
+    Shortcut { sequence: "Ctrl+D"; enabled: ed.visible && !ed.libraryPanel.menuOpen && ed.editing && !ed.analysisView && !ed.typing
+                                        && (ed.selection.length > 0 || ed.selectedText >= 0)
+               onActivated: { if (ed.selectedText >= 0) { ed.duplicateText(ed.selectedText) } else { ed.duplicateSelected() } } }
+    Shortcut { sequence: "Ctrl+C"; enabled: ed.visible && !ed.libraryPanel.menuOpen && !ed.analysisView && !ed.typing && ed.selection.length > 0
+               onActivated: ed.copySelected() }
+    Shortcut { sequence: "Ctrl+V"; enabled: ed.visible && !ed.libraryPanel.menuOpen && ed.editing && !ed.analysisView && !ed.typing
+               onActivated: ed.paste() }
+    Shortcut { sequence: "Ctrl+A"; enabled: ed.visible && !ed.libraryPanel.menuOpen && !ed.analysisView && !ed.typing && ed.clips.length > 0
+               onActivated: ed.selectAll() }
+    Shortcut { sequence: "Ctrl+Shift+A"; enabled: ed.visible && !ed.libraryPanel.menuOpen && !ed.analysisView && !ed.typing && ed.selection.length > 0
+               onActivated: { ed.selection = []; if (ed.host) ed.host._clearSelection() } }
+    Shortcut { sequence: "Escape"; enabled: ed.visible && !ed.libraryPanel.menuOpen && !ed.analysisView && !ed.typing
+                                           && (ed.selection.length > 0 || ed.selectedText >= 0)
+               onActivated: { ed.selection = []; ed.selectedText = -1; if (ed.host) ed.host._clearSelection() } }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: ed.visible && !ed.libraryPanel.menuOpen && ed.editing && !ed.analysisView && !ed.typing && ed.canUndo
+               onActivated: ed.undo() }
+    Shortcut { sequences: [StandardKey.Redo]; enabled: ed.visible && !ed.libraryPanel.menuOpen && ed.editing && !ed.analysisView && !ed.typing && ed.canRedo
+               onActivated: ed.redo() }
+
+    // ══ 布局 ══
+    Rectangle { anchors.fill: parent; color: Ed.cBg }
+
+    Rectangle {
+        id: topBar
+        anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+        height: 42; color: Ed.cPanel
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Ed.cLine }
+        // 返回主界面（剪辑是独立界面，进入后占满整个窗口）
+        ImageEdButton {
+            objectName: "btnBack"
+            anchors.left: parent.left; anchors.leftMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            icon: "back"; text: "返回"; flat: false
+            tip: "返回主界面"
+            onClicked: ed.backRequested()
+        }
+        ImageEdIcon { name: "timeline"; size: 18; anchors.left: parent.left; anchors.leftMargin: 86
+            anchors.verticalCenter: parent.verticalCenter; color: Ed.cText }
+        Text { anchors.left: parent.left; anchors.leftMargin: 110; anchors.verticalCenter: parent.verticalCenter
+            text: "图片剪辑"; color: Ed.cText; font.pixelSize: 14; font.bold: true }
+        Text { anchors.centerIn: parent
+            text: ed.draftName + (ed.clips.length > 0 ? "   ·   " + ed.clips.length + " 个片段   ·   " + Ed.durText(ed.totalDuration()) : "")
+            color: Ed.cDim; font.pixelSize: 12 }
+        Row {
+            anchors.right: parent.right; anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter; spacing: 8
+            ImageEdButton { objectName: "btnAnalysis"; text: "分析视图"; icon: "analysis"; flat: false
+                checked: ed.analysisView
+                onClicked: ed.analysisView = !ed.analysisView }
+            ImageEdButton { objectName: "btnExport"; text: "导出"; icon: "export"; accent: true
+                enabled: ed.editing && ed.clips.length > 0
+                onClicked: ed.exportDialogOpen = true }
+        }
+    }
+
+    // 左侧素材库
+    ImageEditorLibrary {
+        id: libraryPanel
+        anchors.top: topBar.bottom; anchors.bottom: parent.bottom; anchors.left: parent.left
+        width: ed.immersive ? 0 : ed.libWidth
+        visible: !ed.immersive
+    }
+    // 拖动改变素材库宽度
+    Rectangle {
+        visible: !ed.immersive
+        x: libraryPanel.width - 3; width: 6
+        anchors.top: topBar.bottom; anchors.bottom: parent.bottom
+        color: splitMa.containsMouse || splitMa.pressed ? Ed.cLine2 : "transparent"
+        MouseArea {
+            id: splitMa; anchors.fill: parent; hoverEnabled: true
+            cursorShape: Qt.SizeHorCursor; preventStealing: true
+            property real startX: 0
+            property real startW: 0
+            onPressed: (m) => { startX = ed.mapFromItem(splitMa, m.x, 0).x; startW = ed.libWidth }
+            onPositionChanged: (m) => {
+                if (!pressed) return
+                ed.libWidth = Ed.clamp(startW + ed.mapFromItem(splitMa, m.x, 0).x - startX, 230, Math.max(230, ed.width * 0.45))
+            }
+        }
+    }
+
+    // 中间：预览 + 时间线
+    Item {
+        id: centerColumn
+        anchors.top: topBar.bottom; anchors.bottom: parent.bottom
+        anchors.left: ed.immersive ? parent.left : libraryPanel.right
+        anchors.right: (ed.inspectorVisible && !ed.immersive) ? inspectorPanel.left : parent.right
+
+        ImageEditorPreview {
+            id: previewPanel
+            anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+            anchors.bottom: timelinePanel.top
+        }
+        // 拖动改变时间线高度
+        Rectangle {
+            anchors.bottom: timelinePanel.top; height: 6
+            anchors.left: parent.left; anchors.right: parent.right
+            color: hSplitMa.containsMouse || hSplitMa.pressed ? Ed.cLine2 : Ed.cPanel
+            MouseArea {
+                id: hSplitMa; anchors.fill: parent; hoverEnabled: true
+                cursorShape: Qt.SizeVerCursor; preventStealing: true
+                property real startY: 0
+                property real startH: 0
+                onPressed: (m) => { startY = ed.mapFromItem(hSplitMa, 0, m.y).y; startH = ed.timelineHeight }
+                onPositionChanged: (m) => {
+                    if (!pressed) return
+                    ed.timelineHeight = Ed.clamp(startH + startY - ed.mapFromItem(hSplitMa, 0, m.y).y, 150, ed.height - 330)
+                }
+            }
+        }
+        ImageEditorTimeline {
+            id: timelinePanel
+            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+            height: ed.immersive ? 0 : ed.timelineHeight
+            visible: !ed.immersive
+        }
+    }
+
+    // 右侧属性面板
+    ImageEditorInspector {
+        id: inspectorPanel
+        anchors.top: topBar.bottom; anchors.bottom: parent.bottom; anchors.right: parent.right
+        width: ed.inspWidth
+        visible: ed.inspectorVisible && !ed.immersive
+    }
+    Rectangle {
+        visible: inspectorPanel.visible
+        x: inspectorPanel.left - 3; width: 6
+        anchors.top: topBar.bottom; anchors.bottom: parent.bottom
+        color: rSplitMa.containsMouse || rSplitMa.pressed ? Ed.cLine2 : "transparent"
+        MouseArea {
+            id: rSplitMa; anchors.fill: parent; hoverEnabled: true
+            cursorShape: Qt.SizeHorCursor; preventStealing: true
+            property real startX: 0
+            property real startW: 0
+            onPressed: (m) => { startX = ed.mapFromItem(rSplitMa, m.x, 0).x; startW = ed.inspWidth }
+            onPositionChanged: (m) => {
+                if (!pressed) return
+                ed.inspWidth = Ed.clamp(startW - (ed.mapFromItem(rSplitMa, m.x, 0).x - startX), 280, Math.max(280, ed.width * 0.4))
+            }
+        }
+    }
+
+    // 从素材库拖向时间线时跟随指针的缩略图
+    Rectangle {
+        visible: ed._drag !== null
+        z: 1000
+        x: ed._drag ? ed._drag.x - width / 2 : 0
+        y: ed._drag ? ed._drag.y - height - 10 : 0
+        width: 104; height: 76; radius: 6
+        color: "#ee17171a"; border.color: Ed.cText; border.width: 1
+        ImageDisplayItem {
+            anchors.fill: parent; anchors.margins: 4
+            visible: ed._drag !== null && !ed._drag.isVideo && ed._drag.thumb !== undefined
+            onVisibleChanged: if (visible && ed._drag && ed._drag.thumb !== undefined) image = ed._drag.thumb
+            renderMode: "smooth"
+        }
+        // 视频用已经取到的视频缩略图；还没有缩略图时显示「视频」
+        ImageDisplayItem {
+            id: dragVideoThumb
+            anchors.fill: parent; anchors.margins: 4
+            visible: ed._drag !== null && ed._drag.isVideo && ed._thumbs[ed._drag.paths[0]] !== undefined
+            image: { const v = ed._thumbVer; return ed._drag && ed._drag.isVideo ? ed.mediaEngine.thumbImage(ed._drag.paths[0]) : ed.mediaEngine.thumbImage("") }
+            renderMode: "smooth"
+        }
+        Text {
+            anchors.centerIn: parent
+            visible: ed._drag !== null && ed._drag.isVideo && ed._thumbs[ed._drag.paths[0]] === undefined
+            text: "视频"; color: Ed.cText; font.pixelSize: 12
+        }
+        Rectangle {
+            visible: ed._drag !== null && ed._drag.paths.length > 1
+            anchors.right: parent.right; anchors.top: parent.top
+            anchors.margins: -6
+            width: 22; height: 22; radius: 11; color: Ed.cText
+            Text { anchors.centerIn: parent; text: ed._drag ? String(ed._drag.paths.length) : ""
+                color: "#111114"; font.pixelSize: 11; font.bold: true }
+        }
+    }
+
+    // ══ 导出面板：居中弹出，带遮罩，避免用户注意不到 ══
+    Popup {
+        id: exportDialog
+        parent: Overlay.overlay
+        x: (parent.width - width) / 2
+        y: (parent.height - height) / 2
+        width: 380
+        padding: 22
+        modal: true
+        focus: true
+        closePolicy: ed.exporting ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+        onAboutToShow: ed.exportDialogOpen = true
+        onClosed: ed.exportDialogOpen = false
+        background: Rectangle { color: "#ff17171a"; border.color: Ed.cText; border.width: 1; radius: 8 }
+        Overlay.modal: Rectangle { color: "#a6101012" }
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "导出视频"; color: Ed.cText; font.pixelSize: 16; font.bold: true }
+                Item { Layout.fillWidth: true }
+                ImageEdButton { icon: "close"; visible: !ed.exporting; onClicked: exportDialog.close() }
+            }
+            Text { text: "成片保存到下载文件夹，格式为 MP4"; color: Ed.cDim; font.pixelSize: 11 }
+            Text { text: "画面尺寸"; color: Ed.cDim; font.pixelSize: 11; Layout.topMargin: 6 }
+            Flow {
+                Layout.fillWidth: true; spacing: 6
+                Repeater {
+                    model: [{ t: "跟随素材", v: "auto" }, { t: "1920×1080", v: "1920x1080" },
+                            { t: "1280×720", v: "1280x720" }, { t: "1080×1920", v: "1080x1920" },
+                            { t: "720×720", v: "720x720" }]
+                    ImageEdButton {
+                        required property var modelData
+                        enabled: !ed.exporting
+                        text: modelData.t; flat: false; size: 26
+                        checked: ed.exportSize === modelData.v
+                        onClicked: ed.exportSize = modelData.v
+                    }
+                }
+            }
+            Text { text: "导出为 " + ed._exportDims.w + " × " + ed._exportDims.h; color: Ed.cDim2; font.pixelSize: 10 }
+            Text { text: "帧率"; color: Ed.cDim; font.pixelSize: 11 }
+            Flow {
+                Layout.fillWidth: true; spacing: 6
+                Repeater {
+                    model: [24, 30, 60]
+                    ImageEdButton {
+                        required property int modelData
+                        enabled: !ed.exporting
+                        text: modelData + " 帧/秒"; flat: false; size: 26
+                        checked: ed.fps === modelData
+                        onClicked: ed.fps = modelData
+                    }
+                }
+            }
+            Text { text: "背景颜色"; color: Ed.cDim; font.pixelSize: 11 }
+            Flow {
+                Layout.fillWidth: true; spacing: 6
+                Repeater {
+                    model: [{ t: "黑色", v: "black" }, { t: "白色", v: "white" }]
+                    ImageEdButton {
+                        required property var modelData
+                        enabled: !ed.exporting
+                        text: modelData.t; flat: false; size: 26
+                        checked: ed.exportBg === modelData.v
+                        onClicked: ed.exportBg = modelData.v
+                    }
+                }
+            }
+            Rectangle { Layout.fillWidth: true; Layout.topMargin: 6; height: 1; color: Ed.cLine2 }
+            Text {
+                Layout.fillWidth: true
+                text: ed.clips.length + " 个片段 · " + Ed.durText(ed.totalDuration())
+                      + (ed.clips.length > ImageBridge.maxSlots ? "" : "")
+                color: Ed.cDim; font.pixelSize: 11
+            }
+            // 合成进度
+            Rectangle {
+                visible: ed.exporting
+                Layout.fillWidth: true; height: 8; radius: 4; color: Ed.cActive
+                Rectangle {
+                    width: parent.width * ed.exportRatio; height: parent.height; radius: 4
+                    color: Ed.cText
+                    Behavior on width { NumberAnimation { duration: 120 } }
+                }
+            }
+            Text {
+                visible: ed.exporting
+                text: "正在合成：" + Math.round(ed.exportRatio * 100) + "%"
+                color: Ed.cText; font.pixelSize: 12
+            }
+            RowLayout {
+                Layout.fillWidth: true; Layout.topMargin: 6; spacing: 10
+                ImageEdButton {
+                    visible: !ed.exporting
+                    icon: "image"; text: "导出当前画面为图片"; flat: false; size: 32
+                    tip: "把成片在播放位置处的画面存成 PNG 图片"
+                    onClicked: ed.exportFrame()
+                }
+                Item { Layout.fillWidth: true }
+                ImageEdButton {
+                    visible: !ed.exporting
+                    text: "取消"; flat: false; size: 32
+                    onClicked: exportDialog.close()
+                }
+                ImageEdButton {
+                    visible: ed.exporting
+                    text: "取消导出"; flat: false; size: 32
+                    onClicked: ed.cancelExport()
+                }
+                ImageEdButton {
+                    visible: !ed.exporting
+                    text: "开始导出"; icon: "export"; accent: true; size: 32
+                    onClicked: ed.startExport()
+                }
+            }
+        }
+    }
+
+    // 导出时渲染文字用的区域：按导出尺寸摆放一条文字，抓取成透明背景的图片
+    EditorTextLayer {
+        id: textRender
+        x: -20000; y: 0
+        visible: true
+    }
+    // 导出当前画面为图片时用的离屏画面（同样放在可见范围之外）
+    EditorFrameRender {
+        id: frameRender
+        x: -20000; y: 0
+        width: 16; height: 9
+    }
+
+    // 顶部居中的操作提示
+    Rectangle {
+        visible: ed.notice.length > 0
+        z: 900
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: topBar.bottom; anchors.topMargin: 14
+        width: noticeText.implicitWidth + 32; height: 34; radius: 17
+        color: "#f0f3f3f5"
+        Text {
+            id: noticeText; anchors.centerIn: parent
+            text: ed.notice; color: "#111114"; font.pixelSize: 12
+        }
+        Behavior on opacity { NumberAnimation { duration: 150 } }
+    }
+}

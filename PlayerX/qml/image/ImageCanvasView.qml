@@ -11,8 +11,12 @@
 //   · 按住图片主体拖动 → 改变图层在画布中的位置（全程严格跟随鼠标）；
 //   · 拖四角手柄      → 对角缩放（对边固定，Shift 锁宽高比）；
 //   · 拖四边手柄      → 单边缩放/裁剪；
-//   · 左侧窄工具栏    → 「排布」展开对齐 / 吸附 / 重置布局；「填充」设置组合图空白处的
-//                        填充色（默认透明，可选任意颜色）；「导出」直接导出；
+//   · 左侧窄工具栏    → 「添加图片」在已有图片之后继续加图；「撤销」「重做」回退 /
+//                        重做每一步操作（⌘Z / ⇧⌘Z）；「删除」移除所选图片
+//                        （Delete）；「排布」展开对齐 / 叠放顺序 / 吸附 / 重置布局
+//                        （⌘] / ⌘[ 上移、下移一层）；「填充」设置组合图空白处的
+//                        填充色（默认透明，可选任意颜色）；「导出」直接导出（⌘S）；
+//   · Esc             → 取消选中；
 //   · 底部栏          → 旋转 / 翻转 / 等比缩放 / 重置；
 //   · 滚轮            → 以指针为锚点缩放选中图层。
 //
@@ -51,6 +55,43 @@ Item {
     // 只在导出时生效，画布预览仍显示棋盘格。
     property bool fillEnabled: false
     property color fillColor: "#ffffff"
+
+    // ── 撤销 / 重做 ──
+    // 与常用剪辑软件一致，采用「快照」方式：每一步操作开始前记下全部图层的摆放、
+    // 已打开的文件和选中项，操作结束后确有变化才记入撤销栈。
+    //   · 记入历史：移动、缩放 / 裁剪、滚轮缩放、放大 / 缩小 / 重置、旋转、翻转、
+    //               对齐、重置布局、添加图片；
+    //   · 不记入：选中 / 取消选中、吸附开关、填充色（属于设置，不是对内容的修改）。
+    // 每条记录：{ layers: 图层数据, files: 已打开的文件路径, sel: 选中索引,
+    //            label: 操作名, t: 记录时刻 }
+    property var _undo: []
+    property var _redo: []
+    // 进行中的一步操作「开始前」的状态；null 表示当前没有进行中的操作
+    property var _pending: null
+    property string _pendingLabel: ""
+    property int _pendingMergeMs: 0
+    // 正在按历史恢复文件列表（关闭 / 重新加载图片）期间，不响应文件桥接层的变更通知
+    property bool _restoring: false
+    // 刚被关闭的通道序号（删除图片时即被移除的图层序号），-1 表示没有
+    property int _closedSlot: -1
+    readonly property bool canUndo: _undo.length > 0
+    readonly property bool canRedo: _redo.length > 0
+    readonly property string _undoKey: Qt.platform.os === "osx" ? "⌘Z" : "Ctrl+Z"
+    readonly property string _redoKey: Qt.platform.os === "osx" ? "⇧⌘Z" : "Ctrl+Y"
+    readonly property string _saveKey: Qt.platform.os === "osx" ? "⌘S" : "Ctrl+S"
+    // 快捷键是否生效：画布所在视图正在显示，且焦点不在文字输入框（如自定义颜色）里，
+    // 输入框里的撤销由输入框自己处理
+    readonly property bool _shortcutsOn: {
+        const f = Window.activeFocusItem
+        const typing = !!f && typeof f.cursorPosition === "number"
+        return imageView.visible && !typing && ImageBridge.slotCount > 0
+    }
+    // 当前是否可以删除：选中了一张图片，且没有正在进行的操作
+    readonly property bool _deleteOn: selected >= 0 && selected < layerCount
+                                      && !_pending && ImageBridge.slotCount > 0
+
+    // 请求添加图片。画布自己不持有文件选择框，由外层（图片视图）打开。
+    signal addImagesRequested()
 
     property int selected: -1
     property bool showGuides: true
@@ -204,6 +245,53 @@ Item {
                 ctx.beginPath(); ctx.arc(15.2, 14.4, 1.5, 0, Math.PI * 2); ctx.fill()
                 break
             }
+            case "undo":
+                // 左端带箭头的横线，接一段顺时针绕到左下方的圆弧（退回上一步）
+                line(4.2, 5.2, 10, 5.2)
+                ctx.beginPath(); ctx.moveTo(7.2, 2.4); ctx.lineTo(4.2, 5.2); ctx.lineTo(7.2, 8.0); ctx.stroke()
+                ctx.beginPath(); ctx.arc(10, 11.2, 6, -Math.PI / 2, 160 * Math.PI / 180, false); ctx.stroke()
+                break
+            case "redo":
+                // 撤销的镜像：箭头在右端，圆弧逆时针绕到右下方
+                line(10, 5.2, 15.8, 5.2)
+                ctx.beginPath(); ctx.moveTo(12.8, 2.4); ctx.lineTo(15.8, 5.2); ctx.lineTo(12.8, 8.0); ctx.stroke()
+                ctx.beginPath(); ctx.arc(10, 11.2, 6, -Math.PI / 2, 20 * Math.PI / 180, true); ctx.stroke()
+                break
+            case "addImage":
+                // 图片框 + 中间的加号
+                ctx.beginPath(); ctx.rect(3.5, 4.5, 13, 11); ctx.stroke()
+                line(10, 7.8, 10, 12.2)
+                line(7.8, 10, 12.2, 10)
+                break
+            case "trash":
+                // 垃圾桶：盖子 + 提手 + 桶身
+                line(4, 6.2, 16, 6.2)
+                line(8.2, 6.2, 8.2, 3.8); line(8.2, 3.8, 11.8, 3.8); line(11.8, 3.8, 11.8, 6.2)
+                ctx.beginPath()
+                ctx.moveTo(5.6, 6.2); ctx.lineTo(6.4, 16.4); ctx.lineTo(13.6, 16.4); ctx.lineTo(14.4, 6.2)
+                ctx.stroke()
+                line(8.6, 9, 8.9, 13.8); line(11.4, 9, 11.1, 13.8)
+                break
+            case "orderFront":
+                // 置顶：上面的方框 + 下面的两条横线
+                ctx.beginPath(); ctx.rect(6.5, 3.5, 7, 5.5); ctx.stroke()
+                line(4, 13, 16, 13); line(4, 16.5, 16, 16.5)
+                break
+            case "orderBack":
+                line(4, 3.5, 16, 3.5); line(4, 7, 16, 7)
+                ctx.beginPath(); ctx.rect(6.5, 11, 7, 5.5); ctx.stroke()
+                break
+            case "orderForward":
+                // 上移一层：方框上方的向上箭头
+                ctx.beginPath(); ctx.rect(4, 10, 12, 6.5); ctx.stroke()
+                line(10, 3.2, 10, 7.6)
+                ctx.beginPath(); ctx.moveTo(7.4, 5.4); ctx.lineTo(10, 3.2); ctx.lineTo(12.6, 5.4); ctx.stroke()
+                break
+            case "orderBackward":
+                ctx.beginPath(); ctx.rect(4, 3.5, 12, 6.5); ctx.stroke()
+                line(10, 12.4, 10, 16.8)
+                ctx.beginPath(); ctx.moveTo(7.4, 14.6); ctx.lineTo(10, 16.8); ctx.lineTo(12.6, 14.6); ctx.stroke()
+                break
             case "chevron":
                 ctx.beginPath(); ctx.moveTo(7, 4); ctx.lineTo(13, 10); ctx.lineTo(7, 16); ctx.stroke()
                 break
@@ -245,6 +333,8 @@ Item {
         signal clicked()
         width: 30; height: 30
         radius: 6
+        // 不可用（如没有可撤销的操作）时半透明显示
+        opacity: enabled ? 1 : 0.35
         color: rb.active ? "#2a5fc0" : (rbMa.containsMouse ? "#26262d" : "transparent")
         border.width: rb.active || rb.inFeedback ? 1 : 0
         border.color: rb.active ? "#5b8def" : rb._fbColor
@@ -322,6 +412,8 @@ Item {
     }
 
     function _src(slot) {
+        // 通道已关闭（如刚被删除）时返回空图片，而不是 undefined
+        if (!ImageBridge.hasFile(slot)) return ImageBridge.image(slot)
         return canvasView.slotImageFunc ? canvasView.slotImageFunc(slot) : undefined
     }
 
@@ -431,6 +523,256 @@ Item {
         return names[key] ? names[key] + "  " + key : key
     }
 
+    // ── 撤销 / 重做 ──
+    // 当前图层数据的拷贝（普通数组，之后界面的变化不会影响它）
+    function _snapshotLayers() {
+        const ls = []
+        const n = ImageCanvas.layers.length
+        for (let i = 0; i < n; ++i) ls.push(ImageCanvas.layerAt(i))
+        return ls
+    }
+    // 当前已打开的文件路径（与通道顺序一致）
+    function _openPaths() {
+        const ps = []
+        const n = ImageBridge.slotCount
+        for (let i = 0; i < n; ++i) ps.push(ImageBridge.filePath(i))
+        return ps
+    }
+    function _sameList(a, b) {
+        return JSON.stringify(a) === JSON.stringify(b)
+    }
+    // full 是否以 prefix 开头
+    function _startsWith(full, prefix) {
+        if (prefix.length > full.length) return false
+        for (let i = 0; i < prefix.length; ++i) if (full[i] !== prefix[i]) return false
+        return true
+    }
+    // 记录一步操作「开始前」的状态。同一时刻只记最外层的一步，嵌套调用被忽略。
+    // files：这一步之前的文件列表；只在文件已经变化之后才补记时需要传入
+    //        （添加图片时通道先加载完成、再建图层）。
+    // mergeMs：大于 0 时，若与上一步同名且间隔小于该时长，则并入上一步
+    //          （如连续滚动滚轮），撤销时一次回到这一串操作之前。
+    function _beginStep(label, files, mergeMs) {
+        if (_pending) return
+        _pending = { layers: _snapshotLayers(), files: files || _openPaths(), sel: selected }
+        _pendingLabel = label
+        _pendingMergeMs = mergeMs || 0
+    }
+    // 一步操作结束：确有变化才记入撤销栈，并清空重做栈（有新操作后不能再重做）
+    function _endStep() {
+        if (!_pending) return
+        const before = _pending, label = _pendingLabel, mergeMs = _pendingMergeMs
+        _pending = null
+        const same = _sameList(before.layers, _snapshotLayers())
+                   && _sameList(before.files, _openPaths())
+        if (same) return
+        const now = Date.now()
+        if (mergeMs > 0 && _undo.length > 0) {
+            const last = _undo[_undo.length - 1]
+            if (last.label === label && now - last.t < mergeMs) {
+                // 并入上一步：上一步记录的「之前状态」已经覆盖本次，只需刷新时间
+                const merged = _undo.slice(0)
+                merged[merged.length - 1] = Object.assign({}, last, { t: now })
+                _undo = merged
+                return
+            }
+        }
+        const stack = _undo.slice(0)
+        stack.push({ layers: before.layers, files: before.files, sel: before.sel,
+                     label: label, t: now })
+        // 历史最多保留 50 步，超出的最早步骤被丢弃
+        if (stack.length > 50) stack.shift()
+        _undo = stack
+        _redo = []
+    }
+    function _clearHistory() {
+        _undo = []
+        _redo = []
+        _pending = null
+    }
+
+    // ── 删除图片 ──
+    // 删除所选图片：把它从已打开的图片中移除，其余图片保持原位；可以撤销
+    function _deleteSelected() {
+        if (!_deleteOn) return
+        _beginStep("删除图片")
+        // 关闭对应的图片通道。图层的移除与选中项的调整在 onSlotCountChanged 里完成
+        ImageBridge.closeSlot(selected)
+        _endStep()
+    }
+    // 移除第 at 个图层（删除图片后调用）：其余图层的摆放不变，只把序号顺次前移
+    function _removeLayerAt(at) {
+        const keep = []
+        for (let i = 0; i < layerCount; ++i) {
+            if (i === at) continue
+            const g = ImageCanvas.layerAt(i)
+            if (!g || !Object.keys(g).length) continue
+            g.slot = keep.length      // 图层序号即图片通道序号
+            keep.push(g)
+        }
+        ImageCanvas.layers = keep
+        layerCount = keep.length
+        _closedSlot = -1
+        clearGuides()
+        // 被删除通道之后的图片都前移了一位：让各图层按新的通道顺序重新取图
+        imageVer++
+        // 选中项：删的是所选图层下方的图层则序号前移一位；删的正是所选图层时，
+        // 改选原来位置上的那张（没有则选最后一张）
+        if (selected > at) selectLayer(selected - 1)
+        else if (selected === at) {
+            if (keep.length > 0) selectLayer(Math.min(at, keep.length - 1))
+            else clearSelection()
+        }
+    }
+    function _undoStep() {
+        if (_pending || _undo.length === 0) return
+        const step = _undo[_undo.length - 1]
+        // 撤销后，栈顶那一步不再与之后的同类操作合并（中间隔着一次撤销）
+        let stack = _undo.slice(0, -1)
+        if (stack.length > 0)
+            stack[stack.length - 1] = Object.assign({}, stack[stack.length - 1], { t: 0 })
+        _undo = stack
+        _redo = _redo.concat([{ layers: _snapshotLayers(), files: _openPaths(),
+                                sel: selected, label: step.label, t: 0 }])
+        _restore(step)
+    }
+    function _redoStep() {
+        if (_pending || _redo.length === 0) return
+        const step = _redo[_redo.length - 1]
+        _redo = _redo.slice(0, -1)
+        _undo = _undo.concat([{ layers: _snapshotLayers(), files: _openPaths(),
+                                sel: selected, label: step.label, t: 0 }])
+        _restore(step)
+    }
+    // 两个列表第一个不相同的位置；一个是另一个的开头时，返回较短那个的长度
+    function _firstDiff(a, b) {
+        const n = Math.min(a.length, b.length)
+        for (let i = 0; i < n; ++i) if (a[i] !== b[i]) return i
+        return n
+    }
+    // 恢复到某个历史状态：让已打开的文件与快照一致，并恢复图层数据与选中项。
+    // 文件只会沿「添加 / 删除」变化，所以这里只做最小改动：缺的补上、多的关掉，
+    // 其余图片原地不动（不重新打开整组图片，摆放与选中项才能原样恢复）。
+    function _restore(st) {
+        _restoring = true
+        try {
+            const cur = _openPaths(), want = st.files
+            // 需要关闭的通道：closeAt 只关这一个，closeFrom 关闭从它到末尾的全部；
+            // -1 表示不需要关闭。关闭放在恢复图层之后执行，这样多出来的图层不会
+            // 在移除前再去取一次已经关闭的图片。
+            let closeAt = -1, closeFrom = -1
+            if (!_sameList(cur, want)) {
+                const k = _firstDiff(cur, want)
+                if (want.length === cur.length + 1
+                        && _sameList(want.slice(0, k).concat(want.slice(k + 1)), cur)) {
+                    // 快照比当前多一张（撤销删除、重做添加一张）：把它插回原来的位置
+                    ImageBridge.insertFile(k, want[k])
+                } else if (want.length > cur.length && _startsWith(want, cur)) {
+                    // 末尾缺了多张（重做一次加入多张）：按顺序补到末尾
+                    ImageBridge.addFiles(want.slice(cur.length))
+                } else if (cur.length === want.length + 1
+                           && _sameList(cur.slice(0, k).concat(cur.slice(k + 1)), want)) {
+                    // 当前比快照多一张（删除、撤销添加一张）：稍后关闭这一个
+                    closeAt = k
+                } else if (cur.length > want.length && _startsWith(cur, want)) {
+                    // 末尾多了多张（撤销一次加入多张）：稍后关闭多出来的部分
+                    closeFrom = want.length
+                } else {
+                    // 其余情况（正常操作不会出现）：重新打开整组图片
+                    ImageBridge.openFiles(want)
+                }
+            }
+            // 个别文件未能加载时（如文件已被删除），只恢复实际存在的图层
+            const count = Math.max(0, Math.min(st.layers.length, ImageBridge.slotCount))
+            const layers = st.layers.slice(0, count)
+            ImageCanvas.layers = layers
+            layerCount = layers.length
+            clearGuides()
+            if (layers.length <= 0) clearSelection()
+            else selectLayer(st.sel >= 0 && st.sel < layers.length ? st.sel : layers.length - 1)
+            // 关闭后，其后的通道会前移一位：让各图层按新的通道顺序重新取图
+            if (closeFrom >= 0) {
+                // 从后往前关，关闭时不会影响前面的通道编号
+                for (let i = cur.length - 1; i >= closeFrom; --i) ImageBridge.closeSlot(i)
+                imageVer++
+            } else if (closeAt >= 0) {
+                ImageBridge.closeSlot(closeAt)
+                imageVer++
+            }
+        } finally {
+            _restoring = false
+        }
+    }
+
+    // 把新追加的通道建立为图层（由 onSlotCountChanged 调用）。已有图层保持不动；
+    // 新图层沿用现有图层的显示比例（同分辨率的图片摆在一起大小一致），放在现有
+    // 内容的右侧，右侧放不下则放下方，再放不下则居中并略微错开。完成后撤销栈里
+    // 多出一步「添加图片」，撤销它即可把这些新加的图片移出列表。
+    function _appendLayers() {
+        const from = layerCount
+        const n = ImageBridge.slotCount
+        if (n <= from) return
+        // 通道此时已加载完成，所以这一步「之前」的文件列表只含原有的那些
+        _beginStep("添加图片", _openPaths().slice(0, from))
+        ImageCanvas.canvasWidth = width
+        ImageCanvas.canvasHeight = height
+        // 现有内容的包围盒，以及它们统一的显示比例（原图像素 → 画布尺寸）
+        let box = null
+        let scale = 0
+        let zTop = -1
+        for (let i = 0; i < from; ++i) {
+            const g = ImageCanvas.layerAt(i)
+            if (!g || !Object.keys(g).length) continue
+            zTop = Math.max(zTop, g.z !== undefined ? Number(g.z) : i)
+            // 图层框始终正置，直接就是它的占位范围
+            const gx = Number(g.x) || 0, gy = Number(g.y) || 0
+            const gw = Number(g.w) || 1, gh = Number(g.h) || 1
+            box = box ? { x0: Math.min(box.x0, gx), y0: Math.min(box.y0, gy),
+                          x1: Math.max(box.x1, gx + gw), y1: Math.max(box.y1, gy + gh) }
+                      : { x0: gx, y0: gy, x1: gx + gw, y1: gy + gh }
+            if (!(scale > 0) && Number(g.srcW) > 0 && Number(g.initW) > 0)
+                scale = Number(g.initW) / Number(g.srcW)
+        }
+        const inset = _railInset()
+        const availW = Math.max(1, width - inset), availH = Math.max(1, height)
+        const fits = (px, py, w, h) =>
+            px >= inset - 1 && py >= -1 && px + w <= width + 1 && py + h <= height + 1
+        const added = []
+        for (let s = from; s < n; ++s) {
+            const info = ImageBridge.imageInfo(s) || {}
+            const srcW = Math.max(1, Number(info.width) || 1)
+            const srcH = Math.max(1, Number(info.height) || 1)
+            // 没有可参考的比例时（画布上还没有图层）按视口大小自适应，不放大
+            let k = scale > 0 ? scale : Math.min(1, availW * 0.6 / srcW, availH * 0.6 / srcH)
+            // 按该比例放不进画布时再缩小
+            k = Math.min(k, availW * 0.9 / srcW, availH * 0.9 / srcH)
+            const w = Math.max(1, srcW * k), h = Math.max(1, srcH * k)
+            let x, y
+            if (box && fits(box.x1, box.y0, w, h)) { x = box.x1; y = box.y0 }        // 右侧
+            else if (box && fits(box.x0, box.y1, w, h)) { x = box.x0; y = box.y1 }   // 下方
+            else {
+                // 都放不下：居中摆放，一次加入多张时依次略微错开
+                const off = 28 * added.length
+                x = inset + (availW - w) / 2 + off
+                y = (availH - h) / 2 + off
+            }
+            added.push({ slot: s, x: x, y: y, w: w, h: h,
+                         rotation: 0, flipH: false, flipV: false, visible: true,
+                         srcW: srcW, srcH: srcH, initW: w, initH: h,
+                         contentW: w, contentH: h, contentOX: 0, contentOY: 0,
+                         z: zTop + 1 + added.length })
+            box = box ? { x0: Math.min(box.x0, x), y0: Math.min(box.y0, y),
+                          x1: Math.max(box.x1, x + w), y1: Math.max(box.y1, y + h) }
+                      : { x0: x, y0: y, x1: x + w, y1: y + h }
+        }
+        ImageCanvas.layers = _snapshotLayers().concat(added)
+        layerCount = n
+        _endStep()
+        clearGuides()
+        // 选中新加入的第一张，方便立刻调整
+        selectLayer(from)
+    }
+
     function selectLayer(idx) {
         const ls = ImageCanvas.layers
         if (idx < 0 || idx >= ls.length) return
@@ -503,30 +845,25 @@ Item {
             readonly property real lw: Number(d.w) || 1
             readonly property real lh: Number(d.h) || 1
             readonly property int slot: index   // resetLayout 中 slot === index，不依赖 revision
-            readonly property real layerRot: Number(d.rotation) || 0
-            readonly property bool flipH: d.flipH === true
-            readonly property bool flipV: d.flipV === true
+            // 叠放顺序：数值大的在上面。没有记录时按图层序号
+            readonly property int zOrder: d.z !== undefined ? Number(d.z) : index
             x: lx; y: ly; width: lw; height: lh
             visible: d.visible !== false
-            z: index + 2
-            rotation: layerItem.layerRot
-            transform: Scale {
-                xScale: layerItem.flipH ? -1 : 1
-                yScale: layerItem.flipV ? -1 : 1
-                origin.x: layerItem.width / 2
-                origin.y: layerItem.height / 2
-            }
+            z: layerItem.zOrder + 2
 
-            // 裁剪容器：只决定「透出图片哪一块」。
-            // 内容用 contentX/Y 反向补偿框的左上角位移，因此拖边框时图片在画布
-            // 上的绝对位置恒定，只有裁剪窗口在动（这才是裁剪，不是整体缩放）。
+            // 裁剪容器：图层框就是「裁剪窗口」，始终正置（不旋转），所以选中框、
+            // 手柄、对齐与吸附都直接以它为准。里面再放一层「图片内容」，旋转与
+            // 翻转只作用于图片本身（绕图片中心），不影响裁剪窗口。
             Item {
                 anchors.fill: parent
                 clip: true
-                ImageDisplayItem {
-                    id: disp
-                    // 内容尺寸/图片源只依赖 contentVersion（缩放/重置/换图时递增），
-                    // 不依赖 revision：拖动与裁剪只改框，绝不重取图、重缩放原图。
+                Item {
+                    id: contentItem
+                    // 图片中心 = 裁剪框中心 + 偏移（contentOX/OY）。裁剪时偏移反向
+                    // 补偿框中心的位移，因此拖边框时图片在画布上的绝对位置恒定，
+                    // 只有裁剪窗口在动（这才是裁剪，不是整体缩放）。
+                    // 内容尺寸只依赖 contentVersion（缩放/重置/换图时递增），不依赖
+                    // revision：拖动与裁剪只改框，绝不重取图、重缩放原图。
                     readonly property var cs: {
                         const v = ImageCanvas.contentVersion
                         void v
@@ -539,28 +876,39 @@ Item {
                         void r
                         return ImageCanvas.contentOffset(index)
                     }
-                    x: -(Number(co.x) || 0)
-                    y: -(Number(co.y) || 0)
+                    x: layerItem.width / 2 + (Number(co.x) || 0) - width / 2
+                    y: layerItem.height / 2 + (Number(co.y) || 0) - height / 2
                     width: cs.w || layerItem.lw
                     height: cs.h || layerItem.lh
-                    // 命令式赋值：由 imageVer 显式驱动，避免 QML 把 image 绑定
-                    // 卷入 delegate 的 revision 依赖图，导致拖拽时每帧重取图。
-                    property int iv: 0
-                    Connections {
-                        target: canvasView
-                        function onImageVerChanged() { disp.iv = canvasView.imageVer }
+                    rotation: Number(layerItem.d.rotation) || 0
+                    transform: Scale {
+                        xScale: layerItem.d.flipH === true ? -1 : 1
+                        yScale: layerItem.d.flipV === true ? -1 : 1
+                        origin.x: contentItem.width / 2
+                        origin.y: contentItem.height / 2
                     }
-                    Component.onCompleted: disp.iv = canvasView.imageVer
-                    image: {
-                        const v = disp.iv
-                        void v
-                        return _src(index)
+                    ImageDisplayItem {
+                        id: disp
+                        anchors.fill: parent
+                        // 命令式赋值：由 imageVer 显式驱动，避免 QML 把 image 绑定
+                        // 卷入 delegate 的 revision 依赖图，导致拖拽时每帧重取图。
+                        property int iv: 0
+                        Connections {
+                            target: canvasView
+                            function onImageVerChanged() { disp.iv = canvasView.imageVer }
+                        }
+                        Component.onCompleted: disp.iv = canvasView.imageVer
+                        image: {
+                            const v = disp.iv
+                            void v
+                            return _src(index)
+                        }
+                        renderMode: canvasView.renderMode
+                        fillBox: true
+                        contentW: width
+                        contentH: height
+                        enabled: false
                     }
-                    renderMode: canvasView.renderMode
-                    fillBox: true
-                    contentW: width
-                    contentH: height
-                    enabled: false
                 }
             }
 
@@ -624,6 +972,8 @@ Item {
         onPressed: (m) => {
             const hit = _pressAt(m.x, m.y)
             if (hit < 0) return
+            // 按在图层上即开始记录；若最终没有拖动，结束时不会有变化、不记入历史
+            _beginStep("移动")
             moveArea.sx = m.x; moveArea.sy = m.y
             moveArea.dragged = false
             clearGuides()
@@ -640,34 +990,94 @@ Item {
         onReleased: {
             if (moveArea.dragged) _finishDrag()
             clearGuides()
+            _endStep()
         }
-        onCanceled: clearGuides()
+        onCanceled: { clearGuides(); _endStep() }
         // 滚轮缩放选中图层（此区域铺满画布，滚轮事件在此处理）
         onWheel: (w) => {
             if (selected < 0) { w.accepted = false; return }
             const f = w.angleDelta.y > 0 ? 1.1 : 1 / 1.1
+            // 连续滚动并入同一步，撤销时一次回到这一串滚动之前的状态
+            _beginStep("滚轮缩放", undefined, 600)
             ImageCanvas.scaleLayer(selected, f)
+            _endStep()
             w.accepted = true
         }
     }
 
     // 命中检测：返回画布坐标 (cx, cy) 处最上层的可见图层索引，没有则返回 -1。
-    // 图层 z = index + 2，所以从大往小找，第一个命中的就是视觉上最上层的。
-    // 图层按 90° 步进绕中心旋转：旋转 90°/270° 时视觉范围的宽高与存储的 w/h 互换。
+    // 图层框始终正置（旋转只作用于框内的图片），直接按框判断即可。
+    // 从最上层往最下层找，第一个命中的就是视觉上最上层的。
     function _layerAtPoint(cx, cy) {
-        for (let i = layerCount - 1; i >= 0; --i) {
+        const order = _zOrder()
+        for (let k = order.length - 1; k >= 0; --k) {
+            const i = order[k]
             const m = ImageCanvas.layerAt(i)
             if (!m || m.visible === false) continue
-            let x = Number(m.x) || 0, y = Number(m.y) || 0
-            let w = Number(m.w) || 1, h = Number(m.h) || 1
-            if (Math.round(Number(m.rotation) || 0) % 180 !== 0) {
-                const mx = x + w / 2, my = y + h / 2
-                x = mx - h / 2; y = my - w / 2
-                const t = w; w = h; h = t
-            }
+            const x = Number(m.x) || 0, y = Number(m.y) || 0
+            const w = Number(m.w) || 1, h = Number(m.h) || 1
             if (cx >= x && cx <= x + w && cy >= y && cy <= y + h) return i
         }
         return -1
+    }
+
+    // ── 叠放顺序 ──
+    // 每个图层带一个层次值 z（数值大的在上面），调整顺序只改它，不动图片顺序。
+    // 第 i 层的层次值；没有记录时等于图层序号
+    function _zOf(i) {
+        const m = ImageCanvas.layerAt(i)
+        return m && m.z !== undefined ? Number(m.z) : i
+    }
+    // 按从下到上的顺序排列的图层索引
+    function _zOrder() {
+        const idx = []
+        for (let i = 0; i < layerCount; ++i) idx.push(i)
+        idx.sort(function (a, b) { return _zOf(a) - _zOf(b) || a - b })
+        return idx
+    }
+    // 所有图层里最大 / 最小的层次值
+    function _zMax() {
+        let v = -Infinity
+        for (let i = 0; i < layerCount; ++i) v = Math.max(v, _zOf(i))
+        return v
+    }
+    function _zMin() {
+        let v = Infinity
+        for (let i = 0; i < layerCount; ++i) v = Math.min(v, _zOf(i))
+        return v
+    }
+    // 所选图片在「从下到上」顺序中的位置（0 = 最底层）；未选中返回 -1
+    function _orderPos() {
+        // 读取层次值前先依赖一次版本号，这样层次变化后按钮的可用状态会随之刷新
+        const r = ImageCanvas.revision
+        void r
+        if (selected < 0) return -1
+        return _zOrder().indexOf(selected)
+    }
+    // op：front 置顶 / forward 上移一层 / backward 下移一层 / back 置底
+    function _canOrder(op) {
+        const pos = _orderPos()
+        if (pos < 0) return false
+        if (op === "front" || op === "forward") return pos < layerCount - 1
+        return pos > 0
+    }
+    function _orderStep(op) {
+        if (!_canOrder(op)) return
+        const labels = { front: "置顶", forward: "上移一层", backward: "下移一层", back: "置底" }
+        _beginStep(labels[op])
+        if (op === "forward" || op === "backward") {
+            // 与紧邻的一层互换层次值
+            const order = _zOrder(), pos = order.indexOf(selected)
+            const other = order[op === "forward" ? pos + 1 : pos - 1]
+            const a = _zOf(selected), b = _zOf(other)
+            ImageCanvas.setLayer(selected, { z: b })
+            ImageCanvas.setLayer(other, { z: a })
+        } else if (op === "front") {
+            ImageCanvas.setLayer(selected, { z: _zMax() + 1 })
+        } else {
+            ImageCanvas.setLayer(selected, { z: _zMin() - 1 })
+        }
+        _endStep()
     }
 
     // 按下处理（画布坐标）：点在图层上 → 选中它并记录拖拽锚点，返回图层索引；
@@ -745,7 +1155,7 @@ Item {
                               : (handle.index < 6 ? Qt.SizeHorCursor : Qt.SizeVerCursor)
                 preventStealing: true
                 property real sx: 0; property real sy: 0
-                onPressed: (m) => { sx = m.x; sy = m.y }
+                onPressed: (m) => { sx = m.x; sy = m.y; canvasView._beginStep("缩放 / 裁剪") }
                 onPositionChanged: (m) => {
                     if (!pressed || !sel) return
                     const keep = !!(m.modifiers & Qt.ShiftModifier)
@@ -758,7 +1168,8 @@ Item {
                                                handle.index < 6 ? dx : dy, keep)
                     ImageCanvas.clampLayer(selected)
                 }
-                onReleased: clearGuides()
+                onReleased: { clearGuides(); canvasView._endStep() }
+                onCanceled: canvasView._endStep()
             }
         }
     }
@@ -811,6 +1222,7 @@ Item {
     // 这里不再保留重复的处理，避免点击逻辑分散在两处、各管一半。
 
     // ── 左侧窄工具栏（参考专业修图软件：竖排图标，同类操作合并后点击展开）──
+    // 「添加图片」在已有图片之后继续加图；「撤销」「重做」回退 / 重做每一步操作；
     // 「排布」合并了对齐 / 吸附 / 重置布局三类调整图层位置的操作，点击在右侧展开；
     // 「填充」设置组合图空白处的填充色（默认透明，可选任意颜色）；
     // 「导出」是独立动作，单击直接导出。
@@ -839,13 +1251,51 @@ Item {
             spacing: 4
             RailButton {
                 anchors.horizontalCenter: parent.horizontalCenter
+                icon: "addImage"
+                enabled: ImageBridge.slotCount < ImageBridge.maxSlots
+                tooltip: enabled ? "添加图片到画布（也可以直接把图片拖进来）"
+                                 : "最多同时打开 " + ImageBridge.maxSlots + " 张图片"
+                onClicked: canvasView.addImagesRequested()
+            }
+            Rectangle { anchors.horizontalCenter: parent.horizontalCenter
+                width: 20; height: 1; color: "#2e2e36" }
+            RailButton {
+                anchors.horizontalCenter: parent.horizontalCenter
+                icon: "undo"
+                enabled: canvasView.canUndo
+                tooltip: enabled ? "撤销：" + canvasView._undo[canvasView._undo.length - 1].label
+                                   + "（" + canvasView._undoKey + "）"
+                                 : "没有可撤销的操作（" + canvasView._undoKey + "）"
+                onClicked: canvasView._undoStep()
+            }
+            RailButton {
+                anchors.horizontalCenter: parent.horizontalCenter
+                icon: "redo"
+                enabled: canvasView.canRedo
+                tooltip: enabled ? "重做：" + canvasView._redo[canvasView._redo.length - 1].label
+                                   + "（" + canvasView._redoKey + "）"
+                                 : "没有可重做的操作（" + canvasView._redoKey + "）"
+                onClicked: canvasView._redoStep()
+            }
+            RailButton {
+                anchors.horizontalCenter: parent.horizontalCenter
+                icon: "trash"
+                enabled: canvasView._deleteOn
+                tooltip: enabled ? "删除所选图片（Delete 键），可撤销"
+                                 : "先选中一张图片，再删除"
+                onClicked: canvasView._deleteSelected()
+            }
+            Rectangle { anchors.horizontalCenter: parent.horizontalCenter
+                width: 20; height: 1; color: "#2e2e36" }
+            RailButton {
+                anchors.horizontalCenter: parent.horizontalCenter
                 icon: "fill"; tooltip: "填充（组合图空白处的填充色）"
                 hasMenu: true; active: canvasView._fillMenuOpen
                 onClicked: canvasView._toggleFillMenu()
             }
             RailButton {
                 anchors.horizontalCenter: parent.horizontalCenter
-                icon: "alignLeft"; tooltip: "排布（对齐 / 吸附 / 重置布局）"
+                icon: "alignLeft"; tooltip: "排布（对齐 / 叠放顺序 / 吸附 / 重置布局）"
                 hasMenu: true; active: canvasView._layoutMenuOpen
                 onClicked: { canvasView._layoutMenuOpen = !canvasView._layoutMenuOpen
                              if (canvasView._layoutMenuOpen) canvasView._fillMenuOpen = false }
@@ -855,7 +1305,7 @@ Item {
             RailButton {
                 id: exportBtn
                 anchors.horizontalCenter: parent.horizontalCenter
-                icon: "export"; tooltip: "导出图片"
+                icon: "export"; tooltip: "导出图片（" + canvasView._saveKey + "）"
                 onClicked: _export()
             }
             // 导出结果直接体现在按钮上：成功变白色对勾，失败变白色感叹号，
@@ -905,7 +1355,32 @@ Item {
                         required property var modelData
                         enabled: canvasView.selected >= 0
                         icon: modelData.g; caption: modelData.t
-                        onClicked: ImageCanvas.alignLayer(canvasView.selected, modelData.a, "canvas")
+                        onClicked: {
+                            canvasView._beginStep("对齐")
+                            ImageCanvas.alignLayer(canvasView.selected, modelData.a, "canvas")
+                            canvasView._endStep()
+                        }
+                    }
+                }
+            }
+            Text { Layout.leftMargin: 2; Layout.topMargin: 2
+                text: "叠放顺序"; color: "#8a8f98"; font.pixelSize: 10 }
+            // 图片之间有重叠时，决定所选图片盖在其他图片上面还是垫在下面
+            GridLayout {
+                Layout.alignment: Qt.AlignHCenter
+                columns: 4; columnSpacing: 4; rowSpacing: 2
+                Repeater {
+                    model: [
+                        { t: "置顶", g: "orderFront", op: "front" },
+                        { t: "上移一层", g: "orderForward", op: "forward" },
+                        { t: "下移一层", g: "orderBackward", op: "backward" },
+                        { t: "置底", g: "orderBack", op: "back" }
+                    ]
+                    delegate: AlignCell {
+                        required property var modelData
+                        enabled: canvasView.selected >= 0 && canvasView._canOrder(modelData.op)
+                        icon: modelData.g; caption: modelData.t
+                        onClicked: canvasView._orderStep(modelData.op)
                     }
                 }
             }
@@ -941,7 +1416,12 @@ Item {
                 }
                 MouseArea { id: resetRowMa; anchors.fill: parent; hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: { initialize(); canvasView._layoutMenuOpen = false } }
+                    onClicked: {
+                        canvasView._beginStep("重置布局")
+                        initialize()
+                        canvasView._endStep()
+                        canvasView._layoutMenuOpen = false
+                    } }
             }
         }
     }
@@ -1111,11 +1591,39 @@ Item {
 
     Connections {
         target: ImageBridge
-        function onSlotCountChanged() { initialize() }
+        function onSlotCountChanged() {
+            const n = ImageBridge.slotCount
+            if (_restoring) return
+            if (n <= 0) {
+                // 没有图片了：图层与撤销历史一并清空
+                layerCount = 0
+                clearSelection()
+                _clearHistory()
+                return
+            }
+            // 删除图片：移除对应的图层，其余图片保持原位
+            if (n < layerCount) {
+                _removeLayerAt(_closedSlot >= 0 && _closedSlot < layerCount
+                               ? _closedSlot : layerCount - 1)
+                return
+            }
+            // 追加图片（「添加图片」按钮 / 拖入）：已有图片及其摆放保持不动，
+            // 只为新增的通道建立图层
+            if (n > layerCount && layerCount > 0) { _appendLayers(); return }
+            // 其余情况（新打开一组图片）相当于换了一份新内容：重新排布并清空历史
+            _clearHistory()
+            initialize()
+        }
         // 打开新文件（含替换当前 slot）也要重排：图层几何必须与新图片尺寸匹配，
         // 否则新图沿用旧布局，选中框/手柄位置错乱。
-        function onFileOpened(s)       { imageVer++; initialize() }
-        function onFileClosed(s)       { imageVer++ }
+        // 新追加的通道（序号不小于现有图层数）除外：它们由 onSlotCountChanged 统一建图层。
+        function onFileOpened(s) {
+            imageVer++
+            if (_restoring) return
+            if (s < layerCount) { _clearHistory(); initialize() }
+        }
+        // 记录刚关闭的通道序号（删除图片时即被移除的图层序号）
+        function onFileClosed(s)       { imageVer++; if (!_restoring) _closedSlot = s }
         function onFrameChanged(s)     { imageVer++ }
     }
     // 视口尺寸就绪后若从未初始化成功，补一次 initialize。
@@ -1141,6 +1649,48 @@ Item {
     function _syncInset() {
         const v = _railInset()
         if (ImageCanvas.canvasInsetLeft !== v) ImageCanvas.canvasInsetLeft = v
+    }
+    // ── 撤销 / 重做快捷键 ──
+    // macOS 为 ⌘Z / ⇧⌘Z，其余平台为 Ctrl+Z / Ctrl+Y（另兼容 Ctrl+Shift+Z）。
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: canvasView._shortcutsOn
+        onActivated: _undoStep()
+    }
+    Shortcut {
+        sequences: [StandardKey.Redo, "Ctrl+Shift+Z"]
+        enabled: canvasView._shortcutsOn
+        onActivated: _redoStep()
+    }
+    // 删除所选图片：Delete 键（Mac 键盘上的退格键）
+    Shortcut {
+        sequences: ["Delete", "Backspace"]
+        enabled: canvasView._deleteOn
+        onActivated: _deleteSelected()
+    }
+    // 叠放顺序：⌘] / ⌘[（与常见修图、演示软件一致），没有修饰键的 [ ] 另有用途
+    Shortcut {
+        sequence: "Ctrl+]"
+        enabled: canvasView._shortcutsOn && canvasView._canOrder("forward")
+        onActivated: _orderStep("forward")
+    }
+    Shortcut {
+        sequence: "Ctrl+["
+        enabled: canvasView._shortcutsOn && canvasView._canOrder("backward")
+        onActivated: _orderStep("backward")
+    }
+    // Esc 取消选中。有面板展开时留给面板自己处理（关闭面板），避免按键归属不明
+    Shortcut {
+        sequence: "Escape"
+        enabled: canvasView._shortcutsOn && canvasView.selected >= 0
+                  && !canvasView._layoutMenuOpen && !canvasView._fillMenuOpen
+        onActivated: clearSelection()
+    }
+    // 导出：⌘S / Ctrl+S
+    Shortcut {
+        sequences: [StandardKey.Save]
+        enabled: canvasView._shortcutsOn
+        onActivated: _export()
     }
     Component.onCompleted: { _syncInset(); initialize() }
 }

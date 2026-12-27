@@ -56,6 +56,7 @@
 #include "image/ImageBridge.h"
 #include "image/ImageDisplayItem.h"
 #include "image/ImageSliderCompareItem.h"
+#include "image/MediaEditBridge.h"
 #include "image/ImageComposeBridge.h"
 #include "image/ImageCanvasBridge.h"
 
@@ -356,6 +357,9 @@ int main(int argc, char* argv[]) {
 
     // 注册 ImageSliderCompareItem（图片双路滑动对比渲染组件）。
     qmlRegisterType<ImageSliderCompareItem>("PlayerX.ImageTools", 1, 0, "ImageSliderCompareItem");
+
+    // 注册 MediaEditBridge（图片分析模块「剪辑」工作区：视频 / 图文时间线的底层）。
+    qmlRegisterType<MediaEditBridge>("PlayerX.ImageTools", 1, 0, "MediaEdit");
 
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,

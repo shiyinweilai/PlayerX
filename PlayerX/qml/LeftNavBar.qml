@@ -52,7 +52,7 @@ Rectangle {
                 { key: "home",   label: "首页" },
                 { key: "play",   label: "播放对比" },
                 { key: "yuv",    label: "YUV 分析" },
-                { key: "image",  label: "图片分析" },
+                { key: "image",  label: "剪辑" },
                 { key: "stream", label: "码流分析" }
             ]
             delegate: Rectangle {
