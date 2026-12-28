@@ -79,30 +79,40 @@ Item {
         const f = Ed.fitSize(c.width, c.height, width, height)
         return Qt.rect((width - f.w) / 2, (height - f.h) / 2, f.w, f.h)
     }
-    ImageDisplayItem {
+    // 片段画面：与预览区相同，大小由方框几何决定（fillBox 模式不看 imgScale），
+    // 缩放、位置直接算进 x / y / width / height；旋转、翻转用 QML 变换作用于整个方框
+    Item {
         id: pic
         // 拿到画面时才赋值，不赋空值
         property var sourceImage: undefined
-        onSourceImageChanged: if (sourceImage !== undefined) image = sourceImage
-        Component.onCompleted: if (sourceImage !== undefined) image = sourceImage
-        x: fr.fitRect.x; y: fr.fitRect.y
-        width: Math.max(1, fr.fitRect.width); height: Math.max(1, fr.fitRect.height)
-        fillBox: true; contentW: width; contentH: height
-        imgScale: fr.currentClip ? fr.currentClip.scale : 1
-        panX: fr.currentClip ? fr.currentClip.posX * fr.width : 0
-        panY: fr.currentClip ? fr.currentClip.posY * fr.height : 0
-        imgRotation: fr.currentClip ? fr.currentClip.rotation : 0
-        flipH: fr.currentClip && fr.currentClip.flipH === true
-        flipV: fr.currentClip && fr.currentClip.flipV === true
+        onSourceImageChanged: if (sourceImage !== undefined) picDisplay.image = sourceImage
+        Component.onCompleted: if (sourceImage !== undefined) picDisplay.image = sourceImage
+        readonly property real s: fr.currentClip ? fr.currentClip.scale : 1
+        x: fr.fitRect.x + (fr.fitRect.width - width) / 2
+           + (fr.currentClip ? fr.currentClip.posX * fr.width : 0)
+        y: fr.fitRect.y + (fr.fitRect.height - height) / 2
+           + (fr.currentClip ? fr.currentClip.posY * fr.height : 0)
+        width: Math.max(1, fr.fitRect.width * s); height: Math.max(1, fr.fitRect.height * s)
+        transform: Scale {
+            xScale: fr.currentClip && fr.currentClip.flipH === true ? -1 : 1
+            yScale: fr.currentClip && fr.currentClip.flipV === true ? -1 : 1
+            origin.x: pic.width / 2; origin.y: pic.height / 2
+        }
+        ImageDisplayItem {
+            id: picDisplay
+            anchors.fill: parent
+            rotation: fr.currentClip ? fr.currentClip.rotation : 0
+            fillBox: true; contentW: width; contentH: height
+        }
     }
 
-    // 画面经缩放、位移后的大小（未旋转时的尺寸）
-    readonly property real shownW: pic.width * (fr.currentClip ? fr.currentClip.scale : 1)
-    readonly property real shownH: pic.height * (fr.currentClip ? fr.currentClip.scale : 1)
+    // 画面经缩放、位移后的大小（未旋转时的尺寸；位置偏移已包含在 pic 的 x / y 里）
+    readonly property real shownW: pic.width
+    readonly property real shownH: pic.height
     // 画面在离屏画面上的位置与大小（旋转 90° / 270° 时宽高互换）
     readonly property rect shownRect: {
-        const cx = pic.x + pic.width / 2 + pic.panX
-        const cy = pic.y + pic.height / 2 + pic.panY
+        const cx = pic.x + pic.width / 2
+        const cy = pic.y + pic.height / 2
         const rot = fr.currentClip ? (((Math.round(fr.currentClip.rotation) % 360) + 360) % 360) : 0
         const w = (rot === 90 || rot === 270) ? shownH : shownW
         const h = (rot === 90 || rot === 270) ? shownW : shownH

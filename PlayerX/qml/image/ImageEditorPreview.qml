@@ -7,7 +7,8 @@
 // 图片片段直接显示图片分析通道里的画面（与空间视图同一份数据，色彩管理一致，
 // 动图会照常播放）；视频片段由视频工具取帧。
 //
-// 选中片段后，可以在画面上按住拖动来移动位置，滚轮缩放；
+// 选中片段后，可以在画面上按住拖动来移动位置，滚轮 / 双指捏合缩放画面
+// （画面连同裁剪框、手柄一起缩放，与空间视图一致）；
 // 拖画面边上的手柄（四条边与四个角）裁剪画面：框外的部分不显示，露出背景色，
 // 框内的部分保持原来的大小和位置。
 //
@@ -134,6 +135,12 @@ Item {
         if (JSON.stringify(before.clips) !== JSON.stringify(ed.clips)) ed._commit(before)
         else ed._afterChange()
     }
+    // 缩放所选画面（滚轮 / 双指捏合调用）：只改片段的 scale，画面以自身中心为基准放大缩小。
+    // 裁剪框、边线、手柄都按比例附着在画面上，会随画面一起缩放，与空间视图的行为一致。
+    function _zoomSelected(k) {
+        if (pv.cur === null || !(k > 0)) return
+        ed._setClip(pv.current, { scale: Ed.clamp(pv.cur.scale * k, 0.1, 8) })
+    }
     Timer { id: wheelCommit; interval: 450; onTriggered: {
         if (pv._wheelBefore) { ed._commit(pv._wheelBefore); pv._wheelBefore = null } } }
 
@@ -227,42 +234,63 @@ Item {
                 border.color: Ed.cLine2; border.width: 1
             }
             // 图片片段
-            ImageDisplayItem {
+            // 画面的大小由方框的几何决定：ImageDisplayItem 的 fillBox 模式按方框出图、
+            // 不看 imgScale，所以缩放、位置要直接算进 x / y / width / height。
+            // 旋转、翻转用 QML 变换作用在整个方框上，内容不会被方框裁掉。
+            Item {
+                id: imageClipItem
                 objectName: "pvImage"
                 readonly property var img: pv.cur && !pv.cur.isVideo ? pv.slotImage() : undefined
                 visible: img !== undefined
-                // 有画面时才赋值；没有画面时隐藏，不赋空值
-                onImgChanged: if (img !== undefined) image = img
-                Component.onCompleted: if (img !== undefined) image = img
                 readonly property var r: pv.cur ? pv.contentRect(pv.cur) : ({ x: 0, y: 0, w: 0, h: 0 })
-                x: r.x; y: r.y; width: Math.max(1, r.w); height: Math.max(1, r.h)
-                fillBox: true; contentW: width; contentH: height
-                imgScale: pv.cur ? pv.cur.scale : 1
-                panX: pv.cur ? pv.cur.posX * canvasItem.width : 0
-                panY: pv.cur ? pv.cur.posY * canvasItem.height : 0
-                imgRotation: pv.cur ? pv.cur.rotation : 0
-                flipH: pv.cur && pv.cur.flipH === true
-                flipV: pv.cur && pv.cur.flipV === true
-            }
-            // 视频片段
-            ImageDisplayItem {
-                id: videoItem
-                visible: pv.cur !== null && pv.cur.isVideo && pv.videoImage !== undefined
-                // 取到新的视频帧时才赋值；没有画面时隐藏，不赋空值
-                Connections {
-                    target: pv
-                    function onVideoImageChanged() { if (pv.videoImage !== undefined) videoItem.image = pv.videoImage }
+                readonly property real s: pv.cur ? pv.cur.scale : 1
+                // 画面方框：等比适配的尺寸 × 缩放，居中于适配框，再按片段位置偏移
+                x: r.x + (r.w - width) / 2 + (pv.cur ? pv.cur.posX * canvasItem.width : 0)
+                y: r.y + (r.h - height) / 2 + (pv.cur ? pv.cur.posY * canvasItem.height : 0)
+                width: Math.max(1, r.w * s); height: Math.max(1, r.h * s)
+                // 翻转作用在旋转之后的屏幕方向上（与导出一致）
+                transform: Scale {
+                    xScale: pv.cur && pv.cur.flipH === true ? -1 : 1
+                    yScale: pv.cur && pv.cur.flipV === true ? -1 : 1
+                    origin.x: imageClipItem.width / 2; origin.y: imageClipItem.height / 2
                 }
-                Component.onCompleted: if (pv.videoImage !== undefined) image = pv.videoImage
+                ImageDisplayItem {
+                    id: imageDisplay
+                    anchors.fill: parent
+                    rotation: pv.cur ? pv.cur.rotation : 0
+                    fillBox: true; contentW: width; contentH: height
+                    // 有画面时才赋值；没有画面时隐藏，不赋空值
+                    property var img: imageClipItem.img
+                    onImgChanged: if (img !== undefined) image = img
+                    Component.onCompleted: if (img !== undefined) image = img
+                }
+            }
+            // 视频片段（结构与图片片段相同）
+            Item {
+                id: videoClipItem
+                visible: pv.cur !== null && pv.cur.isVideo && pv.videoImage !== undefined
                 readonly property var r: pv.cur ? pv.contentRect(pv.cur) : ({ x: 0, y: 0, w: 0, h: 0 })
-                x: r.x; y: r.y; width: Math.max(1, r.w); height: Math.max(1, r.h)
-                fillBox: true; contentW: width; contentH: height
-                imgScale: pv.cur ? pv.cur.scale : 1
-                panX: pv.cur ? pv.cur.posX * canvasItem.width : 0
-                panY: pv.cur ? pv.cur.posY * canvasItem.height : 0
-                imgRotation: pv.cur ? pv.cur.rotation : 0
-                flipH: pv.cur && pv.cur.flipH === true
-                flipV: pv.cur && pv.cur.flipV === true
+                readonly property real s: pv.cur ? pv.cur.scale : 1
+                x: r.x + (r.w - width) / 2 + (pv.cur ? pv.cur.posX * canvasItem.width : 0)
+                y: r.y + (r.h - height) / 2 + (pv.cur ? pv.cur.posY * canvasItem.height : 0)
+                width: Math.max(1, r.w * s); height: Math.max(1, r.h * s)
+                transform: Scale {
+                    xScale: pv.cur && pv.cur.flipH === true ? -1 : 1
+                    yScale: pv.cur && pv.cur.flipV === true ? -1 : 1
+                    origin.x: videoClipItem.width / 2; origin.y: videoClipItem.height / 2
+                }
+                ImageDisplayItem {
+                    id: videoItem
+                    anchors.fill: parent
+                    rotation: pv.cur ? pv.cur.rotation : 0
+                    fillBox: true; contentW: width; contentH: height
+                    // 取到新的视频帧时才赋值；没有画面时隐藏，不赋空值
+                    Connections {
+                        target: pv
+                        function onVideoImageChanged() { if (pv.videoImage !== undefined) videoItem.image = pv.videoImage }
+                    }
+                    Component.onCompleted: if (pv.videoImage !== undefined) videoItem.image = pv.videoImage
+                }
             }
             // 取景外框（画布范围）
             Rectangle { anchors.fill: parent; color: "transparent"; border.color: Ed.cLine2; border.width: 1 }
@@ -387,8 +415,8 @@ Item {
                     if (pv._wheelAccum >= 120)      { dir = 1;  pv._wheelAccum -= 120 }
                     else if (pv._wheelAccum <= -120) { dir = -1; pv._wheelAccum += 120 }
                     if (dir !== 0) {
-                        const k = dir > 0 ? 1.1 : 1 / 1.1
-                        ed._setClip(pv.current, { scale: Ed.clamp(pv.cur.scale * k, 0.1, 8) })
+                        // 画面连同裁剪框、手柄一起缩放（与空间视图一致）
+                        pv._zoomSelected(dir > 0 ? 1.1 : 1 / 1.1)
                         wheelCommit.restart()
                     }
                 }
@@ -409,7 +437,7 @@ Item {
                     if (delta > 0.999 && delta < 1.001) return
                     lastScale = scale
                     if (!before) before = ed._snap()
-                    ed._setClip(pv.current, { scale: Ed.clamp(pv.cur.scale * delta, 0.1, 8) })
+                    pv._zoomSelected(delta)
                 }
             }
             // ── 所选画面的裁剪框 ──

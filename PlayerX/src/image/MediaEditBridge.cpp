@@ -550,8 +550,8 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
             if (cl > 0.0005 || ct > 0.0005 || cr > 0.0005 || cb > 0.0005) {
                 // 缩放后画面的尺寸：素材先按旋转后的宽高等比适配到导出尺寸，再按 scale 缩放。
                 // 与上面滤镜的实际结果保持一致（scale 滤镜的结果取偶数像素）
-                const double srcW = c.value("width", 0).toDouble();
-                const double srcH = c.value("height", 0).toDouble();
+                const double srcW = c.value("width", 0.0).toDouble();
+                const double srcH = c.value("height", 0.0).toDouble();
                 // 素材宽高未知时（旧工程里恢复的片段可能没有），不裁剪：
                 // 位置算不准，裁错了比不裁更糟
                 if (srcW < 1.0 || srcH < 1.0) {
