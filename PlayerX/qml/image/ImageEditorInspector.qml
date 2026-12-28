@@ -374,7 +374,7 @@ Item {
                         onClicked: ed.timelinePanel.fitWidth() }
                 }
                 Text { Layout.fillWidth: true; Layout.topMargin: 8
-                    text: "空格 播放 / 暂停    ← → 逐帧    Shift + ← → 前后 1 秒\n↑ ↓ 上一个 / 下一个片段    Ctrl + B 分割\nDelete 删除    Ctrl + C / V 复制粘贴    Ctrl + Z 撤销\n把素材拖到时间线；在时间线下方空白处拖动可框选片段\n在预览画面上拖动图片或文字可调整位置，滚轮缩放\n左侧「文本」里可以给成片加文字"
+                    text: "空格 播放 / 暂停    ← → 逐帧    Shift + ← → 前后 1 秒\n↑ ↓ 上一个 / 下一个片段    Ctrl + B 分割\nDelete 删除    Ctrl + C / V 复制粘贴    Ctrl + Z 撤销\n把素材拖到时间线；点击时间线下方空白处移动播放位置，按住拖动可框选片段\n在预览画面上拖动图片或文字可调整位置，滚轮缩放\n左侧「文本」里可以给成片加文字"
                     color: Ed.cDim2; font.pixelSize: 10; wrapMode: Text.Wrap
                     lineHeight: 1.5
                 }

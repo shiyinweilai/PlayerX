@@ -1,7 +1,9 @@
 // ImageEditorTimeline.qml — 时间线面板：工具栏、刻度、片段、播放位置
 //
 // 交互（与常见剪辑软件一致）：
-//   · 点击刻度或轨道空白处、按住拖动 → 移动播放位置；点空白处同时取消选中
+//   · 点击刻度或片段所在那一行的空白处、按住拖动 → 移动播放位置；点空白处同时取消选中
+//   · 片段下方的空白处（含没有文字的文字轨道）：单击移动播放位置；按住左右拖动框选片段，
+//     选区是一条贯穿整个轨道区域的色带
 //   · 点击片段 → 选中（按住 Ctrl / Shift 多选），暂停播放，播放位置对齐到片段的左端，
 //     预览同步切换到这个片段；按住片段左右拖动 → 调整顺序，其余片段自动让位，
 //     靠近片段边界或播放位置时吸附，松开后播放位置跟随被移动的片段
@@ -253,21 +255,78 @@ Item {
                 }
             }
 
-            // 轨道空白处：按下拖动移动播放位置；点击取消选中
+            // 轨道空白处（刻度以下、片段和文字之外的地方）：
+            //   · 片段所在的那一行：按下拖动移动播放位置；点击取消选中
+            //   · 片段下方的空白处（含没有文字的文字轨道）：单击移动播放位置；按住左右拖动框选片段。
+            //     选区是一条贯穿整个轨道区域的色带（刻度以下到面板底部），拖到左右边缘时时间线自动滚动
             MouseArea {
+                id: trackMa
                 objectName: "trackMa"
                 y: tl.rulerH
                 width: parent.width; height: parent.height - tl.rulerH
                 preventStealing: true
-                cursorShape: Qt.ClosedHandCursor
+                hoverEnabled: true
+                // 片段下方显示箭头，片段那一行显示抓手
+                cursorShape: mouseY + tl.rulerH >= tl.trackY + tl.trackH ? Qt.ArrowCursor : Qt.ClosedHandCursor
+                property bool belowClips: false      // 本次按下是否落在片段下方
+                property real anchorX: 0             // 按下处对应的时间线内容横坐标（不随滚动改变）
+                property bool marqueeing: false      // 本次按下是否在框选
+                property real lastX: 0               // 指针在面板中的横坐标（自动滚动时用它刷新选区）
                 onPressed: (m) => {
                     if (ed.selection.length > 0) ed.selection = []
                     if (ed.host) ed.host._clearSelection()
                     ed.pause()
+                    belowClips = m.y + tl.rulerH >= tl.trackY + tl.trackH
+                    if (belowClips) { anchorX = m.x; marqueeing = false; return }
                     ed.playhead = Ed.clamp((m.x - tl.originX) / ed.pxPerSec, 0, ed.totalDuration())
                 }
                 onPositionChanged: (m) => {
-                    if (pressed) ed.playhead = Ed.clamp((m.x - tl.originX) / ed.pxPerSec, 0, ed.totalDuration())
+                    if (!pressed) return
+                    if (!belowClips) {
+                        ed.playhead = Ed.clamp((m.x - tl.originX) / ed.pxPerSec, 0, ed.totalDuration())
+                        return
+                    }
+                    // 左右拖出一定距离才算框选（避免手抖把单击变成框选）
+                    if (!marqueeing) {
+                        if (Math.abs(m.x - anchorX) < 4) return
+                        marqueeing = true
+                        marquee.visible = true
+                    }
+                    lastX = m.x - flick.contentX
+                    updateMarquee(m.x)
+                    edgeAutoScroll.onDrag(lastX)
+                }
+                onReleased: (m) => {
+                    if (!belowClips) return
+                    edgeAutoScroll.stop()
+                    marquee.visible = false
+                    // 单击（没有拖动）：移动播放位置
+                    if (!marqueeing) {
+                        ed.playhead = Ed.clamp((anchorX - tl.originX) / ed.pxPerSec, 0, ed.totalDuration())
+                        return
+                    }
+                    // 框选：选中与选区时间范围相交的片段
+                    const t1 = (Math.min(anchorX, m.x) - tl.originX) / ed.pxPerSec
+                    const t2 = (Math.max(anchorX, m.x) - tl.originX) / ed.pxPerSec
+                    const sel = []
+                    for (let i = 0; i < ed.clips.length; ++i) {
+                        const s = ed.clipStart(i), e = s + ed.displayDur(ed.clips[i])
+                        if (e > t1 + 0.01 && s < t2 - 0.01) sel.push(i)
+                    }
+                    ed.selection = sel
+                    ed.selectedText = -1
+                    if (ed.host) ed.host._clearSelection()
+                    // 框选后只选中一个片段：与单击一样，播放位置对齐到它的左端，预览显示它
+                    if (sel.length === 1) ed.focusClip(sel[0])
+                }
+                onCanceled: { edgeAutoScroll.stop(); marquee.visible = false }
+                // 选区色带：纵向贯穿整个轨道区域，横向从按下处到当前指针处（限制在可视范围内）
+                function updateMarquee(cx) {
+                    const a = Math.min(anchorX, cx), b = Math.max(anchorX, cx)
+                    marquee.x = Math.max(0, a - flick.contentX)
+                    marquee.width = Math.max(0, Math.min(flick.width, b - flick.contentX) - marquee.x)
+                    marquee.y = flick.y + tl.rulerH + 2
+                    marquee.height = flick.height - tl.rulerH - 2
                 }
             }
             // 文字轨道上的文字片段
@@ -349,57 +408,25 @@ Item {
         onWheel: (event) => tl.handleWheel(event.angleDelta, event.pixelDelta, event.modifiers, point.position.x)
     }
 
-    // 两条轨道下方的空白处：按住拖动框选片段。
-    // 轨道的位置是相对滚动区域（flick）计算的，而这里相对整个面板，所以要加上 flick.y。
-    // 否则这块区域会向上盖住轨道的下部：点片段的下半部分会被当成框选，只选中而不切换预览
-    MouseArea {
-        id: marqueeMa
-        objectName: "tlMarquee"
-        y: flick.y + tl.textTrackY + tl.textTrackH + 10
-        width: parent.width
-        height: Math.max(0, flick.y + flick.height - y)
-        preventStealing: true
-        cursorShape: Qt.CrossCursor
-        property real sx: 0
-        property real sy: 0
-        onPressed: (m) => {
-            sx = m.x; sy = m.y
-            marquee.x = m.x; marquee.y = m.y + y
-            marquee.width = 0; marquee.height = 0
-            marquee.visible = true
+    // 框选拖到左右边缘时，让时间线持续向那个方向滚动
+    Timer {
+        id: edgeAutoScroll
+        interval: 16; repeat: true
+        property real dir: 0
+        function onDrag(x) {
+            // 距离边缘 28 像素以内开始滚动，越靠近越快（x 为指针在时间线面板中的横坐标）
+            const margin = 28
+            dir = x < margin ? -Math.min(1, (margin - x) / margin)
+                 : x > flick.width - margin ? Math.min(1, (x - (flick.width - margin)) / margin) : 0
+            if (dir !== 0 && !running) start()
+            else if (dir === 0 && running) stop()
         }
-        onPositionChanged: (m) => {
-            if (!pressed) return
-            marquee.x = Math.min(sx, m.x)
-            marquee.y = Math.min(sy, m.y) + y
-            marquee.width = Math.abs(m.x - sx)
-            marquee.height = Math.abs(m.y - sy)
+        onTriggered: {
+            if (dir === 0) { stop(); return }
+            flick.contentX = Ed.clamp(flick.contentX + dir * 14, 0, flick.contentWidth - flick.width)
+            // 指针不动、内容在滚动：选区要跟着刷新
+            trackMa.updateMarquee(trackMa.lastX + flick.contentX)
         }
-        onReleased: {
-            marquee.visible = false
-            // 换算成时间线上的时间范围，选中与之相交的片段
-            const x1 = Math.min(sx, mouseX) + flick.contentX - tl.originX
-            const x2 = Math.max(sx, mouseX) + flick.contentX - tl.originX
-            // 只点了一下、没有拖动：当作点击空白处，取消选中
-            if (x2 - x1 < 3) {
-                if (ed.selection.length > 0) ed.selection = []
-                ed.selectedText = -1
-                if (ed.host) ed.host._clearSelection()
-                return
-            }
-            const t1 = x1 / ed.pxPerSec, t2 = x2 / ed.pxPerSec
-            const sel = []
-            for (let i = 0; i < ed.clips.length; ++i) {
-                const s = ed.clipStart(i), e = s + ed.displayDur(ed.clips[i])
-                if (e > t1 + 0.01 && s < t2 - 0.01) sel.push(i)
-            }
-            ed.selection = sel
-            ed.selectedText = -1
-            if (ed.host) ed.host._clearSelection()
-            // 框选后只选中一个片段：与单击一样，播放位置对齐到它的左端，预览显示它
-            if (sel.length === 1) ed.focusClip(sel[0])
-        }
-        onCanceled: marquee.visible = false
     }
     // 框选的范围提示
     Rectangle {
