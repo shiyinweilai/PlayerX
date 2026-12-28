@@ -157,11 +157,12 @@ ApplicationWindow {
     function syncNoticeBar() {
         if (typeof NoticeBar === "undefined" || !NoticeBar) return
         NoticeBar.setVisible(root.currentTab === "play")
-        // Windows 侧没有这两个原生按钮（剪辑页顶栏自己显示），此调用为空操作。
+        // Windows 侧导出按钮在自绘标题栏里（AppMenuBar.qml 直接绑定 _editorShown / _editorExportEnabled），
+        // 此调用在 Windows 上为空操作。
         NoticeBar.setEditorButtons(root._editorShown, root._editorExportEnabled)
     }
 
-    // macOS 标题栏「导出」按钮：触发图片剪辑界面的导出（与剪辑页的导出按钮同一个入口）
+    // macOS 标题栏「导出」按钮：触发图片剪辑界面的导出（与 Windows 自绘标题栏的导出按钮同一个入口）
     function _onTitleBarEditorExport() {
         if (!root._editorExportEnabled) return
         imageViewComp.editorView.requestExport()
@@ -182,7 +183,7 @@ ApplicationWindow {
     // 时间线上有没有片段都可以直接切到其它模块。
     // 退出方式：播放 tab 用底部"×关闭"清空视频；YUV / 码流分析 tab 用"← 返回"。
     //   · 剪辑（图片分析模块）：它是一个独立界面，进入后占满整个窗口，
-    //     用界面里的「返回」按钮回到主界面
+    //     用剪辑页左侧栏最上面的「主页」图标回到主界面
     readonly property bool immersive:
         (root.currentTab === "play" && Engine.fileCount > 0)
         || (root.currentTab === "yuv" && YuvBridge.slotCount > 0)
@@ -3148,7 +3149,7 @@ Component {
     // 设置入口保留在顶栏菜单（settingsTopMenu），不占用导航位。
     // 内容区（videoArea/refSidebar/homeView/yuvView/streamView）均通过
     // anchors 避开本栏；本栏 z 高于内容区，确保永不遮挡。
-    // 剪辑是独立界面（进入后占满整个窗口、本栏隐藏），用界面里的「返回」回到主界面。
+    // 剪辑是独立界面（进入后占满整个窗口、本栏隐藏），用剪辑页左侧栏最上面的「主页」图标回到主界面。
     LeftNavBar {
         id: leftNavBar
         root: root
@@ -3190,7 +3191,8 @@ Component {
 
     // ════════════ 图片分析模块（拆分至 ImageView.qml） ══════════════
     // 剪辑（图片分析模块）是一个独立界面：进入后占满整个 contentItem，
-    // 左侧导航栏隐藏；界面里的「返回」按钮回到主界面。
+    // 左侧导航栏隐藏；用剪辑页左侧栏最上面的「主页」图标回到主界面
+    //（macOS 标题栏与 Windows 顶栏都不再放返回按钮）。
     // 它不使用主界面的右侧栏，「图片信息」在自己的右侧面板里。
     ImageView {
         id: imageViewComp

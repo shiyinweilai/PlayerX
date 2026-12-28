@@ -1,4 +1,5 @@
 #include "MediaEditBridge.h"
+#include "MediaEditAudio.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -19,7 +20,10 @@ namespace {
 // 预览播放的抽帧节奏：每秒 15 帧足够看清剪辑效果，解码负担也小
 const int    kPreviewFps      = 15;
 const int    kPreviewInterval = 1000 / kPreviewFps;
-// 预览最多缓存的帧数：解码快于播放时丢弃多出的帧，避免越积越多
+// 预览最多缓存的帧数。取帧进程按正常播放速度出帧（见 startPreview 里的读取速度参数），
+// 所以缓存平时不会满；片段速度大于 1 倍时进程出帧比预览节奏快，多出的帧被丢弃，
+// 正好得到加快后的画面。注意不能让进程全速解码再「满了就丢」：解码每秒几百帧，
+// 绝大多数帧都会被跳过，视频几秒钟就播完。
 const int    kPreviewQueueMax = 40;
 
 // 视频文件的扩展名（小写）
@@ -40,6 +44,49 @@ double parseRate(const QString& text)
     if (parts.size() < 2) return a;
     const double b = parts.value(1).toDouble();
     return b != 0.0 ? a / b : 0.0;
+}
+
+// ── 视频工具的能力查询（结果缓存，每种能力只查一次）───────────────────────
+// 随包分发的视频工具在各平台的编译选项不同：Windows 版没有带压缩库 zlib，
+// 因此没有 PNG 编解码器，也没有 libx264；macOS 版两者都有。
+// 用到某个编码器 / 解码器之前先查一次，再决定用什么格式，不按平台写死。
+// list 取 "encoders"（编码器）或 "decoders"（解码器）。
+bool toolSupports(const QString& ffmpeg, const char* list, const char* name)
+{
+    static QHash<QString, bool> cache;     // 只在主线程调用
+    const QString key = QStringLiteral("%1|%2").arg(QString::fromLatin1(list), QString::fromLatin1(name));
+    const auto it = cache.constFind(key);
+    if (it != cache.constEnd()) return it.value();
+
+    bool ok = false;
+    QProcess p;
+    // 参数名前面要带横杠（-encoders / -decoders）。漏掉时视频工具会把它当成
+    // 输入文件名，启动后立刻报错退出，检测结果被误判为「不支持」。
+    p.start(ffmpeg, { QStringLiteral("-hide_banner"),
+                      QLatin1Char('-') + QString::fromLatin1(list) });
+    if (p.waitForFinished(5000)) {
+        // 每行形如 " V....D libx264  libx264 H.264 ..."：第一段是能力标志，第二段是名称
+        const QList<QByteArray> lines = p.readAllStandardOutput().split('\n');
+        for (const QByteArray& line : lines) {
+            const QList<QByteArray> fields = line.simplified().split(' ');
+            if (fields.size() >= 2 && fields.at(1) == QByteArray(name)) { ok = true; break; }
+        }
+    } else {
+        qWarning() << "[MediaEdit] 查询视频工具能力失败：" << list << name << p.errorString();
+    }
+    cache.insert(key, ok);
+    qDebug() << "[MediaEdit] 视频工具能力" << list << name << ok;
+    return ok;
+}
+
+// 让视频工具把一帧画面写到标准输出的参数。
+// 输出 BMP 而不是 PNG：BMP 编码器不依赖压缩库，各平台的视频工具都自带
+//（Windows 版没有 PNG 编码器，要求输出 PNG 会直接失败，缩略图和预览画面全黑）。
+// BMP 不做压缩，画质与 PNG 相同，而且省掉了 PNG 的压缩开销。
+void appendStillFrameOutput(QStringList& args)
+{
+    args << QStringLiteral("-f") << QStringLiteral("image2pipe")
+         << QStringLiteral("-vcodec") << QStringLiteral("bmp") << QStringLiteral("-");
 }
 
 } // namespace
@@ -227,8 +274,7 @@ void MediaEditBridge::requestFrame(int requestId, const QString& path, double ti
             vf += QStringLiteral(",pad=%1:%2:(ow-iw)/2:(oh-ih)/2:black").arg(boxW).arg(boxH);
         args << QStringLiteral("-vf") << vf;
     }
-    args << QStringLiteral("-f") << QStringLiteral("image2pipe")
-         << QStringLiteral("-vcodec") << QStringLiteral("png") << QStringLiteral("-");
+    appendStillFrameOutput(args);
 
     connect(proc, &QProcess::finished, this, [this, proc, requestId, args](int code, QProcess::ExitStatus) {
         // 期间又被新的请求取代：这次结果作废
@@ -292,18 +338,22 @@ void MediaEditBridge::pumpThumbs()
          << QStringLiteral("-frames:v") << QStringLiteral("1")
          << QStringLiteral("-vf")
          << QStringLiteral("scale=%1:%2:force_original_aspect_ratio=decrease")
-                .arg(req.size).arg(req.size)
-         << QStringLiteral("-f") << QStringLiteral("image2pipe")
-         << QStringLiteral("-vcodec") << QStringLiteral("png") << QStringLiteral("-");
+                .arg(req.size).arg(req.size);
+    appendStillFrameOutput(args);
 
     QProcess* proc = new QProcess(this);
     proc->setProperty("pxThumbKey", QStringLiteral("%1|%2").arg(req.path).arg(req.size));
     m_thumbProc = proc;
-    connect(proc, &QProcess::finished, this, [this, proc, req](int code, QProcess::ExitStatus) {
+    connect(proc, &QProcess::finished, this, [this, proc, req, args](int code, QProcess::ExitStatus) {
         // 期间被取消：结果作废
         if (m_thumbProc != proc) { proc->deleteLater(); return; }
         QImage img;
-        if (code == 0) img = QImage::fromData(proc->readAllStandardOutput());
+        const QByteArray out = proc->readAllStandardOutput();
+        if (code == 0) img = QImage::fromData(out);
+        // 取不到画面时记下原因，便于排查（文件损坏、格式不支持、工具缺少编码器等）
+        if (img.isNull())
+            qDebug() << "[MediaEdit] thumb failed: code" << code << "bytes" << out.size()
+                     << "err" << proc->readAllStandardError() << "args" << args;
         proc->deleteLater();
         m_thumbProc = nullptr;
         if (img.isNull() && !req.fromStart) {
@@ -338,7 +388,8 @@ void MediaEditBridge::stopThumbs()
 }
 // ── 预览播放 ────────────────────────────────────────────────────────────
 void MediaEditBridge::startPreview(const QString& path, double start, double end,
-                                   double speed, int frameW, int frameH)
+                                   double speed, int frameW, int frameH,
+                                   bool withAudio, qreal volume, bool muted)
 {
     stopPreview();
     const QString ffmpeg = ffmpegPath();
@@ -361,6 +412,11 @@ void MediaEditBridge::startPreview(const QString& path, double start, double end
         QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("error"),
         QStringLiteral("-ss"), timeArg(start),
         QStringLiteral("-t"), timeArg(std::max(0.0, end - start)),
+        // 按片段速度对应的播放速度读取视频（先快速读入 0.5 秒的数据用于预缓冲），
+        // 这样进程出帧的速度与预览节奏一致。不加这两项时进程会全速解码，
+        // 几秒内就把整段视频解完。
+        QStringLiteral("-readrate"), QString::number(std::max(0.25, speed), 'f', 4),
+        QStringLiteral("-readrate_initial_burst"), QStringLiteral("0.5"),
         QStringLiteral("-i"), path,
         QStringLiteral("-vf"), vf,
         QStringLiteral("-f"), QStringLiteral("rawvideo"),
@@ -373,7 +429,71 @@ void MediaEditBridge::startPreview(const QString& path, double start, double end
         m_previewEnding = true;    // 缓存播完后由时钟收尾
     });
     proc->start(ffmpeg, args);
+    if (withAudio) startPreviewAudio(path, start, end, speed, volume, muted);
     m_previewClock.start(kPreviewInterval);
+}
+
+// 预览声音：让视频工具解出同一时间段的声音（按 speed 变速），交给声音输出按正常速度播放
+void MediaEditBridge::startPreviewAudio(const QString& path, double start, double end,
+                                        double speed, qreal volume, bool muted)
+{
+    if (!m_previewAudio) m_previewAudio = new MediaEditAudio(this);
+    m_previewAudio->setVolume(volume);
+    m_previewAudio->setMuted(muted);
+    m_previewAudio->start();
+
+    const QString ffmpeg = ffmpegPath();
+    // 输出 44100Hz / 双声道 / 16 位的声音数据。按播放速度读取，和画面进程一致，
+    // 这样声音到达的速度与播放节奏相同，不需要在这里再做同步。
+    const QStringList args {
+        QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("error"),
+        QStringLiteral("-ss"), timeArg(start),
+        QStringLiteral("-t"), timeArg(std::max(0.0, end - start)),
+        QStringLiteral("-readrate"), QString::number(std::max(0.25, speed), 'f', 4),
+        QStringLiteral("-readrate_initial_burst"), QStringLiteral("0.5"),
+        QStringLiteral("-i"), path,
+        QStringLiteral("-vn"),
+        QStringLiteral("-af"), atempoFilter(speed) + QStringLiteral(",aresample=async=1"),
+        QStringLiteral("-ar"), QString::number(44100),
+        QStringLiteral("-ac"), QString::number(2),
+        QStringLiteral("-f"), QStringLiteral("s16le"),
+        QStringLiteral("-")
+    };
+    QProcess* proc = new QProcess(this);
+    m_previewAudioProc = proc;
+    connect(proc, &QProcess::readyRead, this, &MediaEditBridge::onPreviewAudioBytes);
+    connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
+        if (m_previewAudioProc != proc) return;
+        onPreviewAudioBytes();
+        if (m_previewAudio) m_previewAudio->setEnded();
+    });
+    proc->start(ffmpeg, args);
+}
+
+void MediaEditBridge::stopPreviewAudio()
+{
+    if (m_previewAudio) m_previewAudio->stop();
+    if (!m_previewAudioProc) return;
+    QProcess* proc = m_previewAudioProc;
+    m_previewAudioProc = nullptr;
+    proc->disconnect(this);
+    // 终止后等进程真正结束再销毁对象（直接销毁会在进程还没退出时打印警告）
+    connect(proc, &QProcess::finished, proc, &QObject::deleteLater);
+    proc->kill();
+}
+
+void MediaEditBridge::onPreviewAudioBytes()
+{
+    if (!m_previewAudioProc || !m_previewAudio) return;
+    m_previewAudio->append(m_previewAudioProc->readAllStandardOutput());
+}
+
+void MediaEditBridge::setPreviewVolume(qreal volume, bool muted)
+{
+    if (m_previewAudio) {
+        m_previewAudio->setVolume(volume);
+        m_previewAudio->setMuted(muted);
+    }
 }
 
 void MediaEditBridge::stopPreview()
@@ -382,12 +502,14 @@ void MediaEditBridge::stopPreview()
     m_previewQueue.clear();
     m_previewBuf.clear();
     m_previewEnding = false;
+    stopPreviewAudio();
     if (!m_previewProc) return;
     QProcess* proc = m_previewProc;
     m_previewProc = nullptr;
     proc->disconnect(this);
+    // 终止后等进程真正结束再销毁对象（直接销毁会在进程还没退出时打印警告）
+    connect(proc, &QProcess::finished, proc, &QObject::deleteLater);
     proc->kill();
-    proc->deleteLater();
 }
 
 void MediaEditBridge::onPreviewBytes()
@@ -401,7 +523,7 @@ void MediaEditBridge::onPreviewBytes()
             QImage frame(p, m_previewW, m_previewH, QImage::Format_RGB888);
             m_previewQueue.append(frame.copy());
         }
-        // 缓存已满时直接丢弃多出的帧，保证播放不落后
+        // 缓存已满时丢弃多出的帧（只会出现在片段速度大于 1 倍时）
         m_previewBuf.remove(0, m_previewFrameBytes);
     }
 }
@@ -435,6 +557,19 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
     const QString ffmpeg = ffmpegPath();
     if (ffmpeg.isEmpty()) { emit exportFinished(false, QString(), "未找到自带的视频处理工具"); return; }
     if (clips.isEmpty())    { emit exportFinished(false, QString(), "时间线上没有片段"); return; }
+
+    // 视频编码器：优先 libx264（H.264，兼容性最好）。视频工具没有带 libx264 时
+    //（Windows 版）退回内置的 mpeg4 编码器，并固定用高质量档位
+    //（mpeg4 默认码率只有 200 kbps，不指定画质画面会糊成一团）。
+    bool encodeWithMpeg4 = false;
+    if (!toolSupports(ffmpeg, "encoders", "libx264")) {
+        if (!toolSupports(ffmpeg, "encoders", "mpeg4")) {
+            emit exportFinished(false, QString(), "导出失败：自带的视频工具不支持视频编码");
+            return;
+        }
+        encodeWithMpeg4 = true;
+        qInfo() << "[MediaEdit] 视频工具没有 libx264，导出改用 mpeg4 编码";
+    }
 
     int width  = options.value("width", 0).toInt();
     int height = options.value("height", 0).toInt();
@@ -475,13 +610,17 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
         const QVariantMap c = clips.at(i).toMap();
         const bool isVideo = c.value("isVideo").toBool();
         QString path = c.value("path").toString();
-        // AVIF、HEIC、SVG 这类图片视频工具不一定能读：把界面传来的解码结果存成临时 PNG
+        // AVIF、HEIC、SVG 这类图片视频工具不一定能读：把界面传来的解码结果存成临时文件。
+        // 视频工具能读 PNG 时存成 PNG；不能时（Windows 版没有 PNG 解码器）存成 BMP，
+        // BMP 编解码器不依赖压缩库，各平台的视频工具都自带。
         if (!isVideo && ffmpegUnreadableImage(path)) {
             const QImage img = c.value("image").value<QImage>();
             if (!img.isNull()) {
-                const QString tmp = QDir::temp().filePath(
-                    QStringLiteral("playerx_edit_%1.png").arg(i));
-                if (img.save(tmp, "PNG")) m_exportTempFiles.append(tmp);
+                static const bool pngReadable = toolSupports(ffmpeg, "decoders", "png");
+                const QString tmp = QDir::temp().filePath(pngReadable
+                    ? QStringLiteral("playerx_edit_%1.png").arg(i)
+                    : QStringLiteral("playerx_edit_%1.bmp").arg(i));
+                if (img.save(tmp, pngReadable ? "PNG" : "BMP")) m_exportTempFiles.append(tmp);
                 if (QFileInfo::exists(tmp)) path = tmp;
             }
         }
@@ -649,23 +788,47 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
     // ── 文字叠加 ──
     // 每条文字是一张与导出画面同尺寸的透明图片（由界面按同样的排版渲染），
     // 在它的时间范围内整幅盖到画面上，位置和大小与预览一致。
+    // 图片以两种方式交给视频工具：能读 PNG 时直接用界面存好的 PNG 文件；
+    // 不能时（Windows 版没有 PNG 解码器）把界面渲染的图像按原始像素写成文件，
+    // 这种文件不需要任何图片解码器。
     const int textFilterStart = filters.size();
     QString lastVideo = QStringLiteral("[vout]");
     int overlayIndex = 0;
     const QVariantList texts = options.value("texts").toList();
+    const bool textPngReadable = !texts.isEmpty() && toolSupports(ffmpeg, "decoders", "png");
     for (const QVariant& v : texts) {
         const QVariantMap t = v.toMap();
         const QString png = t.value("path").toString();
+        const QImage textImage = t.value("image").value<QImage>();
         const double start = t.value("start").toDouble();
         const double end = t.value("end").toDouble();
-        if (png.isEmpty() || !QFileInfo::exists(png) || end <= start) continue;
+        if (end <= start) continue;
         // 输入序号 = 目前已经加入的输入个数
         const int inputIndex = static_cast<int>(args.count(QStringLiteral("-i")));
-        // 图片循环显示到成片结束，再由 enable 决定哪些时刻盖上去
-        args << QStringLiteral("-loop") << QStringLiteral("1")
-             << QStringLiteral("-framerate") << QString::number(fps)
-             << QStringLiteral("-t") << timeArg(m_exportTotal)
-             << QStringLiteral("-i") << png;
+        if (textPngReadable && !png.isEmpty() && QFileInfo::exists(png)) {
+            // 图片循环显示到成片结束，再由 enable 决定哪些时刻盖上去
+            args << QStringLiteral("-loop") << QStringLiteral("1")
+                 << QStringLiteral("-framerate") << QString::number(fps)
+                 << QStringLiteral("-t") << timeArg(m_exportTotal)
+                 << QStringLiteral("-i") << png;
+        } else {
+            // 原始像素文件：宽 × 高 × 4 字节，每个像素依次是 R、G、B、A（A 不预乘）。
+            // 只有一帧；叠加滤镜在第二路画面结束后会沿用最后一帧，文字一直盖到成片结束。
+            if (textImage.isNull()) continue;
+            const QImage rgba = textImage.convertToFormat(QImage::Format_RGBA8888);
+            const QString raw = QDir::temp().filePath(
+                QStringLiteral("playerx_edit_text_%1.rgba").arg(overlayIndex));
+            QFile f(raw);
+            if (!f.open(QIODevice::WriteOnly)) continue;
+            for (int y = 0; y < rgba.height(); ++y)
+                f.write(reinterpret_cast<const char*>(rgba.constScanLine(y)), rgba.width() * 4);
+            f.close();
+            m_exportTempFiles.append(raw);
+            args << QStringLiteral("-f") << QStringLiteral("rawvideo")
+                 << QStringLiteral("-pix_fmt") << QStringLiteral("rgba")
+                 << QStringLiteral("-s") << QStringLiteral("%1x%2").arg(rgba.width()).arg(rgba.height())
+                 << QStringLiteral("-i") << raw;
+        }
         const QString tag = QStringLiteral("tx%1").arg(overlayIndex);
         const QString next = QStringLiteral("[vtx%1]").arg(overlayIndex);
         // 文字图片按屏幕像素渲染，可能比导出画面大：先缩放到导出画面的尺寸，再整幅叠加
@@ -692,10 +855,14 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
              << QStringLiteral("-c:a") << QStringLiteral("aac")
              << QStringLiteral("-b:a") << QStringLiteral("160k");
     }
-    args << QStringLiteral("-c:v") << QStringLiteral("libx264")
-         << QStringLiteral("-preset") << QStringLiteral("veryfast")
-         << QStringLiteral("-crf") << QStringLiteral("20")
-         << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p")
+    if (encodeWithMpeg4)
+        args << QStringLiteral("-c:v") << QStringLiteral("mpeg4")
+             << QStringLiteral("-q:v") << QStringLiteral("2");
+    else
+        args << QStringLiteral("-c:v") << QStringLiteral("libx264")
+             << QStringLiteral("-preset") << QStringLiteral("veryfast")
+             << QStringLiteral("-crf") << QStringLiteral("20");
+    args << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p")
          << QStringLiteral("-movflags") << QStringLiteral("+faststart")
          << QStringLiteral("-progress") << QStringLiteral("pipe:1")
          << QStringLiteral("-nostats")

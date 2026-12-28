@@ -22,10 +22,11 @@ MenuBar {
     property var compareExportPanel: null
 
     // ─── Windows 标题栏模式 ────────────────────────────────────────
-    // 窗口已设 ExpandedClientAreaHint：menuBar 被布局在窗口 y=0，
-    // 即标题栏条内。把它撑满标题栏高度（32px，与 Qt 自绘的三枚
-    // 系统按钮等高），右侧 140px 留给系统按钮，菜单项垂直居中。
-    // macOS / Linux 保持原 26px 经典菜单栏。
+    // 窗口为无边框自绘（FramelessWindowHint）：menuBar 被布局在窗口 y=0，
+    // 充当应用标题栏（32px）。左侧是菜单，右侧从右到左依次是：
+    // 窗口三键（关闭 / 最大化 / 最小化）、右侧栏切换、导出（仅剪辑页显示）。
+    // 标题栏不放个人中心按钮：账号入口在左侧栏底部的用户图标。
+    // 菜单项垂直居中。macOS / Linux 保持原 26px 经典菜单栏。
     readonly property bool inTitleBar: Qt.platform.os === "windows"
 
     // ─── 顶层菜单清单（登录项不入栏）───────────────────────────────
@@ -42,7 +43,10 @@ MenuBar {
     height: inTitleBar ? 32 : 26
     topPadding: inTitleBar ? 3 : 0       // (32 - 26) / 2，菜单项与系统按钮垂直对齐
     leftPadding: inTitleBar ? 8 : 0      // 菜单左对齐，仅避开左上角圆角
-    rightPadding: inTitleBar ? 140 : 0   // 给右侧系统三键留位
+    // 右侧按钮区的实际宽度（导出按钮只在剪辑页显示，宽度随之变化）。
+    // 直接读取右侧按钮行的真实宽度（capRow），导出按钮显示与隐藏时留白随之变化。
+    readonly property real rightControlsW: capRow.width
+    rightPadding: inTitleBar ? Math.ceil(rightControlsW) : 0   // 给右侧按钮留位
 
     Component.onCompleted: {
         // 标题栏模式：内部 ListView 不再拦截空白区鼠标事件，
@@ -92,11 +96,51 @@ MenuBar {
 
         // ─── 无边框标题栏内容（仅 Windows）：自绘窗口控制三键（右侧） ───
         Row {
+            id: capRow
             visible: appMenuBar.inTitleBar
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             z: 10
+
+            // ─── 导出按钮（在窗口控制按钮左边，参考剪映在 Windows 上的布局）──
+            // 只在剪辑页显示；与 macOS 系统标题栏的导出按钮、剪辑页的导出入口共用
+            // editorView.requestExport()。时间线上没有片段时置灰不可点。
+            // 点击不再向下传递，避免触发外层标题栏的拖动 / 双击最大化。
+            Rectangle {
+                id: capExportBtn
+                visible: appMenuBar.root && appMenuBar.root._editorShown
+                readonly property bool exportEnabled: appMenuBar.root ? appMenuBar.root._editorExportEnabled : false
+                width: 46; height: 22
+                anchors.verticalCenter: parent.verticalCenter
+                radius: 4
+                color: exportEnabled ? "#ffffff" : Qt.rgba(1, 1, 1, 0.28)
+                MouseArea {
+                    id: capExportMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: capExportBtn.exportEnabled
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (appMenuBar.root && appMenuBar.root._editorExportEnabled)
+                            appMenuBar.root.imageViewComp.editorView.requestExport()
+                    }
+                }
+                Text {
+                    anchors.centerIn: parent
+                    text: qsTr("导出")
+                    color: "#111114"
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                }
+            }
+
+            // 导出按钮与右侧栏切换按钮之间的间距（导出按钮隐藏时一并隐藏，不占位）
+            Item {
+                width: 8
+                height: 1
+                visible: capExportBtn.visible
+            }
 
             // ─── 自绘按钮：右侧栏切换（在个人中心左侧）──
             // 圆角方框 + 中间竖线；激活时方框右侧填色。
@@ -149,79 +193,9 @@ MenuBar {
                 }
             }
 
-            // ─── 自绘按钮：个人中心（在右侧栏按钮右侧 → 更靠近系统三键）──
-            // 未登录：圆头 + 半月肩 + 嘴的图标；已登录：直接显示评分人名字。
-            // 状态：open 直接绑定到 root.loginDialogOpen → 打开对话框时自动高亮。
-            // 宽度：图标态 32；文字态随名字自适应（32~120），超长省略号。
-            Rectangle {
-                id: capProfileBtn
-                width: root._loggedIn
-                      ? Math.min(110, Math.max(26, profileName.implicitWidth + 10))
-                      : 26
-                height: parent.height
-                color: pfMa.containsMouse ? "#2a2a32" : "transparent"
-                property bool open: root.loginDialogOpen
-
-                Item {
-                    anchors.centerIn: parent
-                    width: 18; height: 18
-                    visible: !root._loggedIn
-
-                    // ── 头部：圆头 r=4 ──
-                    Rectangle {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.top: parent.top
-                        anchors.topMargin: 1
-                        width: 8; height: 8; radius: 4
-                        color: capProfileBtn.open ? "#cfcfd2" : "transparent"
-                        border.color: "#cfcfd2"
-                        border.width: 1.3
-                    }
-
-                    // ── 身体：半月肩（半圆：宽 16 / 高 8，半径 8）──
-                    Rectangle {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.bottom: parent.bottom
-                        width: 16; height: 8; radius: 8
-                        color: capProfileBtn.open ? "#cfcfd2" : "transparent"
-                        border.color: "#cfcfd2"
-                        border.width: 1.3
-                    }
-
-                    // ── 反白嘴（仅激活态：与按钮背景同色，画在身体弧线之上）──
-                    Rectangle {
-                        visible: capProfileBtn.open
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.verticalCenterOffset: 2
-                        width: 3; height: 1.6
-                        color: "#101012"
-                    }
-                }
-
-                // ── 已登录：显示评分人名字（替代人像图标）──
-                Text {
-                    id: profileName
-                    visible: root._loggedIn
-                    anchors.centerIn: parent
-                    // 限宽：elide 需明确宽度才生效（112 上限 - 左右各 5 内边距）
-                    width: Math.min(102, implicitWidth)
-                    text: (typeof Rating !== "undefined") ? (Rating.currentUser || "") : ""
-                    font.pixelSize: 12
-                    font.weight: capProfileBtn.open ? Font.DemiBold : Font.Normal
-                    color: capProfileBtn.open ? "#ffffff" : "#cfcfd2"
-                    elide: Text.ElideRight
-                }
-
-                MouseArea {
-                    id: pfMa
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    // accepted=true 阻止双击冒泡到外层 TapHandler
-                    onClicked: root._openLoginDialogFromNative()
-                }
-            }
+            // 个人中心按钮已从标题栏移除：账号入口统一放在左侧栏底部的用户图标
+            //（主界面在左侧导航栏底部，剪辑页在左侧栏底部），见 LeftNavBar.qml /
+            // ImageEditorLibrary.qml。
 
             // 最小化
             Rectangle {
@@ -309,7 +283,7 @@ MenuBar {
         anchors.left: parent.left
         anchors.leftMargin: 190               // 避开左侧菜单项
         anchors.right: parent.right
-        anchors.rightMargin: 160              // 避开右侧按钮区（三键 32×3 + 26×2 ≈ 148）
+        anchors.rightMargin: appMenuBar.rightControlsW + 12   // 避开右侧按钮区（导出 / 右侧栏 / 个人中心 / 窗口三键，宽度自动计算）
         clip: true
 
         readonly property string text: "打分原则: 相对分更重要，完全符合提示词无物理问题五分，三个视频中更差的要多扣更多分，体现出好坏。"
@@ -1123,19 +1097,19 @@ MenuBar {
     }
 
     // ─── 登录（已停用，保留定义）───────────────────────────────────
-    // 【当前状态】两个平台顶部都已有右侧个人中心按钮，本菜单项已从上方的
-    // menus 列表移除，不再生成顶部按钮（Windows 自绘 capProfileBtn /
-    // macOS 原生 PXProfileBtnView 覆盖入口）。
+    // 【当前状态】本菜单项已从上方的 menus 列表移除，不再生成顶部按钮。
+    // 账号入口：macOS 有系统标题栏右侧的个人中心按钮（PXProfileBtnView）；
+    // Windows 顶栏的自绘个人中心按钮已移除，两个平台的账号入口都在左侧栏底部的用户图标。
     // 【为什么保留而不删】定义保留、零成本：内部 DarkMenuItem 与
     // root._toggleLoginDialog 的连线完整，将来任一端入口失效可一行接回；
     // 同时避免 C++ 侧（installLoginMenuSuppressor 按标题匹配登录菜单）
     // 出现悬空引用。未登录显示「登录」，已登录显示评分人名字。
         //
-        // 【Windows 隐藏，macOS 保留】顶部已同时出现两个登录入口：
-        // 本菜单项（显示评分人名字）+ 自绘个人中心按钮 capProfileBtn。
+        // 【Windows 隐藏，macOS 保留】顶部此前同时出现两个登录入口：
+        // 本菜单项（显示评分人名字）+ 右侧的个人中心按钮。
         // 二者调用同一逻辑（root._toggleLoginDialog / _openLoginDialogFromNative）。
         // 只隐藏本项的"布局"，逻辑全部保留：
-        //   · Windows（inTitleBar）：自绘 capProfileBtn 已覆盖入口 → 本项隐藏；
+        //   · Windows（inTitleBar）：入口在左侧栏底部的用户图标 → 本项隐藏；
         //   · macOS：自绘区不显示，本菜单项是唯一登录入口 → 必须保留，
         //     否则 macOS 无法登录（C++ installLoginMenuSuppressor 也依赖它）。
         DarkMenu {

@@ -20,14 +20,16 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 6
     width: 200
-    // 从左下角弹出，面板底边与用户图标对齐。
-    // 剪辑页：左侧有一条 44 宽的左侧栏（主页 / 素材 / 文本 / 用户），面板从它的右侧弹出，
-    //         这样面板不会盖住栏里的图标，打开面板时仍能切换素材 / 文本。
-    // 其他页面：没有这条左侧栏，面板贴着窗口左边缘。
+    // 从左下角弹出：面板在用户按钮的右侧，面板底边与按钮底边齐平（按钮距窗口底部 8）。
+    // 剪辑页：左侧是一条 44 宽的左侧栏（主页 / 素材 / 文本 / 用户），面板从它的右侧弹出，
+    //         不遮挡栏里的图标，打开面板时仍能切换素材 / 文本。
+    // 其他页面：用户按钮在左侧导航栏（宽 184）底部，面板同样从导航栏右侧弹出；
+    //         导航栏隐藏（沉浸模式）时贴着窗口左边缘。
     readonly property bool _inEditor: root ? root._editorShown : false
-    x: _inEditor ? 44 + 6 : 4
-    // 面板高度 = 内容高度 + 上下内边距（padding 6 × 2 = 12）；用户图标在窗口底部 8 像素之上、高 40
-    y: parent ? parent.height - (formMode !== "" ? formCol.implicitHeight : menuCol.implicitHeight) - 12 - 48 : 0
+    readonly property bool _navHidden: root ? root.immersive : false
+    x: _inEditor ? 44 + 6 : (_navHidden ? 4 : 184 + 6)
+    // 面板高度 = 内容高度 + 上下内边距（padding 6 × 2 = 12）
+    y: parent ? parent.height - (formMode !== "" ? formCol.implicitHeight : menuCol.implicitHeight) - 12 - 8 : 0
 
     // formMode："" = 菜单；"add" = 添加账号；"edit" = 修改资料
     property string formMode: ""

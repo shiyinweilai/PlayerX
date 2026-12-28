@@ -23,6 +23,7 @@
 #include <QVariantMap>
 
 class QProcess;
+class MediaEditAudio;
 
 class MediaEditBridge : public QObject {
     Q_OBJECT
@@ -54,9 +55,14 @@ public:
     // 预览播放：从 start 到 end（均为源时间，秒），按 speed 变速，最多取到 end。
     // 画面固定为 frameW × frameH（偶数），经 previewFrame(image) 顺序送出，
     // 取完后发 previewEnded。
+    // withAudio 为 true 时同时播放视频自带的声音（按 speed 变速，音量 volume，
+    // muted 为静音）；播放过程中可用 setPreviewVolume 改音量与静音。
     Q_INVOKABLE void startPreview(const QString& path, double start, double end,
-                                  double speed, int frameW, int frameH);
+                                  double speed, int frameW, int frameH,
+                                  bool withAudio = false, qreal volume = 1.0, bool muted = false);
     Q_INVOKABLE void stopPreview();
+    // 修改正在预览的片段的声音：volume 0 ~ 1.5，muted 为静音
+    Q_INVOKABLE void setPreviewVolume(qreal volume, bool muted);
 
     // 按时间线导出视频。clips 为按播放顺序排列的片段，每个片段：
     //   { path, isVideo, tin, tout, speed }   视频：使用源时间 [tin, tout)，按 speed 变速
@@ -106,6 +112,11 @@ private:
     void onPreviewBytes();
     void onPreviewClock();
     void finishPreview();
+    // 预览声音：启动 / 停止声音解码进程，读取解出来的声音数据
+    void startPreviewAudio(const QString& path, double start, double end,
+                           double speed, qreal volume, bool muted);
+    void stopPreviewAudio();
+    void onPreviewAudioBytes();
     void onExportBytes();
     void onExportFinished();
 
@@ -124,6 +135,8 @@ private:
     QList<QImage> m_previewQueue;
     QTimer    m_previewClock;
     bool       m_previewEnding = false;
+    MediaEditAudio* m_previewAudio = nullptr;   // 预览声音输出（按需创建）
+    QProcess* m_previewAudioProc = nullptr;     // 预览声音解码进程
 
     QProcess* m_exportProc = nullptr;
     QString   m_exportPath;

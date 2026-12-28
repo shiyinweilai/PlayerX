@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 # 应用版本号：单点维护处。会通过 APP_VERSION_STR 注入到 C++（Updater 用作
 # currentVersion）和 QML（关于对话框 / 更新弹窗显示）。
 # 发新版本时只改这一行，不要在源码里另写硬编码版本。
-project(PlayerX VERSION 3.2.1 LANGUAGES CXX C)
+project(PlayerX VERSION 3.2.2 LANGUAGES CXX C)
 
 # 在 macOS 上启用 Objective-C++（用于 ScreenProbe 直接调用 NSScreen / 注册
 # NSApplicationDidChangeScreenParametersNotification —— 绕开 Qt screen 子系统
@@ -118,7 +118,8 @@ src/image/ImageDisplayItem.cpp
 src/image/ImageSliderCompareItem.cpp
 src/image/ImageComposeBridge.cpp
 src/image/ImageCanvasBridge.cpp
-src/image/MediaEditBridge.cpp
+    src/image/MediaEditBridge.cpp
+    src/image/MediaEditAudio.cpp
     # 码流分析工具（独立模块，依赖 RBDemuxer 复用做预扫描）
     # P1 块级分析：H.264 复用 FFmpeg 原生 enc_params side data（无需打补丁），
     #   HEVC 走 CTU 降级；见 src/stream/RBBlockAnalyzer.h 顶部说明。

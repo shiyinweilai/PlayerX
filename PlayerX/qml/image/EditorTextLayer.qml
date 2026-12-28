@@ -29,11 +29,12 @@ Item {
         canvasW = w
         canvasH = h
         exportH = h
-        // 等排版完成后再抓取
+        // 等排版完成后再抓取。回调同时给出图片路径和内存中的图像：导出时视频工具
+        // 读不了 PNG 的话，会直接用内存里的图像数据
         Qt.callLater(function() {
             grabToImage(function(r) {
                 const path = Fs.appCacheDir() + "/playerx_text_" + textData.id + ".png"
-                done(r.saveToFile(Fs.toFileUrls([path])[0]) ? path : "")
+                done(r.saveToFile(Fs.toFileUrls([path])[0]) ? path : "", r.image)
             }, Qt.size(w, h))
         })
     }

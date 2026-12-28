@@ -88,9 +88,10 @@ Item {
     signal backRequested()
     // 用户点了左侧栏底部的用户图标：由外层打开账号面板
     signal accountRequested()
-    // 「返回」「导出」是否由系统标题栏提供（macOS 原生标题栏按钮）。
-    // 为 true 时顶栏不再显示这两个按钮；没有原生标题栏按钮的平台为 false，按钮留在顶栏
-    readonly property bool titleBarButtons: Qt.platform.os === "osx"
+    // 「导出」是否由应用标题栏提供：macOS = 系统标题栏原生按钮，Windows = 自绘标题栏按钮（AppMenuBar.qml）。
+    // 现在所有平台都为 true，剪辑页自己的顶栏始终收起。
+    // 返回主界面统一用左侧栏的主页图标，标题栏不放返回按钮。
+    readonly property bool titleBarButtons: true
     property bool immersive: false         // 隐藏两侧面板与时间线，让预览区占满
     property real libWidth: 300
     property real inspWidth: 320
@@ -294,6 +295,11 @@ Item {
         playhead = Math.max(0, Math.min(playhead, totalDuration()))
         _syncSlots()
         _saveLater.restart()
+        // 播放中修改音量 / 静音：实时生效
+        if (playing && playingIndex >= 0 && playingIndex < clips.length) {
+            const c = clips[playingIndex]
+            if (c.isVideo) media.setPreviewVolume(c.volume === undefined ? 1 : c.volume, c.volume === 0)
+        }
         if (!playing) previewPanel.refresh()
     }
 
@@ -536,7 +542,16 @@ Item {
     // 结果放在 _thumbs[路径] 里；取不到的记为 null，避免反复请求
     function requestVideoThumb(path) {
         if (_thumbs[path] !== undefined) return
+        // 图片的缩略图由图片模块直接解码（时间线会显示它），不需要经过视频工具
+        if (!media.isVideoFile(path)) { _markThumbMissing(path); return }
         media.requestThumb(path, 240)
+    }
+    // 取不到缩略图的文件记为 null，避免反复请求
+    function _markThumbMissing(path) {
+        const t = Object.assign({}, _thumbs)
+        t[path] = null
+        _thumbs = t
+        _thumbVer++
     }
 
     // ── 从素材库拖到时间线 ──
@@ -677,8 +692,9 @@ Item {
     function _exportTexts(done, index, list) {
         if (index >= texts.length) { done(list); return }
         const t = texts[index]
-        textRender.render(t, _exportDims.w, _exportDims.h, function(path) {
-            if (path.length > 0) list.push({ path: path, start: t.start, end: t.start + t.dur })
+        textRender.render(t, _exportDims.w, _exportDims.h, function(path, image) {
+            if (path.length > 0 && image !== undefined)
+                list.push({ path: path, image: image, start: t.start, end: t.start + t.dur })
             _exportTexts(done, index + 1, list)
         })
     }
@@ -1005,7 +1021,9 @@ Item {
         const g = previewPanel.frameSize(c)
         const local = playhead - clipStart(i)
         media.startPreview(c.path, Math.min(c.tout, c.tin + local * (c.speed || 1)),
-                           c.tout, c.speed || 1, g.w, g.h)
+                           c.tout, c.speed || 1, g.w, g.h,
+                           !!(c.hasAudio && c.volume !== 0), c.volume === undefined ? 1 : c.volume,
+                           c.volume === 0)
     }
     function _playEnded() {
         playhead = totalDuration()
@@ -1140,47 +1158,18 @@ Item {
         else h._exportCompose()
     }
 
+    // 剪辑页自己的顶栏在所有平台都收起，不占空间：
+    //   · 「导出」统一放在应用标题栏（macOS = 系统标题栏原生按钮，Windows = 自绘标题栏，见 AppMenuBar.qml），
+    //     与剪映在 Windows 上的布局一致：导出和窗口控制按钮在同一行。
+    //   · 「返回主界面」用剪辑页左侧栏最上面的主页图标。
+    //   · 草稿名称、片段数、成片时长在右侧面板「草稿参数」里都有。
+    // 下方各区域都以 topBar.bottom 为上边界，高度为 0 时它们直接贴到剪辑页顶部。
     Rectangle {
         id: topBar
         anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-        // 「返回」「导出」由系统标题栏提供时（macOS），这一行没有必须显示的内容：
-        // 草稿名称、片段数、成片时长在右侧面板「草稿参数」里都有，所以整行收起、不占空间。
-        // 没有标题栏按钮的平台（Windows）保留这一行，用来放「返回」「导出」。
-        visible: !ed.titleBarButtons
-        height: ed.titleBarButtons ? 0 : 42
+        visible: false
+        height: 0
         color: Ed.cPanel
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Ed.cLine }
-        // 返回主界面（剪辑是独立界面，进入后占满整个窗口）。
-        // 系统标题栏提供「返回」按钮的平台（macOS）不再在这里显示
-        ImageEdButton {
-            objectName: "btnBack"
-            visible: !ed.titleBarButtons
-            anchors.left: parent.left; anchors.leftMargin: 10
-            anchors.verticalCenter: parent.verticalCenter
-            icon: "back"; text: "返回"; flat: false
-            tip: "返回主界面"
-            onClicked: ed.backRequested()
-        }
-        ImageEdIcon { name: "timeline"; size: 18; anchors.left: parent.left; anchors.leftMargin: 86
-            anchors.verticalCenter: parent.verticalCenter; color: Ed.cText }
-        Text { anchors.left: parent.left; anchors.leftMargin: 110; anchors.verticalCenter: parent.verticalCenter
-            text: "图片剪辑"; color: Ed.cText; font.pixelSize: 14; font.bold: true }
-        Text { anchors.centerIn: parent
-            text: ed.draftName + (ed.clips.length > 0 ? "   ·   " + ed.clips.length + " 个片段   ·   " + Ed.durText(ed.totalDuration()) : "")
-            color: Ed.cDim; font.pixelSize: 12
-            // 标题靠左、草稿信息居中：窗口较窄时两者会重叠，留出两侧的空位
-            width: Math.max(0, parent.width - 420)
-            elide: Text.ElideMiddle
-        }
-        Row {
-            anchors.right: parent.right; anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter; spacing: 8
-            // 没有系统标题栏按钮的平台：导出按钮保留在这里
-            ImageEdButton { objectName: "btnExport"; visible: !ed.titleBarButtons
-                text: "导出"; icon: "export"; accent: true
-                enabled: ed.editing && ed.clips.length > 0
-                onClicked: ed.requestExport() }
-        }
     }
 
     // 左侧素材库
