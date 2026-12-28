@@ -67,7 +67,7 @@ Item {
     property bool loop: false
     property bool snap: true
     // 时间线缩放：每秒对应的像素数
-    property real pxPerSec: 80
+    property real pxPerSec: 30
 
     // ── 草稿参数 ──
     property string draftName: ""
@@ -132,6 +132,23 @@ Item {
     property var _probeQueue: []        // 等待探测的视频
     property var _thumbs: ({})          // 视频路径 → 缩略图
     property int _thumbVer: 0
+    property var _frameThumbs: ({})      // 「视频路径@时间点」→ 是否已拿到该时刻的缩略图
+    // 时间线铺满缩略图用：请求视频在 time 秒处的一帧（同一时刻只请求一次）
+    function requestFrameThumb(path, time) {
+        const key = path + "@" + time.toFixed(2)
+        if (_frameThumbs[key] !== undefined) return
+        const t = Object.assign({}, _frameThumbs)
+        t[key] = false
+        _frameThumbs = t
+        if (!media.isVideoFile(path)) { _markFrameThumbMissing(key); return }
+        media.requestFrameThumb(path, time, 240)
+    }
+    function _markFrameThumbMissing(key) {
+        const t = Object.assign({}, _frameThumbs)
+        t[key] = null
+        _frameThumbs = t
+        _thumbVer++
+    }
     property var _thumbQueue: []
     property int _thumbReq: 0
     // 从素材库拖向时间线的素材 { paths, x, y }（坐标为工作区内坐标）
@@ -781,7 +798,8 @@ Item {
         exportSize = ["auto", "1280x720", "1920x1080", "1080x1920", "720x720"].indexOf(d.exportSize) >= 0 ? d.exportSize : "auto"
         exportBg = d.exportBg === "white" ? "white" : "black"
         imageDuration = d.imageDuration > 0 ? d.imageDuration : 3
-        pxPerSec = d.pxPerSec > 0 ? d.pxPerSec : 80
+        // 时间线缩放属于查看方式，不从草稿恢复：始终用默认值（pxPerSec 的初始值），
+        // 否则旧草稿里保存的缩放会一直覆盖默认值，调整默认缩放看不出效果。
         playhead = Math.max(0, Math.min(d.playhead || 0, totalDuration()))
         libWidth = Ed.clamp(d.libWidth || 300, 230, 520)
         inspWidth = Ed.clamp(d.inspWidth || 320, 280, 480)
@@ -1086,6 +1104,14 @@ Item {
             const t = Object.assign({}, ed._thumbs)
             t[path] = image
             ed._thumbs = t
+            ed._thumbVer++
+        }
+        // 某一时刻的视频缩略图已经取到（或确认取不到）：时间线重新读取
+        function onFrameThumbReady(path, time, image) {
+            const key = path + "@" + time.toFixed(2)
+            const t = Object.assign({}, ed._frameThumbs)
+            t[key] = !image.isNull()
+            ed._frameThumbs = t
             ed._thumbVer++
         }
         function onExportProgress(ratio) { ed.exportRatio = ratio }

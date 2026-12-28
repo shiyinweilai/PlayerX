@@ -52,6 +52,12 @@ public:
     // 取已经拿到的视频缩略图；还没有时返回空的 QImage
     Q_INVOKABLE QImage thumbImage(const QString& path) const;
 
+    // 异步取视频在 time 秒处的一帧缩略图（时间线铺满缩略图用）：
+    // 画面最长边不超过 size，结果经 frameThumbReady(path, time, image) 返回。
+    Q_INVOKABLE void requestFrameThumb(const QString& path, double time, int size);
+    // 取已经拿到的某一时刻的缩略图；还没有时返回空的 QImage
+    Q_INVOKABLE QImage frameThumbImage(const QString& path, double time) const;
+
     // 预览播放：从 start 到 end（均为源时间，秒），按 speed 变速，最多取到 end。
     // 画面固定为 frameW × frameH（偶数），经 previewFrame(image) 顺序送出，
     // 取完后发 previewEnded。
@@ -89,6 +95,8 @@ public:
 signals:
     void frameReady(int requestId, const QImage& image);
     void thumbReady(const QString& path, const QImage& image);
+    // 按时间点取的缩略图已经拿到（time 为请求的时刻，秒）
+    void frameThumbReady(const QString& path, double time, const QImage& image);
     void previewFrame(const QImage& image);
     void previewEnded();
     void exportProgress(qreal ratio);
@@ -123,10 +131,11 @@ private:
     QProcess* m_frameProc = nullptr;     // 取单帧
     int       m_frameReq = 0;            // 正在处理的取帧请求号
     // 取缩略图：同一时刻只处理一个，其余排队
-    struct ThumbReq { QString path; int size = 0; bool fromStart = false; };
+    struct ThumbReq { QString path; int size = 0; bool fromStart = false; double time = -1; };
     QProcess* m_thumbProc = nullptr;
     QList<ThumbReq> m_thumbQueue;
     QHash<QString, QImage> m_thumbCache;   // 已取到的缩略图
+    QHash<QString, QImage> m_frameThumbCache;   // 已取到的某一时刻的缩略图（键：文件|时间|尺寸）
     QProcess* m_previewProc = nullptr;   // 预览抽帧
     QByteArray m_previewBuf;
     int        m_previewW = 0;

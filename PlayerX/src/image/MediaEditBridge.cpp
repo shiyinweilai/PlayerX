@@ -312,14 +312,40 @@ void MediaEditBridge::requestThumb(const QString& path, int size)
     const QString key = QStringLiteral("%1|%2").arg(path).arg(size);
     if (m_thumbProc && m_thumbProc->property("pxThumbKey").toString() == key) return;
     for (const auto& q : m_thumbQueue)
-        if (q.path == path && q.size == size) return;
-    m_thumbQueue.append({ path, size, false });
+        if (q.path == path && q.size == size && q.time < 0) return;
+    m_thumbQueue.append({ path, size, false, -1 });
     pumpThumbs();
 }
 
 QImage MediaEditBridge::thumbImage(const QString& path) const
 {
     return m_thumbCache.value(path);
+}
+
+namespace {
+// 按时间点取的缩略图的缓存键：文件 + 时间 + 尺寸
+QString frameThumbKey(const QString& path, double time, int size)
+{
+    return QStringLiteral("%1|%2|%3").arg(path).arg(qRound(time * 1000)).arg(size);
+}
+}
+
+void MediaEditBridge::requestFrameThumb(const QString& path, double time, int size)
+{
+    size = std::clamp(size, 64, 1024);
+    // 同一文件、同一时刻、同一尺寸的请求只处理一次
+    const QString key = frameThumbKey(path, time, size);
+    if (m_frameThumbCache.contains(key)) return;
+    if (m_thumbProc && m_thumbProc->property("pxThumbKey").toString() == key) return;
+    for (const auto& q : m_thumbQueue)
+        if (q.time >= 0 && frameThumbKey(q.path, q.time, q.size) == key) return;
+    m_thumbQueue.append({ path, size, false, std::max(0.0, time) });
+    pumpThumbs();
+}
+
+QImage MediaEditBridge::frameThumbImage(const QString& path, double time) const
+{
+    return m_frameThumbCache.value(frameThumbKey(path, time, 240));
 }
 
 // 依次处理排队的缩略图请求：同一时刻只启动一个取帧进程，避免一次拉起太多
@@ -330,9 +356,12 @@ void MediaEditBridge::pumpThumbs()
     const QString ffmpeg = ffmpegPath();
     if (ffmpeg.isEmpty()) return;
 
-    // 从 0.4 秒处取一帧（片头常常是黑场）；取不到时再从开头取一次
+    // 默认从 0.4 秒处取一帧（片头常常是黑场）；取不到时再从开头取一次。
+    // 指定了时间点的请求直接从那个时刻取
     QStringList args { QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("error") };
-    if (!req.fromStart)
+    if (req.time >= 0)
+        args << QStringLiteral("-ss") << timeArg(req.time);
+    else if (!req.fromStart)
         args << QStringLiteral("-ss") << QStringLiteral("0.4");
     args << QStringLiteral("-i") << req.path
          << QStringLiteral("-frames:v") << QStringLiteral("1")
@@ -342,7 +371,8 @@ void MediaEditBridge::pumpThumbs()
     appendStillFrameOutput(args);
 
     QProcess* proc = new QProcess(this);
-    proc->setProperty("pxThumbKey", QStringLiteral("%1|%2").arg(req.path).arg(req.size));
+    proc->setProperty("pxThumbKey", req.time >= 0 ? frameThumbKey(req.path, req.time, req.size)
+                                                  : QStringLiteral("%1|%2").arg(req.path).arg(req.size));
     m_thumbProc = proc;
     connect(proc, &QProcess::finished, this, [this, proc, req, args](int code, QProcess::ExitStatus) {
         // 期间被取消：结果作废
@@ -356,8 +386,20 @@ void MediaEditBridge::pumpThumbs()
                      << "err" << proc->readAllStandardError() << "args" << args;
         proc->deleteLater();
         m_thumbProc = nullptr;
+        // 指定了时间点的请求：结果按时间点缓存；取不到时往前挪一点再试一次
+        if (req.time >= 0) {
+            if (img.isNull() && req.time > 0.05) {
+                m_thumbQueue.prepend({ req.path, req.size, false, 0.0 });
+                pumpThumbs();
+                return;
+            }
+            if (!img.isNull()) m_frameThumbCache.insert(frameThumbKey(req.path, req.time, req.size), img);
+            emit frameThumbReady(req.path, req.time, img);
+            pumpThumbs();
+            return;
+        }
         if (img.isNull() && !req.fromStart) {
-            m_thumbQueue.prepend({ req.path, req.size, true });
+            m_thumbQueue.prepend({ req.path, req.size, true, -1 });
             pumpThumbs();
             return;
         }

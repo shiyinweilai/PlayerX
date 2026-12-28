@@ -659,24 +659,46 @@ Item {
                 border.color: clipItem.sel ? Ed.cSel : (bodyMa.containsMouse ? Ed.cDim : Ed.cLine2)
                 clip: true
                 Behavior on border.color { ColorAnimation { duration: 80 } }
-                // 图片片段：缩略图铺满
+                // 缩略图铺满整个片段。每张固定宽度、按固定间距排布，片段变窄（裁剪、缩小时间线）
+                // 时只是把露不下的部分裁掉，图片本身不缩小。
+                //   · 图片片段：同一张图首尾相接地平铺
+                //   · 视频片段：每张对应片段里一个时间点的画面，按它在片段中的位置换算到源视频的时间
+                readonly property real thumbW: clipItem.c.isVideo ? 72 : 56
+                readonly property real thumbGap: clipItem.c.isVideo ? 4 : 0
+                readonly property real thumbStep: thumbW + thumbGap
                 Repeater {
-                    model: clipItem.c.isVideo ? 0 : Math.ceil(clipItem.width / 62)
+                    model: Math.max(1, Math.ceil(Math.max(1, clipItem.width - 6) / parent.thumbStep))
                     ImageDisplayItem {
+                        id: thumbCell
                         required property int index
-                        x: index * 62 + 3; y: 3
-                        width: Math.min(56, Math.max(1, clipItem.width - index * 62 - 6)); height: clipItem.height - 6
-                        image: ImageBridge.thumbnail(clipItem.c.path, 240)
+                        // 这一张左边缘在片段内的位置（像素）
+                        readonly property real offset: index * parent.thumbStep
+                        x: 3 + offset; y: 3
+                        width: parent.thumbW; height: clipItem.height - 6
+                        visible: x < clipItem.width - 3
+                        // 这一张对应的源时间点（视频用）：片段起点 + 这张图的位置在片段时长中的占比
+                        readonly property real at: {
+                            const c = clipItem.c
+                            if (!c.isVideo) return 0
+                            const ratio = offset / Math.max(1, clipItem.width - 6)
+                            return c.tin + ratio * (c.tout - c.tin)
+                        }
+                        // 视频缩略图按时间点缓存；图片缩略图由图片模块直接解码
+                        readonly property bool ready: !clipItem.c.isVideo || ed._frameThumbs[thumbKey] === true
+                        property string thumbKey: ""
+                        image: {
+                            const v = ed._thumbVer
+                            if (!clipItem.c.isVideo) return ImageBridge.thumbnail(clipItem.c.path, 240)
+                            return ed.mediaEngine.frameThumbImage(clipItem.c.path, thumbCell.at)
+                        }
+                        Component.onCompleted: request()
+                        onAtChanged: request()
+                        function request() {
+                            if (!clipItem.c.isVideo) return
+                            thumbKey = clipItem.c.path + "@" + thumbCell.at.toFixed(2)
+                            ed.requestFrameThumb(clipItem.c.path, thumbCell.at)
+                        }
                     }
-                }
-                // 视频片段：左侧一张缩略图
-                ImageDisplayItem {
-                    id: clipThumb
-                    visible: clipItem.c.isVideo && ed._thumbs[clipItem.c.path] !== undefined
-                    x: 3; y: 3; width: Math.min(72, clipItem.width - 6); height: clipItem.height - 6
-                    // 缩略图由底层直接提供；还没有时保持隐藏
-                    image: { const v = ed._thumbVer; return ed.mediaEngine.thumbImage(clipItem.c.path) }
-                    Component.onCompleted: ed.requestVideoThumb(clipItem.c.path)
                 }
                 // 名称与时长
                 Rectangle {
@@ -754,10 +776,11 @@ Item {
                 }
                 onCanceled: { tl.moving = null; before = null }
             }
-            // 左端：裁剪开头（图片为缩短时长，右端位置不变）
+            // 左端：裁剪开头（图片为缩短时长，右端位置不变）。只在片段选中时显示和响应
             Rectangle {
                 width: 9; height: parent.height
                 anchors.left: parent.left
+                visible: clipItem.sel
                 color: trimLMa.containsMouse || trimLMa.pressed ? Ed.cSel : "transparent"
                 MouseArea {
                     id: trimLMa; anchors.fill: parent
@@ -780,10 +803,11 @@ Item {
                     onReleased: { if (before) { ed._commit(before); before = null } }
                 }
             }
-            // 右端：视频裁剪结尾；图片调整显示时长
+            // 右端：视频裁剪结尾；图片调整显示时长。只在片段选中时显示和响应
             Rectangle {
                 width: 9; height: parent.height
                 anchors.right: parent.right
+                visible: clipItem.sel
                 color: trimRMa.containsMouse || trimRMa.pressed ? Ed.cSel : "transparent"
                 MouseArea {
                     id: trimRMa; anchors.fill: parent
