@@ -7,8 +7,11 @@
 //   · 点击片段 → 选中（按住 Ctrl / Shift 多选），暂停播放，播放位置对齐到片段的左端，
 //     预览同步切换到这个片段；按住片段左右拖动 → 调整顺序，其余片段自动让位，
 //     靠近片段边界或播放位置时吸附，松开后播放位置跟随被移动的片段
+//   · 按住片段向上拖 → 放到上层轨道（画中画）：主轨道上方每一层就是一条上层轨道，
+//     上层片段有自己的起点、可以与其它片段重叠，显示时盖在下面的轨道上；拖回主轨道一行则放回主轨道
 //   · 拖片段两端 → 裁剪：视频裁掉开头或结尾，图片调整显示时长；后面的片段自动跟上
-//   · 把素材库里的素材拖进来 → 按插入位置的提示线加入时间线
+//   · 把素材库里的素材拖进来 → 拖到主轨道一行：按插入位置的提示线加入时间线；
+//     拖到主轨道上方：放到对应的上层轨道，拖到最上面一行之上则新建一层
 //   · 工具栏右侧调整时间线缩放；按住 Ctrl 滚动滚轮也可以缩放
 //
 // 工具栏与空间视图共用：预览区切到空间视图且布局为画布时，左侧片段工具
@@ -23,17 +26,60 @@ Item {
 
     readonly property real originX: 18       // 时间线内容左侧的留白
     readonly property real rulerH: 26        // 刻度高度
-    // 主轨道（片段）与文字轨道：与常见剪辑软件一致，主轨道在刻度正下方，文字轨道在主轨道下方
-    readonly property real trackY: rulerH + 10
-    readonly property real trackH: 58
-    readonly property real textTrackY: trackY + trackH + 9
+    readonly property real trackH: 58        // 主轨道片段的高度
     readonly property real textTrackH: 26
+    // 上层轨道（画中画）：叠在主轨道上方，第 1 层紧贴主轨道，层数越大越靠上、显示时盖在下面各层的上面。
+    // 主轨道上方始终留出一段空间，素材或片段拖到这里就会新建一层（最多 maxLanes 层）
+    readonly property int maxLanes: 6
+    // 显示用的层数：拖动过程中如果指向新的一层，这一层也先显示出来（其余各层相应下移）
+    readonly property int lanes: Math.max(ed.laneCount,
+                                          moving && (moving.track || 0) > 0 ? moving.track : 0,
+                                          dropLane === 0 ? ed.laneCount + 1 : 0)
+    readonly property real topGap: 26
+    // 每一层的高度：正常与主轨道相同；层数多、面板放不下时逐层压扁，保证都在面板内
+    readonly property real laneH: lanes > 0
+        ? Math.max(30, Math.min(trackH + 9,
+                                (flick.height - rulerH - topGap - trackH - 9 - textTrackH - 10 - 28) / lanes))
+        : trackH + 9
+    // 主轨道（片段）与文字轨道：与常见剪辑软件一致，文字轨道在主轨道下方
+    readonly property real trackY: rulerH + topGap + lanes * laneH
+    readonly property real textTrackY: trackY + trackH + 9
+    // 第 k 层上层轨道的纵坐标，以及层内片段的高度
+    function laneY(k) { return rulerH + topGap + (lanes - k) * laneH }
+    readonly property real laneClipH: laneH - 9
+    // 面板放不下所有轨道时自动加高时间线（到上限为止）
+    onLanesChanged: {
+        const need = flick.y + rulerH + topGap + lanes * (trackH + 9) + trackH + 9 + textTrackH + 10 + 36 + 8
+        const limit = Math.min(460, Math.max(150, ed.height - 330))
+        if (need > ed.timelineHeight && ed.timelineHeight < limit) ed.timelineHeight = Math.min(limit, need)
+    }
+    // 纵坐标（相对时间线面板）落在哪条轨道：-2 = 不在轨道区域（工具栏或底部留白上），
+    // -1 = 主轨道及其下方，0 = 最上面一层的上面（新建一层；层数已满时放到最上面一层），
+    // 大于 0 = 第几层上层轨道
+    function dropLaneAt(y) {
+        const cy = y - flick.y
+        if (cy < 0 || cy > flick.height) return -2
+        if (cy >= trackY) return -1
+        if (cy < rulerH + topGap - 4)
+            return lanes < maxLanes ? 0 : Math.max(1, lanes)
+        const k = Math.floor((trackY - cy) / laneH) + 1
+        return Ed.clamp(k, 1, Math.max(1, lanes))
+    }
     // 正在拖动的文字片段 { index, start }
     property var textMoving: null
-    // 正在拖动排序的片段 { index, t, target, snapT }
+    // 正在拖动排序的片段 { index, t, target, snapT, track }。track 为它拖动后所在的轨道：
+    // 0 = 主轨道（按 target 插到其它片段之间），大于 0 = 第几层上层轨道（起点为 t）
     property var moving: null
-    // 从素材库拖入时的插入位置（秒），小于 0 表示没有在拖入
+    // 从素材库拖入时的落点：insertT 为落点时间（秒），dropLane 为所在的轨道
+    //（-2 = 不在时间线上，-1 = 主轨道，0 = 新建一层，大于 0 = 第几层上层轨道）
     property real insertT: -1
+    property int dropLane: -2
+    // 拖动时指向的上层轨道层数（0 表示不在上层轨道上）：拖动片段时看 moving.track，拖入素材时看 dropLane
+    readonly property int dragLane: {
+        if (moving) return moving.track || 0
+        if (dropLane > 0) return dropLane
+        return dropLane === 0 ? lanes : 0
+    }
 
     // ── 空间视图（画布布局）的合并工具 ──
     // 时间线与画布共用这块工具栏：时间线视图显示片段工具，空间视图的画布布局
@@ -335,6 +381,17 @@ Item {
                 delegate: textDelegate
             }
 
+            // 拖动时指向的上层轨道：这一层显示一条淡淡的高亮带（新建的层也先显示出来）
+            Rectangle {
+                visible: tl.dragLane > 0
+                x: tl.originX - 8
+                width: parent.width - tl.originX + 16
+                y: tl.laneY(tl.dragLane) - 4
+                height: tl.laneClipH + 8
+                color: "#14ffffff"
+                radius: 6
+            }
+
             // 轨道底色
             Rectangle {
                 x: tl.originX - 8; y: tl.trackY - 7
@@ -350,15 +407,27 @@ Item {
                 delegate: clipDelegate
             }
 
-            // 素材拖入时的插入位置提示线
+            // 素材拖入主轨道时的插入位置提示线
             Rectangle {
-                visible: tl.insertT >= 0
+                visible: tl.insertT >= 0 && tl.dropLane === -1
                 x: tl.originX + tl.insertT * ed.pxPerSec - 1
                 y: tl.trackY - 4
                 width: 2; height: tl.trackH + 8
                 color: Ed.cSel
                 Rectangle { anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter
                     width: 8; height: 5; color: Ed.cSel }
+            }
+            // 素材拖到上层轨道时的落点提示：显示素材放上去后占的位置
+            Rectangle {
+                visible: ed._drag !== null && tl.dropLane >= 0 && tl.insertT >= 0
+                z: 20
+                x: tl.originX + tl.insertT * ed.pxPerSec
+                y: tl.laneY(tl.dragLane)
+                width: Math.max(12, (ed._drag && ed._drag.dur > 0 ? ed._drag.dur : 3) * ed.pxPerSec)
+                height: tl.laneClipH
+                radius: 5
+                color: "#2effffff"
+                border.color: Ed.cSel; border.width: 1
             }
 
             // 播放位置指示线
@@ -644,11 +713,15 @@ Item {
             readonly property var c: ed.clips[index] || ({ isVideo: false, tout: 0.05, name: "" })
             readonly property bool sel: ed.selection.indexOf(clipItem.index) >= 0
             readonly property bool isMoving: tl.moving !== null && tl.moving.index === clipItem.index
+            // 所在轨道：拖动时用拖动后所在的轨道，平时用片段自己的轨道（0 = 主轨道）
+            readonly property int track: clipItem.isMoving ? (tl.moving.track || 0) : (clipItem.c.track || 0)
+            readonly property bool onLane: track > 0
             x: tl.originX + (clipItem.isMoving ? tl.moving.t : ed.displayStart(clipItem.index)) * ed.pxPerSec
-            y: tl.trackY
+            y: onLane ? tl.laneY(track) : tl.trackY
             width: Math.max(5, ed.displayDur(clipItem.c) * ed.pxPerSec)
-            height: tl.trackH
-            z: clipItem.isMoving ? 10 : 1
+            height: onLane ? tl.laneClipH : tl.trackH
+            // 上层轨道的片段盖在主轨道片段上面（层级高的更靠上）
+            z: clipItem.isMoving ? 10 : (onLane ? 2 + track : 1)
             opacity: clipItem.isMoving ? 0.92 : 1
 
             Rectangle {
@@ -727,7 +800,8 @@ Item {
                 Rectangle { anchors.fill: parent; color: clipItem.sel ? "#14ffffff" : "transparent" }
             }
 
-            // 片段主体：点击选中；按住左右拖动调整顺序
+            // 片段主体：点击选中；按住拖动调整位置。左右拖动是在所在轨道内移动；
+            // 上下拖动可以换轨道：拖到主轨道上方是放到上层轨道（画中画），拖回主轨道一行是放回主轨道
             MouseArea {
                 id: bodyMa
                 objectName: "clipBody"
@@ -739,35 +813,58 @@ Item {
                 // 不让时间线的滚动区域抢走鼠标，否则拖动一开始就会被取消
                 preventStealing: true
                 property real pressX: 0
+                property real pressY: 0
+                property real pressStart: 0     // 按下时片段的起点
                 property bool moved: false
                 // 按下时没有按 Ctrl / Shift：这次是单独点选
                 property bool plainClick: false
                 property var before: null
                 onPressed: (m) => {
-                    pressX = bodyMa.mapToItem(content, m.x, m.y).x
+                    const p = bodyMa.mapToItem(content, m.x, m.y)
+                    pressX = p.x; pressY = p.y
+                    pressStart = ed.clipStart(clipItem.index)
                     moved = false
                     plainClick = (m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier)) === 0
                     ed.clickClip(clipItem.index, m.modifiers)
                 }
                 onPositionChanged: (m) => {
                     if (!pressed) return
-                    const x = bodyMa.mapToItem(content, m.x, m.y).x
-                    const dx = x - pressX
+                    const p = bodyMa.mapToItem(content, m.x, m.y)
+                    const dx = p.x - pressX
                     if (!moved) {
-                        if (Math.abs(dx) < 6) return
+                        if (Math.abs(dx) < 6 && Math.abs(p.y - pressY) < 6) return
                         moved = true
                         before = ed._snap()
                         ed.pause()
                     }
-                    const start = ed.clipStart(clipItem.index)
-                    tl.moving = ed._dragPos(clipItem.index, start + dx / ed.pxPerSec)
+                    // 指针所在的轨道：拖到刻度上也按新建一层处理
+                    let lane = tl.dropLaneAt(p.y + flick.y)
+                    if (lane === -2) lane = 0
+                    if (lane === 0) lane = Math.min(tl.maxLanes, ed.laneCount + 1)
+                    // 片段左边缘对应的时间（按住的位置相对片段不变）
+                    const start = pressStart + dx / ed.pxPerSec
+                    if (lane < 0) {
+                        // 主轨道：按位置插到其它片段之间
+                        const pos = ed._dragPos(clipItem.index, start)
+                        tl.moving = { index: clipItem.index, t: pos.t, target: pos.target, snapT: pos.snapT, track: 0 }
+                    } else {
+                        // 上层轨道：起点跟随指针，吸附到播放位置与其它片段的边界
+                        tl.moving = { index: clipItem.index, t: ed.snapOverlayStart(start, ed.displayDur(clipItem.c), clipItem.index),
+                                      target: -1, snapT: -1, track: lane }
+                    }
                 }
                 onReleased: {
                     if (moved && tl.moving !== null) {
                         const mv = tl.moving
+                        const wasOverlay = ed.isOverlay(clipItem.c)
                         tl.moving = null
-                        // 拖动排序后：播放位置跟随这个片段（在它新的左端），预览继续显示它
-                        ed.focusClip(ed.moveClip(mv.index, mv.target, before))
+                        // 拖动后：播放位置跟随这个片段（在它新的起点），预览继续显示它
+                        let at
+                        if (mv.track === 0 && !wasOverlay)
+                            at = ed.moveClip(mv.index, mv.target, before)       // 主轨道内排序
+                        else
+                            at = ed.dropClip(mv.index, mv.track, mv.t, before)   // 换轨道，或在上层轨道内移动
+                        ed.focusClip(at)
                     } else if (plainClick) {
                         // 单击（没有拖动）：暂停播放，播放位置对齐到片段的左端，预览同步切换到它
                         ed.focusClip(clipItem.index)
@@ -793,12 +890,20 @@ Item {
                     onPressed: (m) => { before = ed._snap(); anchorX = trimLMa.mapToItem(content, m.x, 0).x }
                     onPositionChanged: (m) => { if (!pressed) return; _apply(m) }
                     function _apply(m) {
+                        const b = before.clips[clipItem.index]
                         const dt = (trimLMa.mapToItem(content, m.x, 0).x - anchorX) / ed.pxPerSec
                         const c = ed.clips[clipItem.index]
-                        if (c.isVideo)
-                            ed._setClip(clipItem.index, { tin: Ed.clamp(before.clips[clipItem.index].tin + dt * (c.speed || 1), 0, c.tout - 0.05) })
-                        else
-                            ed._setClip(clipItem.index, { tout: Ed.clamp(before.clips[clipItem.index].tout - dt, 0.2, 600) })
+                        const onLane = ed.isOverlay(b)
+                        if (c.isVideo) {
+                            const tin = Ed.clamp(b.tin + dt * (c.speed || 1), 0, c.tout - 0.05)
+                            // 上层轨道上的片段：左端后移多少，起点就跟着后移多少（右端位置不变），起点不早于 0
+                            const moved = onLane ? Math.min((tin - b.tin) / (c.speed || 1), b.start || 0) : 0
+                            ed._setClip(clipItem.index, { tin: tin, start: (b.start || 0) + moved })
+                        } else {
+                            const tout = Ed.clamp(b.tout - dt, 0.2, 600)
+                            const moved = onLane ? Math.min(b.tout - tout, b.start || 0) : 0
+                            ed._setClip(clipItem.index, { tout: tout, start: (b.start || 0) + moved })
+                        }
                     }
                     onReleased: { if (before) { ed._commit(before); before = null } }
                 }
@@ -823,10 +928,12 @@ Item {
                         const dt = (trimRMa.mapToItem(content, m.x, 0).x - anchorX) / ed.pxPerSec
                         const c = ed.clips[clipItem.index]
                         const b = before.clips[clipItem.index]
+                        // 上层轨道上的片段最多延长到成片末尾
+                        const cap = ed.isOverlay(b) ? Math.max(0.2, ed.totalDuration() - (b.start || 0)) : Infinity
                         if (b.isVideo)
-                            ed._setClip(clipItem.index, { tout: Ed.clamp(b.tout + dt * (b.speed || 1), b.tin + 0.05, b.srcDuration) })
+                            ed._setClip(clipItem.index, { tout: Ed.clamp(b.tout + dt * (b.speed || 1), b.tin + 0.05, Math.min(b.srcDuration || Infinity, b.tin + cap * (b.speed || 1))) })
                         else
-                            ed._setClip(clipItem.index, { tout: Ed.clamp(b.tout + dt, 0.2, 600) })
+                            ed._setClip(clipItem.index, { tout: Ed.clamp(b.tout + dt, 0.2, Math.min(600, cap)) })
                     }
                     onReleased: { if (before) { ed._commit(before); before = null } }
                 }

@@ -101,6 +101,58 @@ Item {
 
     // ── 视频取帧 ──
     function refresh() { frameDelay.restart() }
+
+    // 一个片段的画面（上层轨道的片段用）：几何规则与主轨道画面相同——画面先等比适配到画布，
+    // 再按 scale 缩放（方框的大小直接算进 width / height），居中后按 posX / posY 偏移；
+    // 旋转、翻转用变换作用于整个方框。裁剪与主轨道一样，用四块背景色的遮罩盖住裁剪框之外的部分
+    component OverlayPicture: Item {
+        id: opic
+        required property var c
+        property var picture: undefined      // 视频片段：当前时刻的画面
+        property bool selected: false
+        readonly property var r: c ? pv.contentRect(c) : ({ x: 0, y: 0, w: 0, h: 0 })
+        readonly property real s: c ? (c.scale || 1) : 1
+        readonly property var img: !c ? undefined : (c.isVideo ? picture : pv.slotImageFor(c.path))
+        visible: img !== undefined
+        x: r.x + (r.w - width) / 2 + (c ? (c.posX || 0) * canvasItem.width : 0)
+        y: r.y + (r.h - height) / 2 + (c ? (c.posY || 0) * canvasItem.height : 0)
+        width: Math.max(1, r.w * s); height: Math.max(1, r.h * s)
+        transform: Scale {
+            xScale: opic.c && opic.c.flipH === true ? -1 : 1
+            yScale: opic.c && opic.c.flipV === true ? -1 : 1
+            origin.x: opic.width / 2; origin.y: opic.height / 2
+        }
+        ImageDisplayItem {
+            id: opicDisplay
+            anchors.fill: parent
+            rotation: opic.c ? (opic.c.rotation || 0) : 0
+            fillBox: true; contentW: width; contentH: height
+            // 拿到画面时才赋值，不赋空值
+            property var img: opic.img
+            onImgChanged: if (img !== undefined) image = img
+            Component.onCompleted: if (img !== undefined) image = img
+        }
+        // 被选中时显示的外框
+        Rectangle {
+            visible: opic.selected
+            anchors.fill: parent
+            color: "transparent"; border.color: Ed.cSel; border.width: 1
+        }
+        // 画面经缩放、位移后在画布上的范围（旋转 90° / 270° 时宽高互换）
+        readonly property rect shownRect: {
+            const rot = opic.c ? (((Math.round(opic.c.rotation) % 360) + 360) % 360) : 0
+            const w = (rot === 90 || rot === 270) ? opic.height : opic.width
+            const h = (rot === 90 || rot === 270) ? opic.width : opic.height
+            const cx = opic.x + opic.width / 2, cy = opic.y + opic.height / 2
+            return Qt.rect(cx - w / 2, cy - h / 2, w, h)
+        }
+        readonly property rect cropRect: {
+            const r = opic.shownRect
+            const k = opic.c ? Ed.cropOnScreen(opic.c) : ({ cropL: 0, cropT: 0, cropR: 0, cropB: 0 })
+            return Qt.rect(r.x + r.width * k.cropL, r.y + r.height * k.cropT,
+                           r.width * (1 - k.cropL - k.cropR), r.height * (1 - k.cropT - k.cropB))
+        }
+    }
     function updateFrame() {
         if (ed.playing || ed.analysisView || ed.frameExportBusy) return
         const c = pv.cur
@@ -306,6 +358,70 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 width: Math.min(parent.width - 40, implicitWidth)
                 wrapMode: Text.Wrap
+            }
+
+            // 上层轨道（画中画）的片段：叠在主轨道画面上方、文字下方，只在它的时间范围内显示。
+            // 层级低的先画、层级高的盖在上面（与导出的叠放顺序一致）
+            Repeater {
+                model: ed.analysisView ? [] : ed.overlaysAt(ed.playhead)
+                Item {
+                    id: ovLayer
+                    x: 0; y: 0
+                    width: canvasItem.width; height: canvasItem.height
+                    required property int clipIndex
+                    readonly property var clip: ed.clips[clipIndex] || null
+                    visible: clip !== null
+                    // 视频片段当前时刻的画面；图片片段直接用分析通道里解码好的原图
+                    property var frame: undefined
+                    // 这个片段在源视频里对应的时刻（播放位置减去片段起点）
+                    readonly property real localTime: clip
+                        ? (clip.tin || 0) + (ed.playhead - ed.clipStart(clipIndex)) * (clip.speed || 1) : 0
+                    readonly property string reqKey: "ov" + clipIndex
+                    function request() {
+                        if (!clip || !clip.isVideo || canvasItem.width < 4) return
+                        const r = pv.frameSize(clip)
+                        ed.mediaEngine.requestOverlayFrame(ovLayer.reqKey, clip.path,
+                            Math.min(clip.tout - 0.05, ovLayer.localTime),
+                            Math.round(r.w * pv.dpr), Math.round(r.h * pv.dpr))
+                    }
+                    Connections {
+                        target: ed.mediaEngine
+                        function onOverlayFrameReady(key, image) {
+                            if (key === ovLayer.reqKey) ovLayer.frame = image
+                        }
+                    }
+                    Component.onCompleted: request()
+                    // 暂停时拖动播放位置立即刷新；播放中由下面的定时器以较低频率刷新
+                    onLocalTimeChanged: if (!ed.playing) request()
+                    Timer {
+                        // 播放中每秒刷新约 6 次（每次都要启动一次取帧，不宜太频繁）
+                        interval: 160; repeat: true
+                        running: ed.playing && ovLayer.clip !== null && ovLayer.clip.isVideo && ovLayer.visible
+                        onTriggered: ovLayer.request()
+                    }
+                    OverlayPicture {
+                        id: pic
+                        c: ovLayer.clip
+                        picture: ovLayer.frame
+                        selected: ed.selection.length === 1 && ed.selected === ovLayer.clipIndex
+                    }
+                    // 裁剪框之外的四块遮罩（背景色）：0 = 上方，1 = 下方，2 = 左侧，3 = 右侧。
+                    // 放在画面的上方、按画布坐标摆放，不受画面翻转的影响
+                    Repeater {
+                        model: ovLayer.clip && Ed.isCropped(ovLayer.clip) ? 4 : 0
+                        Rectangle {
+                            required property int index
+                            readonly property rect r: pic.shownRect
+                            readonly property rect k: pic.cropRect
+                            color: ed.exportBg === "white" ? "#ffffff" : "#000000"
+                            x: index === 3 ? k.x + k.width : r.x
+                            y: index === 0 ? r.y : (index === 1 ? k.y + k.height : k.y)
+                            width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
+                            height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
+                            visible: width > 0 && height > 0
+                        }
+                    }
+                }
             }
 
             // 文字：叠加在画面上方，只在它的时间范围内显示

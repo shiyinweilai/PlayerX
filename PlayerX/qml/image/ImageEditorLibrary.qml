@@ -472,6 +472,31 @@ Item {
                 hoverEnabled: true
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 cursorShape: Qt.PointingHandCursor
+                // 按住左键拖动：把素材拖向时间线（与网格视图相同）
+                property bool dragging: false
+                property real pressX: 0
+                property real pressY: 0
+                onPressed: (m) => {
+                    const p = rowMa.mapToItem(ed, m.x, m.y)
+                    pressX = p.x; pressY = p.y
+                    dragging = false
+                }
+                onPositionChanged: (m) => {
+                    // 只有按住左键移动才是把素材拖向时间线；右键不拖动
+                    if (!(pressedButtons & Qt.LeftButton)) return
+                    const p = rowMa.mapToItem(ed, m.x, m.y)
+                    if (!dragging) {
+                        if (Math.hypot(p.x - pressX, p.y - pressY) < 8 || row.missing) return
+                        dragging = true
+                        const paths = lib.dragPaths(row.modelData)
+                        const first = ed.probeCached(paths[0])
+                        ed.beginLibraryDrag(paths, !first.isVideo && paths.length === 1 ? ImageBridge.thumbnail(paths[0], 160) : undefined,
+                                            first.isVideo)
+                    }
+                    ed.updateDrag(p.x, p.y)
+                }
+                onReleased: { if (dragging) ed.endDrag(); dragging = false }
+                onCanceled: { if (dragging) ed.cancelDrag(); dragging = false }
                 onClicked: (m) => {
                     if (m.button === Qt.RightButton) lib.rightClickCell(row.modelData, rowMa, m.x, m.y)
                     else lib.clickCell(row.modelData, m.modifiers)

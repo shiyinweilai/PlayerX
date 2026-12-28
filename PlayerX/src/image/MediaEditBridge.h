@@ -46,6 +46,14 @@ public:
     // 放弃尚未完成的取帧请求
     Q_INVOKABLE void cancelFrame();
 
+    // 异步取上层轨道（画中画）片段在 time 秒处的一帧，供预览区叠加显示：
+    // 画面按不超过 boxW × boxH 等比缩小（不补边），结果经 overlayFrameReady(key, image) 返回。
+    // 不同 key（每个上层片段一个）互不打断；同一 key 只保留最新的一次请求。
+    Q_INVOKABLE void requestOverlayFrame(const QString& key, const QString& path, double time,
+                                         int boxW, int boxH);
+    // 放弃所有尚未完成的上层轨道取帧请求
+    Q_INVOKABLE void cancelOverlayFrames();
+
     // 异步取一张视频缩略图（素材库 / 时间线用）：画面最长边不超过 size，
     // 结果经 thumbReady(path, image) 返回；同一时刻只处理一个，其余排队。
     Q_INVOKABLE void requestThumb(const QString& path, int size);
@@ -70,9 +78,12 @@ public:
     // 修改正在预览的片段的声音：volume 0 ~ 1.5，muted 为静音
     Q_INVOKABLE void setPreviewVolume(qreal volume, bool muted);
 
-    // 按时间线导出视频。clips 为按播放顺序排列的片段，每个片段：
+    // 按时间线导出视频。clips 中 track 为 0（或不带 track）的片段在主轨道上按顺序首尾相接，每个片段：
     //   { path, isVideo, tin, tout, speed }   视频：使用源时间 [tin, tout)，按 speed 变速
     //   { path, isVideo: false, tout }        图片：显示 tout 秒
+    // track 大于 0 的片段在上层轨道（画中画）：带 start（起点，秒），在 [start, start + 时长)
+    // 内整幅盖到下层画面上，track 越大越靠上；带声音的视频片段的声音会与下层混合。
+    // 上层片段从起点到成片末尾放不下时，只取到成片末尾。
     // 片段还可以带：hasAudio（是否取用自身音轨）、volume（音量，0 为静音）、
     // fadeIn / fadeOut（淡入淡出秒数）、rotation（0/90/180/270）、flipH（水平翻转）、
     // flipV（垂直翻转）、scale（画面缩放倍数，1 = 适配画面）、
@@ -94,6 +105,8 @@ public:
 
 signals:
     void frameReady(int requestId, const QImage& image);
+    // 上层轨道某一时刻的画面已经取到（取不到时为空图像）
+    void overlayFrameReady(const QString& key, const QImage& image);
     void thumbReady(const QString& path, const QImage& image);
     // 按时间点取的缩略图已经拿到（time 为请求的时刻，秒）
     void frameThumbReady(const QString& path, double time, const QImage& image);
@@ -130,6 +143,7 @@ private:
 
     QProcess* m_frameProc = nullptr;     // 取单帧
     int       m_frameReq = 0;            // 正在处理的取帧请求号
+    QHash<QString, QProcess*> m_overlayProcs;   // 上层轨道取帧：key → 进程
     // 取缩略图：同一时刻只处理一个，其余排队
     struct ThumbReq { QString path; int size = 0; bool fromStart = false; double time = -1; };
     QProcess* m_thumbProc = nullptr;

@@ -19,15 +19,44 @@ Item {
     // 取视频帧用的请求号：从一个较大的数开始，避免和预览区的请求号撞上
     property int frameReq: 1000000
     property var pendingDone: null
-    // 这一刻显示的片段
+    // 这一刻显示的片段（主轨道上没有片段时为 null）
     property var currentClip: null
+    // 这一刻显示的上层轨道片段（在 ed.clips 里的序号，按层级从低到高），
+    // 以及它们各自要显示的画面（图片 = 解码好的原图，视频 = 取到的帧，还没有时为 undefined）
+    property var overlays: []
+    property var overlayPics: []
+    // 还需要取画面的上层视频片段（在 overlays 里的序号），依次处理
+    property var frameQueue: []
+    // 当前这次取帧是为了谁：-1 = 主轨道片段，否则为 overlays 里的序号
+    property int frameWant: -1
+    property real exportPlayhead: 0
 
-    // 把播放位置 playhead 处的画面渲染成图片，保存到下载文件夹；结束后调用 done(ok, path)
-    function setup(c, playhead, done) {
+    // 把播放位置 playhead 处的画面渲染成图片，保存到下载文件夹；结束后调用 done(ok, path)。
+    // overlays 为这一刻显示的上层轨道片段（在 ed.clips 里的序号，按层级从低到高）
+    function setup(c, playhead, ovs, done) {
         pendingDone = done
         currentClip = c
+        overlays = ovs || []
+        exportPlayhead = playhead
         bgRect.color = ed.exportBg === "white" ? "#ffffff" : "#000000"
         textsRepeater.sync(playhead)
+        // 上层轨道里的图片片段直接有画面；视频片段要先取帧，按顺序一个一个取
+        const pics = [], queue = []
+        for (let i = 0; i < overlays.length; ++i) {
+            const o = ed.clips[overlays[i]]
+            if (!o.isVideo) {
+                let img
+                for (let s = 0; s < ImageBridge.slotCount; ++s)
+                    if (ImageBridge.filePath(s) === o.path) { img = ImageBridge.image(s); break }
+                pics.push(img)
+            } else {
+                pics.push(undefined)
+                queue.push(i)
+            }
+        }
+        overlayPics = pics
+        frameQueue = queue
+        if (!c) { nextFrame(); return }
         if (!c.isVideo) {
             // 图片：直接用分析通道里解码好的原始画面
             let img
@@ -35,14 +64,28 @@ Item {
                 if (ImageBridge.filePath(s) === c.path) { img = ImageBridge.image(s); break }
             if (img === undefined) { pendingDone = null; done(false, ""); return }
             pic.sourceImage = img
-            finish()
+            nextFrame()
             return
         }
         // 视频：按导出尺寸（乘以屏幕像素比，保证清晰）取一帧
         const local = playhead - ed.clipStart(ed.clipIndexAt(playhead))
         fr.frameReq++
+        frameWant = -1
         ed.mediaEngine.requestFrame(fr.frameReq, c.path,
                                     Math.min(c.tout - 0.1, c.tin + local * (c.speed || 1)),
+                                    Math.round(fr.width * dpr), Math.round(fr.height * dpr), false)
+    }
+    // 依次取上层轨道视频片段在当前时刻的画面；都取完后抓取整幅画面
+    function nextFrame() {
+        if (frameQueue.length === 0) { finish(); return }
+        const k = frameQueue[0]
+        frameQueue = frameQueue.slice(1)
+        const o = ed.clips[overlays[k]]
+        const local = exportPlayhead - ed.clipStart(overlays[k])
+        fr.frameReq++
+        frameWant = k
+        ed.mediaEngine.requestFrame(fr.frameReq, o.path,
+                                    Math.min(o.tout - 0.1, o.tin + local * (o.speed || 1)),
                                     Math.round(fr.width * dpr), Math.round(fr.height * dpr), false)
     }
 
@@ -65,8 +108,14 @@ Item {
         target: ed.mediaEngine
         function onFrameReady(requestId, image) {
             if (requestId !== fr.frameReq || fr.pendingDone === null) return
-            pic.sourceImage = image
-            fr.finish()
+            if (fr.frameWant < 0) {
+                pic.sourceImage = image
+            } else if (!image.isNull()) {
+                const pics = fr.overlayPics.slice()
+                pics[fr.frameWant] = image
+                fr.overlayPics = pics
+            }
+            fr.nextFrame()
         }
     }
 
@@ -83,6 +132,7 @@ Item {
     // 缩放、位置直接算进 x / y / width / height；旋转、翻转用 QML 变换作用于整个方框
     Item {
         id: pic
+        visible: fr.currentClip !== null
         // 拿到画面时才赋值，不赋空值
         property var sourceImage: undefined
         onSourceImageChanged: if (sourceImage !== undefined) picDisplay.image = sourceImage
@@ -138,6 +188,43 @@ Item {
             width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
             height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
             visible: width > 0 && height > 0
+        }
+    }
+
+    // 这一刻显示的上层轨道片段：按层级从低到高叠在主轨道画面上方、文字下方。
+    // 几何规则与主轨道画面相同（等比适配、缩放、位置偏移；旋转、翻转作用于整个方框）
+    Repeater {
+        model: fr.overlays.length
+        Item {
+            id: opic
+            required property int index
+            readonly property var oc: ed.clips[fr.overlays[index]] || null
+            readonly property var img: fr.overlayPics[index]
+            visible: oc !== null && img !== undefined
+            readonly property rect fitR: {
+                const c = oc
+                if (!c || !(c.width > 0) || !(c.height > 0)) return Qt.rect(0, 0, fr.width, fr.height)
+                const f = Ed.fitSize(c.width, c.height, fr.width, fr.height)
+                return Qt.rect((fr.width - f.w) / 2, (fr.height - f.h) / 2, f.w, f.h)
+            }
+            readonly property real s: oc ? oc.scale : 1
+            x: fitR.x + (fitR.width - width) / 2 + (oc ? oc.posX * fr.width : 0)
+            y: fitR.y + (fitR.height - height) / 2 + (oc ? oc.posY * fr.height : 0)
+            width: Math.max(1, fitR.width * s); height: Math.max(1, fitR.height * s)
+            transform: Scale {
+                xScale: opic.oc && opic.oc.flipH === true ? -1 : 1
+                yScale: opic.oc && opic.oc.flipV === true ? -1 : 1
+                origin.x: opic.width / 2; origin.y: opic.height / 2
+            }
+            ImageDisplayItem {
+                id: opicDisplay
+                anchors.fill: parent
+                rotation: opic.oc ? opic.oc.rotation : 0
+                fillBox: true; contentW: width; contentH: height
+                property var img: opic.img
+                onImgChanged: if (img !== undefined) image = img
+                Component.onCompleted: if (img !== undefined) image = img
+            }
         }
     }
 
