@@ -7,6 +7,8 @@
 //   · 右键素材：加入时间线、打开文件所在位置、复制文件路径、从素材库移除
 //     （多选时右键点在选中的素材上，操作作用于所有选中的素材）
 //   · 可按名称搜索，按类型（图片 / 视频）筛选，按时间、名称等排序
+//   · 最左侧是一条细窄的左侧栏：最上面「主页」（回到主界面），其下「素材 / 文本」切换
+//     （文本 = 常用文字样式，点击加一条文字），最下面「用户」（账号面板）
 import QtQuick
 import QtQuick.Controls
 import PlayerX.ImageTools 1.0
@@ -79,36 +81,143 @@ Item {
     Rectangle { anchors.fill: parent; color: Ed.cPanel }
     Rectangle { anchors.top: parent.top; anchors.right: parent.right; width: 1; height: parent.height; color: Ed.cLine }
 
-    // ── 左侧窄栏：素材类别 ──
+    // ── 细窄的左侧栏（参考 VS Code 的活动栏）──
+    // 最上面：主页（回到主界面）；其下：素材 / 文本 两个类别图标；最下面：用户（账号面板）。
+    // 图标只画图形、不配文字，悬停时显示名称，所以栏可以做得很窄（44）。
+    readonly property int railW: 44
+    readonly property int railHomeH: 50      // 主页图标占的高度（图标 40 + 上边距 6 + 下边距 4）
     Rectangle {
         id: rail
         anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-        width: 52; color: Ed.cPanel2
+        width: lib.railW; color: Ed.cPanel2
+        // 与右侧内容区的分隔线
+        Rectangle { anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+            width: 1; color: Ed.cLine }
+
+        Item {
+            id: railHome
+            anchors.top: parent.top; anchors.topMargin: 6
+            width: rail.width; height: 40
+            MouseArea {
+                id: railHomeMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: ed.backRequested()
+            }
+            Rectangle { anchors.fill: parent; radius: 4
+                color: railHomeMa.containsMouse ? Ed.cHover : "transparent"
+                visible: railHomeMa.containsMouse }
+            Canvas {
+                anchors.centerIn: parent
+                width: 20; height: 20
+                property color iconColor: railHomeMa.containsMouse ? Ed.cText : Ed.cDim
+                onIconColorChanged: requestPaint()
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.reset()
+                    ctx.lineWidth = 1.6
+                    ctx.strokeStyle = iconColor
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+                    ctx.beginPath(); ctx.moveTo(2.6, 8.2); ctx.lineTo(10, 2.2); ctx.lineTo(17.4, 8.2); ctx.stroke()
+                    ctx.beginPath(); ctx.moveTo(4.6, 7.2); ctx.lineTo(4.6, 17.4); ctx.lineTo(15.4, 17.4); ctx.lineTo(15.4, 7.2); ctx.stroke()
+                    ctx.strokeRect(8.3, 11.8, 3.4, 5.6)
+                }
+            }
+            Rectangle {
+                visible: railHomeMa.containsMouse
+                z: 100
+                anchors.left: parent.right; anchors.leftMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                width: railHomeTip.implicitWidth + 14; height: 22; radius: 4
+                color: "#f0101012"; border.color: Ed.cLine2
+                Text { id: railHomeTip; anchors.centerIn: parent; text: "返回主界面"; color: Ed.cText; font.pixelSize: 11 }
+            }
+        }
+
+        // ── 素材 / 文本（在主页图标下方）──
         Column {
-            anchors.top: parent.top; anchors.topMargin: 10
-            width: parent.width; spacing: 6
+            anchors.top: parent.top; anchors.topMargin: lib.railHomeH + 4
+            width: parent.width; spacing: 4
             Repeater {
                 model: [{ icon: "image", name: "素材", tab: "media" }, { icon: "text", name: "文本", tab: "text" }]
-                // 每个类别是一个独立的项：里面放图标与文字，鼠标区域铺满整项
                 Item {
                     id: railTab
                     required property var modelData
-                    width: rail.width; height: 46
-                    Column {
-                        anchors.top: parent.top
-                        width: parent.width; spacing: 3
-                        ImageEdIcon { name: railTab.modelData.icon; size: 20; anchors.horizontalCenter: parent.horizontalCenter
-                            color: lib.railTab === railTab.modelData.tab ? Ed.cText : Ed.cDim }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter
-                            text: railTab.modelData.name
-                            color: lib.railTab === railTab.modelData.tab ? Ed.cText : Ed.cDim; font.pixelSize: 11 }
-                    }
+                    readonly property bool active: lib.railTab === railTab.modelData.tab
+                    width: rail.width; height: 40
+                    // 选中项左侧的竖条
+                    Rectangle { anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        width: 2; color: railTab.active ? Ed.cText : "transparent" }
+                    ImageEdIcon { name: railTab.modelData.icon; size: 20; anchors.centerIn: parent
+                        color: railTab.active ? Ed.cText : (railTabMa.containsMouse ? Ed.cText : Ed.cDim) }
                     MouseArea {
+                        id: railTabMa
                         anchors.fill: parent
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: lib.railTab = railTab.modelData.tab
                     }
+                    // 悬停提示（名称）
+                    Rectangle {
+                        visible: railTabMa.containsMouse && !railTab.active
+                        z: 100
+                        anchors.left: parent.right; anchors.leftMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: railTabTip.implicitWidth + 14; height: 22; radius: 4
+                        color: "#f0101012"; border.color: Ed.cLine2
+                        Text { id: railTabTip; anchors.centerIn: parent; text: railTab.modelData.name
+                            color: Ed.cText; font.pixelSize: 11 }
+                    }
                 }
+            }
+        }
+
+        // ── 底部：用户 ──
+        Item {
+            id: railUser
+            readonly property string userName: (typeof Rating !== "undefined")
+                                              ? String(Rating.currentUser || "").trim() : ""
+            readonly property bool loggedIn: userName.length > 0
+            readonly property bool highlight: false
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 8
+            width: rail.width; height: 40
+            Rectangle { anchors.fill: parent; radius: 4; color: railUserMa.containsMouse ? Ed.cHover : "transparent"
+                visible: railUserMa.containsMouse }
+            Canvas {
+                anchors.centerIn: parent
+                width: 20; height: 20
+                property color iconColor: railUserMa.containsMouse ? Ed.cText : (railUser.loggedIn ? Ed.cText : Ed.cDim)
+                onIconColorChanged: requestPaint()
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.reset()
+                    ctx.lineWidth = 1.6
+                    ctx.strokeStyle = iconColor
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+                    ctx.beginPath(); ctx.arc(10, 6.5, 3.6, 0, Math.PI * 2); ctx.stroke()
+                    ctx.beginPath(); ctx.arc(10, 21, 8.5, Math.PI * 1.17, Math.PI * 1.83); ctx.stroke()
+                }
+            }
+            MouseArea {
+                id: railUserMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: ed.accountRequested()
+            }
+            Rectangle {
+                visible: railUserMa.containsMouse
+                z: 100
+                anchors.left: parent.right; anchors.leftMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                width: railUserTip.implicitWidth + 14; height: 22; radius: 4
+                color: "#f0101012"; border.color: Ed.cLine2
+                Text { id: railUserTip; anchors.centerIn: parent
+                    text: railUser.loggedIn ? railUser.userName : "登录"
+                    color: Ed.cText; font.pixelSize: 11 }
             }
         }
     }
@@ -121,18 +230,19 @@ Item {
         visible: lib.railTab === "text"
         Text {
             id: textPaneTitle
-            anchors.top: parent.top; anchors.topMargin: 16
+            anchors.top: parent.top; anchors.topMargin: 20
             anchors.left: parent.left; anchors.leftMargin: 14
             text: "文本"; color: Ed.cText; font.pixelSize: 13; font.bold: true
         }
         Text {
+            id: textPaneHint
             anchors.top: textPaneTitle.bottom; anchors.topMargin: 6
             anchors.left: parent.left; anchors.leftMargin: 14; anchors.right: parent.right; anchors.rightMargin: 14
             text: "点击样式，在播放位置加一条文字；内容、字号、颜色和位置在右侧修改"
             color: Ed.cDim2; font.pixelSize: 11; wrapMode: Text.Wrap
         }
         Grid {
-            anchors.top: textPaneTitle.bottom; anchors.topMargin: 54
+            anchors.top: textPaneHint.bottom; anchors.topMargin: 14
             anchors.left: parent.left; anchors.leftMargin: 12; anchors.right: parent.right; anchors.rightMargin: 12
             columns: 2
             columnSpacing: 8; rowSpacing: 8
@@ -142,7 +252,7 @@ Item {
                     id: presetTile
                     required property var modelData
                     required property int index
-                    width: (textPane.width - rail.width - 32) / 2
+                    width: (textPane.width - 32) / 2
                     height: 74
                     radius: 6
                     color: presetMa.containsMouse ? Ed.cHover : Ed.cPanel2
@@ -178,13 +288,16 @@ Item {
     }
 
     // ── 顶部：导入、搜索、排序 ──
+    // 两行：第一行「导入 / 文件夹 / 搜索」，第二行「全部 / 图片 / 视频 / 查看方式 / 排序」。
+    // 只在素材页显示；文本页没有这些内容，文本的标题直接从顶部第一行的位置开始，
+    // 两页的顶部留白一致，切换素材 / 文本时内容不会上下跳动。
     Item {
         id: head
-        visible: lib.railTab === "media"
         anchors.left: rail.right; anchors.right: parent.right; anchors.top: parent.top
         height: 78
         Row {
             id: headRow
+            visible: lib.railTab === "media"
             anchors.top: parent.top; anchors.topMargin: 10
             anchors.left: parent.left; anchors.leftMargin: 10; anchors.right: parent.right; anchors.rightMargin: 10
             spacing: 6
@@ -225,11 +338,13 @@ Item {
                 }
             }
         }
-        // 筛选 + 排序
+        // 筛选 + 排序（只在素材页显示；文本页没有素材可筛选）
         Row {
+            visible: lib.railTab === "media"
             anchors.top: headRow.bottom; anchors.topMargin: 8
             anchors.left: parent.left; anchors.leftMargin: 6; anchors.right: parent.right; anchors.rightMargin: 6
             spacing: 2
+            // 素材 / 文本的切换在左侧栏；这一行只管素材的类型筛选
             ImageEdButton { text: "全部"; size: 24; checked: lib.filter === "all"
                 onClicked: lib.filter = "all" }
             ImageEdButton { text: "图片"; size: 24; checked: lib.filter === "image"

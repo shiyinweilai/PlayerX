@@ -3,7 +3,8 @@ import QtQuick.Controls
 import PlayerX 1.0
 
 // ═══════════════════════════════════════════════════════════════════════
-// 用户中心下拉菜单（右上角用户名按钮弹出，窄面板 200）
+// 用户中心下拉菜单（左下角用户图标弹出，窄面板 200，从图标上方弹出）
+//   剪辑页：从左侧栏右侧弹出（不遮挡栏里的图标）；其他页面：贴窗口左边缘
 //   · 头部：当前登录用户 / 服务器 / Token（url/token 各账号基本共用，
 //     仅展示当前选中账号的值；切换账号时同步为该账号存储的值）
 //   · 账户列表：只显示用户名；单击行直接切换账号，
@@ -19,10 +20,14 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 6
     width: 200
-    x: parent ? parent.width - width - 16 : 0
-    // 紧贴标题栏/菜单栏下方弹出（macOS 菜单栏 26px；Windows 自绘标题栏 32px）。
-    // macOS 原生菜单栏与窗口标题区有约 2px 融合，取 28 让面板顶端几乎贴住菜单文字底缘。
-    y: 28
+    // 从左下角弹出，面板底边与用户图标对齐。
+    // 剪辑页：左侧有一条 44 宽的左侧栏（主页 / 素材 / 文本 / 用户），面板从它的右侧弹出，
+    //         这样面板不会盖住栏里的图标，打开面板时仍能切换素材 / 文本。
+    // 其他页面：没有这条左侧栏，面板贴着窗口左边缘。
+    readonly property bool _inEditor: root ? root._editorShown : false
+    x: _inEditor ? 44 + 6 : 4
+    // 面板高度 = 内容高度 + 上下内边距（padding 6 × 2 = 12）；用户图标在窗口底部 8 像素之上、高 40
+    y: parent ? parent.height - (formMode !== "" ? formCol.implicitHeight : menuCol.implicitHeight) - 12 - 48 : 0
 
     // formMode："" = 菜单；"add" = 添加账号；"edit" = 修改资料
     property string formMode: ""

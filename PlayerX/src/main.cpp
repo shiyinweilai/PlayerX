@@ -70,8 +70,9 @@ extern "C" {
 void applyMacDarkAppearance();
 // 标题栏「右侧栏」切换按钮（macOS 原生标题栏 AppKit，挂在标题栏右侧）
 void installTitleBarSidebarButton(QQuickWindow* win, void* ctx, void(*fn)(void*));
-// 标题栏「个人中心」按钮（macOS 原生标题栏 AppKit，点击打开登录/个人信息）
-void installTitleBarProfileButton(QQuickWindow* win, void* ctx, void(*fn)(void*));
+// 标题栏「导出」按钮（macOS 原生标题栏 AppKit，只在图片剪辑界面显示；
+// 点击触发剪辑页的导出）。返回主界面的入口在剪辑页左侧栏的主页图标。
+void installTitleBarEditorButtons(QQuickWindow* win, void* ctx, void(*exportFn)(void*));
 // 登录菜单展开拦截：菜单栏「登录/评分人名」点击时在 menuWillOpen 阶段
 // 取消展开（永不出下拉）并回调此处，转而打开 QML 登录对话框。
 void installLoginMenuSuppressor(void* ctx, void(*fn)(void*));
@@ -90,6 +91,11 @@ static void openLoginDialogFromNative(void* ctx) {
 static void onTitleBarSidebarToggleFromNative(void* ctx) {
     QMetaObject::invokeMethod(static_cast<QObject*>(ctx),
                               "_onTitleBarSidebarToggle", Qt::QueuedConnection);
+}
+// 标题栏「导出」按钮点击回调：转发到 QML 根对象的 _onTitleBarEditorExport()
+static void onTitleBarEditorExportFromNative(void* ctx) {
+    QMetaObject::invokeMethod(static_cast<QObject*>(ctx),
+                              "_onTitleBarEditorExport", Qt::QueuedConnection);
 }
 #endif
 
@@ -370,10 +376,11 @@ int main(int argc, char* argv[]) {
     const QObjectList rootObjs = engine.rootObjects();
 
 #if defined(Q_OS_MACOS)
-    // 标题栏「个人中心」按钮（最左）+「右侧栏」切换按钮（最右）+ 登录菜单展开拦截。
+    // 标题栏「导出」按钮（仅图片剪辑界面显示，位于右侧栏按钮左边）+ 登录菜单展开拦截。
+    // 登录入口在主界面左侧导航栏底部（LeftNavBar.qml），标题栏不再放个人中心按钮。
     if (!rootObjs.isEmpty()) {
-        installTitleBarProfileButton(qobject_cast<QQuickWindow*>(rootObjs.first()),
-                                     rootObjs.first(), &openLoginDialogFromNative);
+        installTitleBarEditorButtons(qobject_cast<QQuickWindow*>(rootObjs.first()),
+                                     rootObjs.first(), &onTitleBarEditorExportFromNative);
         installTitleBarSidebarButton(qobject_cast<QQuickWindow*>(rootObjs.first()),
                                      rootObjs.first(), &onTitleBarSidebarToggleFromNative);
         installLoginMenuSuppressor(rootObjs.first(), &openLoginDialogFromNative);
@@ -385,9 +392,8 @@ int main(int argc, char* argv[]) {
         // 系统原生标题栏这条区域（QML 收不到该区域的鼠标事件）。
         installTitleBarBlankClickMonitor(qobject_cast<QQuickWindow*>(rootObjs.first()),
                                          rootObjs.first());
-        // 【补一次登录态同步】QML 的 Component.onCompleted 早于此处安装原生按钮，
-        // 那次调用因 g_profileBtn 为 nil 被丢弃；而 currentUser 是持久化值、
-        // 启动后不再变化，不会触发 currentUserChanged → 按钮会停在图标态。
+        // 【补一次状态同步】QML 的 Component.onCompleted 早于此处安装原生按钮，
+        // 那次调用因按钮尚未创建被丢弃；安装完成后再同步一次，按钮状态才正确。
         QMetaObject::invokeMethod(rootObjs.first(), "syncNoticeBar", Qt::QueuedConnection);
     }
 #endif

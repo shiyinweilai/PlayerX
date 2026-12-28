@@ -147,13 +147,24 @@ ApplicationWindow {
 
     // 标题栏公告（macOS 原生 overlay）显隐：仅播放对比 tab 可见。
     // 非 mac 平台 NoticeBar 为空操作桥，调用无副作用。
+    // 同时同步标题栏「导出」按钮：只在图片剪辑界面显示，
+    // 是否可用跟随时间线上有没有片段。
+    readonly property bool _editorShown: root.currentTab === "image"
+    readonly property bool _editorExportEnabled: _editorShown && imageViewComp.editorView.editing
+                                                  && imageViewComp.editorView.clips.length > 0
+    on_EditorShownChanged: root.syncNoticeBar()
+    on_EditorExportEnabledChanged: root.syncNoticeBar()
     function syncNoticeBar() {
         if (typeof NoticeBar === "undefined" || !NoticeBar) return
         NoticeBar.setVisible(root.currentTab === "play")
-        // 同步标题栏「个人中心」按钮：已登录显示评分人名字，未登录显示图标。
-        // Windows 侧由 AppMenuBar 直接绑定，此调用为空操作。
-        NoticeBar.setProfileUser(root._loggedIn
-                                 ? String(Rating.currentUser || "").trim() : "")
+        // Windows 侧没有这两个原生按钮（剪辑页顶栏自己显示），此调用为空操作。
+        NoticeBar.setEditorButtons(root._editorShown, root._editorExportEnabled)
+    }
+
+    // macOS 标题栏「导出」按钮：触发图片剪辑界面的导出（与剪辑页的导出按钮同一个入口）
+    function _onTitleBarEditorExport() {
+        if (!root._editorExportEnabled) return
+        imageViewComp.editorView.requestExport()
     }
 
 
@@ -201,12 +212,11 @@ ApplicationWindow {
     readonly property bool _loggedIn: (typeof Rating !== "undefined")
                                       && String(Rating.currentUser || "").trim().length > 0
 
-    // 登录态变化 → 同步 macOS 原生标题栏「个人中心」按钮（图标 ↔ 用户名）。
-    // 监听源属性 Rating.currentUserChanged：_loggedIn 是 readonly 计算属性，
-    // 自身变更信号不可靠，监听源最稳。
+    // 登录态变化：左侧导航栏底部的登录入口直接绑定 Rating.currentUser，会自动刷新
+    //（名字 ↔ 「登录」）。这里保留一个监听占位，便于以后需要时扩展。
     Connections {
         target: typeof Rating !== "undefined" ? Rating : null
-        function onCurrentUserChanged() { root.syncNoticeBar() }
+        function onCurrentUserChanged() {}
     }
 
     function _logout() {
@@ -3144,8 +3154,6 @@ Component {
         root: root
     }
 
-    
-
     // ══════════════ 首页（拆分至 HomeView.qml） ══════════════
     HomeView {
         id: homeStreamView
@@ -3192,6 +3200,8 @@ Component {
         anchors.bottom: parent.bottom
         visible: root.currentTab === "image"
         onBackToHome: root.currentTab = "home"
+        // 剪辑页左侧栏的用户图标：打开 / 关闭账号面板（面板从左下角弹出）
+        onAccountRequested: root._toggleLoginDialog()
         // 自由画布导出结果：在屏幕正中央弹出大号提示（右下角小浮层太不显眼，
         // 用户反馈"根本注意不到"）。成功显示文件名与导出尺寸，失败显示原因；
         // 提示整体为黑白配色。

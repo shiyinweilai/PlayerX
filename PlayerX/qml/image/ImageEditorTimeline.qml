@@ -303,7 +303,9 @@ Item {
             }
 
             // 播放位置指示线
+            // 层级要高于片段（拖动时 10）和文字条（8），这样白线始终压在缩略图上面，不会被遮挡
             Rectangle {
+                z: 30
                 x: tl.playheadX()
                 y: 0; width: 1; height: parent.height
                 color: "#ffffff"

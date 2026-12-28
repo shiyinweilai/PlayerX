@@ -11,6 +11,8 @@
 //     预览同步切换；拖动排序、拖两端裁剪、框选、分割、删除等
 //   · 文字  素材库的「文本」类别提供常用样式，文字排在时间线的文字轨道上，
 //           可以在预览里拖动位置，导出时按时间段叠加到成片里
+//   · 返回、导出：macOS 上放在系统标题栏（只在剪辑界面显示），界面自身不再有顶栏；
+//           Windows 没有这两个标题栏按钮，保留一行顶栏来放它们
 //
 // 时间线上的片段同时对应图片分析通道（最多前 9 个），所以空间视图里看到的就是
 // 时间线上的素材。每一步可撤销的操作都会自动保存，重新打开应用后恢复。
@@ -81,8 +83,14 @@ Item {
 
     // ── 界面布局 ──
     property bool analysisView: false      // 预览区显示「空间视图」
-    // 用户点了顶部栏的「返回」：由外层（图片模块 → 主界面）决定回到哪里
+    // 用户点了「返回」：由外层（图片模块 → 主界面）决定回到哪里
+    //（入口有两个：顶栏的返回按钮，或 macOS 系统标题栏的返回按钮）
     signal backRequested()
+    // 用户点了左侧栏底部的用户图标：由外层打开账号面板
+    signal accountRequested()
+    // 「返回」「导出」是否由系统标题栏提供（macOS 原生标题栏按钮）。
+    // 为 true 时顶栏不再显示这两个按钮；没有原生标题栏按钮的平台为 false，按钮留在顶栏
+    readonly property bool titleBarButtons: Qt.platform.os === "osx"
     property bool immersive: false         // 隐藏两侧面板与时间线，让预览区占满
     property real libWidth: 300
     property real inspWidth: 320
@@ -1119,14 +1127,34 @@ Item {
     // ══ 布局 ══
     Rectangle { anchors.fill: parent; color: Ed.cBg }
 
+    // 「导出」按当前视图分流，系统标题栏的导出按钮（macOS）与顶栏的导出按钮（Windows）共用这一个入口：
+    //   · 时间线视图：弹出导出对话框（视频 / GIF 成片）
+    //   · 空间视图（画布布局）：导出组合图片（按图层摆放与裁剪，原始分辨率）
+    //   · 空间视图（网格 / 横排 / 轮播 / auto 布局）：按当前排列拼图导出
+    function requestExport() {
+        if (!editing || clips.length === 0) return
+        if (!analysisView) { exportDialogOpen = true; return }
+        const h = host
+        if (!h) return
+        if (h.layoutMode === "canvas" && h.canvasItem) h.canvasItem._export()
+        else h._exportCompose()
+    }
+
     Rectangle {
         id: topBar
         anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-        height: 42; color: Ed.cPanel
+        // 「返回」「导出」由系统标题栏提供时（macOS），这一行没有必须显示的内容：
+        // 草稿名称、片段数、成片时长在右侧面板「草稿参数」里都有，所以整行收起、不占空间。
+        // 没有标题栏按钮的平台（Windows）保留这一行，用来放「返回」「导出」。
+        visible: !ed.titleBarButtons
+        height: ed.titleBarButtons ? 0 : 42
+        color: Ed.cPanel
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Ed.cLine }
-        // 返回主界面（剪辑是独立界面，进入后占满整个窗口）
+        // 返回主界面（剪辑是独立界面，进入后占满整个窗口）。
+        // 系统标题栏提供「返回」按钮的平台（macOS）不再在这里显示
         ImageEdButton {
             objectName: "btnBack"
+            visible: !ed.titleBarButtons
             anchors.left: parent.left; anchors.leftMargin: 10
             anchors.verticalCenter: parent.verticalCenter
             icon: "back"; text: "返回"; flat: false
@@ -1139,29 +1167,19 @@ Item {
             text: "图片剪辑"; color: Ed.cText; font.pixelSize: 14; font.bold: true }
         Text { anchors.centerIn: parent
             text: ed.draftName + (ed.clips.length > 0 ? "   ·   " + ed.clips.length + " 个片段   ·   " + Ed.durText(ed.totalDuration()) : "")
-            color: Ed.cDim; font.pixelSize: 12 }
+            color: Ed.cDim; font.pixelSize: 12
+            // 标题靠左、草稿信息居中：窗口较窄时两者会重叠，留出两侧的空位
+            width: Math.max(0, parent.width - 420)
+            elide: Text.ElideMiddle
+        }
         Row {
             anchors.right: parent.right; anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter; spacing: 8
-            ImageEdButton { objectName: "btnAnalysis"; text: "空间视图"; icon: "analysis"; flat: false
-                checked: ed.analysisView
-                onClicked: ed.analysisView = !ed.analysisView }
-            // 导出按钮按当前视图分流：
-            //   · 时间线视图：弹出导出对话框（视频 / GIF 成片）
-            //   · 空间视图（画布布局）：导出组合图片（按图层摆放与裁剪，原始分辨率）
-            //   · 空间视图（网格 / 横排 / 轮播 / auto 布局）：按当前排列拼图导出
-            ImageEdButton { objectName: "btnExport"; text: "导出"; icon: "export"; accent: true
+            // 没有系统标题栏按钮的平台：导出按钮保留在这里
+            ImageEdButton { objectName: "btnExport"; visible: !ed.titleBarButtons
+                text: "导出"; icon: "export"; accent: true
                 enabled: ed.editing && ed.clips.length > 0
-                onClicked: {
-                    if (!ed.analysisView) { ed.exportDialogOpen = true; return }
-                    const host = ed.host
-                    if (!host) return
-                    if (host.layoutMode === "canvas" && host.canvasItem) {
-                        host.canvasItem._export()
-                    } else {
-                        host._exportCompose()
-                    }
-                } }
+                onClicked: ed.requestExport() }
         }
     }
 

@@ -25,6 +25,8 @@ Item {
     signal switchTab(string tab)
     // 剪辑界面里点了「返回」：回到主界面
     signal backToHome()
+    // 剪辑页左侧栏的用户图标被点击：请求外层打开账号面板
+    signal accountRequested()
     // 自由画布导出结束：ok 是否成功、path 保存路径、message 可直接展示的文字、
     // sizeText 导出尺寸（如 "640 × 1706"）
     signal canvasExportFinished(bool ok, string path, string message, string sizeText)
@@ -325,6 +327,7 @@ Item {
             imageView.canvasExportFinished(ok, path, message, sizeText)
         }
         onBackRequested: imageView.backToHome()
+        onAccountRequested: imageView.accountRequested()
     }
 
     // 分析渲染区（时间线上有素材、预览区切到「空间视图」时显示）
