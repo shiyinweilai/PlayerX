@@ -11,6 +11,7 @@
 // 可以在画面上按住拖动来移动位置，滚轮 / 双指捏合缩放画面（画面连同裁剪框、手柄一起缩放，
 // 与空间视图一致）；拖画面边上的手柄（四条边与四个角）裁剪画面：画中画裁掉的部分完全透明、
 // 透出下层画面，主轨道裁掉的部分露出背景色，与导出结果一致。主轨道与画中画的行为一致。
+// 手柄拖出画面后裁剪值停在边缘，边线和手柄按橡皮筋曲线缓慢外移，松手回弹（见 applyDrag）。
 //
 // 预览显示的是「正在看的片段」：播放时是播放位置所在的片段；在时间线上单击选中一个片段时，
 // 播放位置会移到它（见 ImageEditorView 的 clickClip），所以预览和右侧面板始终对应同一个片段。
@@ -724,6 +725,22 @@ Item {
                     // 靠近中心时吸附，方便回到居中
                     if (Math.abs(px) < 0.01) px = 0
                     if (Math.abs(py) < 0.01) py = 0
+                    // 画面边缘与画布边缘对齐时吸附（8 像素内）。画面等比适配后居中，中心在
+                    // 「画布中心 + posX × 画布宽」处；画面半宽为 halfX 时，左边缘贴住画布左缘
+                    // 对应 posX = halfX - 0.5，右边缘贴住画布右缘对应 posX = 0.5 - halfX
+                    const c = ed.clips[dragTarget]
+                    if (c) {
+                        const r0 = pv.contentRect(c)
+                        const rot = ((Math.round(c.rotation || 0) % 360) + 360) % 360
+                        const s = c.scale || 1
+                        const halfX = (rot === 90 || rot === 270 ? r0.h : r0.w) * s / 2 / canvasItem.width
+                        const halfY = (rot === 90 || rot === 270 ? r0.w : r0.h) * s / 2 / canvasItem.height
+                        const snapX = 8 / canvasItem.width, snapY = 8 / canvasItem.height
+                        if (Math.abs(px - (halfX - 0.5)) <= snapX) px = halfX - 0.5
+                        if (Math.abs(px - (0.5 - halfX)) <= snapX) px = 0.5 - halfX
+                        if (Math.abs(py - (halfY - 0.5)) <= snapY) py = halfY - 0.5
+                        if (Math.abs(py - (0.5 - halfY)) <= snapY) py = 0.5 - halfY
+                    }
                     ed._setClip(dragTarget, { posX: Ed.clamp(px, -2, 2), posY: Ed.clamp(py, -2, 2) })
                 }
                 onReleased: { if (before) { pv._endAdjust(before); before = null } dragTarget = -1; adjusting = false }
@@ -792,16 +809,111 @@ Item {
                 }
                 readonly property color maskColor: ed.exportBg === "white" ? "#ffffff" : "#000000"
 
-                // 裁剪框的边线
+                // 手柄拖动的边界处理：
+                // · 界内 1:1 跟随；靠近画面边缘（或压到最小保留区）8 像素内吸附对齐
+                // · 拖出画面后裁剪值停在边界，手柄按橡皮筋曲线缓慢外移，松手回弹（见 overshoot）
+                function snapEdge(raw, min, max, dimPx) {
+                    const s = 8 / Math.max(1, dimPx)
+                    if (Math.abs(raw - min) <= s) return min
+                    if (Math.abs(raw - max) <= s) return max
+                    return Ed.clamp(raw, min, max)
+                }
+                // 画面放大超出画布时：裁剪框拖到画布边缘可吸附对齐。
+                // target 是裁剪框的某条边与画布对应边重合时的裁剪比例
+                function snapToCanvas(raw, side, r, max) {
+                    const s = 8 / Math.max(1, side === 0 || side === 2 ? r.width : r.height)
+                    let target = NaN
+                    if (side === 0)      target = -r.x / r.width                                   // 左边 → 画布左缘
+                    else if (side === 1) target = -r.y / r.height                                 // 上边 → 画布上缘
+                    else if (side === 2) target = (r.x + r.width - canvasItem.width) / r.width    // 右边 → 画布右缘
+                    else if (side === 3) target = (r.y + r.height - canvasItem.height) / r.height // 下边 → 画布下缘
+                    return (isFinite(target) && target >= 0 && target <= max && Math.abs(raw - target) <= s) ? target : raw
+                }
+                // 越界橡皮筋（与系统滚动回弹同一条曲线）：鼠标越界 overPx 像素时，手柄只外移
+                // (1 - 1/(overPx·c/dim + 1))·dim/2，越拖越慢、最多外移 dim/2，四个方向手感一致。
+                // dim 是画面在该方向的像素尺寸；负值表示向内侧压缩
+                function overshoot(overPx, dim) {
+                    if (!(dim > 0) || !isFinite(overPx)) return 0
+                    const a = Math.abs(overPx)
+                    if (a < 0.5) return 0
+                    const v = (1 - 1 / (a * 0.55 / dim + 1)) * dim / 2
+                    return overPx > 0 ? v : -v
+                }
+
+                // 越界拖拽时裁剪框与手柄的橡皮筋偏移（裁剪值仍留在合法范围内）；正值向外、负值向内
+                property real overLeft: 0
+                property real overRight: 0
+                property real overTop: 0
+                property real overBottom: 0
+                function resetRubber() { overLeft = 0; overRight = 0; overTop = 0; overBottom = 0 }
+                // 松手后回弹到边界
+                function releaseRubber() { springBack.restart() }
+                // 一次拖动：h 是被拖动的手柄（atLeft / atTop / atRight / atBottom 标明它控制哪几条边），
+                // p 是鼠标在画布上的位置，startCrop 是按下时的裁剪框（屏幕方向）。
+                // 界内按鼠标位置更新裁剪值；鼠标越过边界后裁剪值停在边界，对应的边按橡皮筋外移
+                function applyDrag(h, p, startCrop) {
+                    const c = cropFrame.c
+                    const r = pv.activeShownRect
+                    if (!c || !(r.width > 1) || !(r.height > 1) || !isFinite(p.x) || !isFinite(p.y)) return
+                    // 鼠标相对画面范围的位置（比例；拖出画面时小于 0 或大于 1）
+                    const fx = (p.x - r.x) / r.width, fy = (p.y - r.y) / r.height
+                    let l = startCrop.cropL, t = startCrop.cropT, rr = startCrop.cropR, b = startCrop.cropB
+                    const room = 1 - Ed.cropMinKeep
+                    resetRubber()
+                    if (h.atLeft) {
+                        const hi = room - t - rr - b
+                        l = snapEdge(snapToCanvas(fx, 0, r, hi), 0, hi, r.width)
+                        // 鼠标在裁剪框左边之外 → 向外橡皮筋；已压到最小保留区还继续向右拖 → 向内压缩
+                        let over = (l - fx) * r.width
+                        if (over < 0 && l < hi - 1e-6) over = 0
+                        overLeft = overshoot(over, r.width)
+                    }
+                    if (h.atTop) {
+                        const hi = room - l - rr - b
+                        t = snapEdge(snapToCanvas(fy, 1, r, hi), 0, hi, r.height)
+                        let over = (t - fy) * r.height
+                        if (over < 0 && t < hi - 1e-6) over = 0
+                        overTop = overshoot(over, r.height)
+                    }
+                    if (h.atRight) {
+                        const hi = room - l - t - b
+                        rr = snapEdge(snapToCanvas(1 - fx, 2, r, hi), 0, hi, r.width)
+                        let over = (fx - (1 - rr)) * r.width
+                        if (over < 0 && rr < hi - 1e-6) over = 0
+                        overRight = overshoot(over, r.width)
+                    }
+                    if (h.atBottom) {
+                        const hi = room - l - t - rr
+                        b = snapEdge(snapToCanvas(1 - fy, 3, r, hi), 0, hi, r.height)
+                        let over = (fy - (1 - b)) * r.height
+                        if (over < 0 && b < hi - 1e-6) over = 0
+                        overBottom = overshoot(over, r.height)
+                    }
+                    // 换算回画面自身的方向，收进合法范围后记到片段上
+                    const own = Ed.cropFromScreen({ cropL: l, cropT: t, cropR: rr, cropB: b },
+                                                   c.rotation, c.flipH, c.flipV)
+                    ed._setClip(pv.activeClip, Ed.clampCrop(own.cropL, own.cropT, own.cropR, own.cropB))
+                }
+                ParallelAnimation {
+                    id: springBack
+                    NumberAnimation { target: cropFrame; property: "overLeft";   to: 0; duration: 220; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: cropFrame; property: "overRight";  to: 0; duration: 220; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: cropFrame; property: "overTop";    to: 0; duration: 220; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: cropFrame; property: "overBottom"; to: 0; duration: 220; easing.type: Easing.OutCubic }
+                }
+
+                // 裁剪框的边线：白色细线；越界拖动时随橡皮筋向外延伸（与参考图一致）
                 Rectangle {
                     objectName: "pvCropBorder"
                     visible: pv.activeAdjustable
-                    x: cropFrame.cropRect.x; y: cropFrame.cropRect.y
-                    width: cropFrame.cropRect.width; height: cropFrame.cropRect.height
+                    x: cropFrame.cropRect.x - cropFrame.overLeft
+                    y: cropFrame.cropRect.y - cropFrame.overTop
+                    width: Math.max(1, cropFrame.cropRect.width + cropFrame.overLeft + cropFrame.overRight)
+                    height: Math.max(1, cropFrame.cropRect.height + cropFrame.overTop + cropFrame.overBottom)
                     color: "transparent"
-                    border.color: Ed.cSel; border.width: 1
+                    border.color: "#ffffff"; border.width: 1
                 }
-                // 手柄：四条边上各一个（单边裁剪），四个角各一个（同时裁两条边）
+                // 手柄：四角圆形、四边中间短胶囊（与参考图一致）；显示位置允许超出画布
                 Repeater {
                     objectName: "pvCropHandles"
                     model: pv.activeAdjustable ? 8 : 0
@@ -816,16 +928,18 @@ Item {
                         readonly property bool atRight: index === 2 || index === 5 || index === 6
                         readonly property bool atBottom: index === 3 || index === 6 || index === 7
                         readonly property rect k: cropFrame.cropRect
-                        readonly property real hw: (index === 0 || index === 2) ? 8 : 14
-                        readonly property real hh: (index === 1 || index === 3) ? 8 : 14
+                        // 四角圆形 12×12；四边中间短胶囊 20×6 / 6×20
+                        readonly property real hw: isEdge ? (index === 0 || index === 2 ? 6 : 20) : 12
+                        readonly property real hh: isEdge ? (index === 1 || index === 3 ? 6 : 20) : 12
                         readonly property real cx: atLeft ? k.x : (atRight ? k.x + k.width : k.x + k.width / 2)
                         readonly property real cy: atTop ? k.y : (atBottom ? k.y + k.height : k.y + k.height / 2)
-                        // 画面放大或旋转后可能超出画布，手柄显示限制在画布内（拖动计算不依赖显示位置）
-                        x: Ed.clamp(cx, 2, Math.max(2, canvasItem.width - 2)) - hw / 2
-                        y: Ed.clamp(cy, 2, Math.max(2, canvasItem.height - 2)) - hh / 2
+                        readonly property real ox: atLeft ? -cropFrame.overLeft : (atRight ? cropFrame.overRight : 0)
+                        readonly property real oy: atTop ? -cropFrame.overTop : (atBottom ? cropFrame.overBottom : 0)
+                        x: cx + ox - hw / 2
+                        y: cy + oy - hh / 2
                         width: hw; height: hh
-                        radius: 2
-                        color: hMa.containsMouse || hMa.pressed ? "#ffffff" : "#e2e2e6"
+                        radius: isEdge ? 3 : hw / 2
+                        color: hMa.containsMouse || hMa.pressed ? "#ffffff" : "#e8e8ec"
                         border.color: "#66000000"; border.width: 1
                         MouseArea {
                             id: hMa; anchors.fill: parent
@@ -837,31 +951,22 @@ Item {
                             property var startCrop: null
                             onPressed: (m) => {
                                 if (cropFrame.c === null) return
+                                springBack.stop()
                                 before = ed._snap()
                                 startCrop = Ed.cropOnScreen(cropFrame.c)
+                                cropFrame.resetRubber()
                                 m.accept()
                             }
                             onPositionChanged: (m) => {
                                 if (!pressed || cropFrame.c === null || startCrop === null) return
-                                const p = hMa.mapToItem(canvasItem, m.x, m.y)
-                                const r = pv.activeShownRect
-                                if (!(r.width > 1) || !(r.height > 1) || !isFinite(p.x) || !isFinite(p.y)) return
-                                const fx = (p.x - r.x) / r.width, fy = (p.y - r.y) / r.height
-                                let l = startCrop.cropL, t = startCrop.cropT, rr = startCrop.cropR, b = startCrop.cropB
-                                const room = 1 - Ed.cropMinKeep
-                                if (handle.atLeft)   l = Ed.clamp(fx, 0, room - t - rr - b)
-                                if (handle.atTop)    t = Ed.clamp(fy, 0, room - l - rr - b)
-                                if (handle.atRight)  rr = Ed.clamp(1 - fx, 0, room - l - t - b)
-                                if (handle.atBottom) b = Ed.clamp(1 - fy, 0, room - l - t - rr)
-                                const own = Ed.cropFromScreen({ cropL: l, cropT: t, cropR: rr, cropB: b },
-                                                               cropFrame.c.rotation, cropFrame.c.flipH, cropFrame.c.flipV)
-                                ed._setClip(pv.activeClip, Ed.clampCrop(own.cropL, own.cropT, own.cropR, own.cropB))
+                                cropFrame.applyDrag(handle, hMa.mapToItem(canvasItem, m.x, m.y), startCrop)
                             }
                             onReleased: {
+                                cropFrame.releaseRubber()
                                 if (before) { pv._endAdjust(before); before = null }
                                 startCrop = null
                             }
-                            onCanceled: { if (before) { pv._endAdjust(before); before = null }; startCrop = null }
+                            onCanceled: { cropFrame.resetRubber(); if (before) { pv._endAdjust(before); before = null }; startCrop = null }
                         }
                     }
                 }
