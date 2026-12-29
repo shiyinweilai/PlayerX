@@ -476,6 +476,8 @@ Item {
                 property bool dragging: false
                 property real pressX: 0
                 property real pressY: 0
+                // 不让列表的滚动抢走鼠标，否则往下拖动一开始就会被取消（与网格视图相同）
+                preventStealing: true
                 onPressed: (m) => {
                     const p = rowMa.mapToItem(ed, m.x, m.y)
                     pressX = p.x; pressY = p.y
@@ -668,6 +670,9 @@ Item {
                 hoverEnabled: true
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 cursorShape: Qt.PointingHandCursor
+                // 不让素材列表的滚动抢走鼠标：素材库在时间线上方，把素材拖向时间线必然要往下拖，
+                // 一开始拖动就会被滚动取消，素材加不到时间线上。列表仍然可以用触控板、滚轮滚动
+                preventStealing: true
                 property bool dragging: false
                 property real pressX: 0
                 property real pressY: 0

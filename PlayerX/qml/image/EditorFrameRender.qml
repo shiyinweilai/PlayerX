@@ -21,7 +21,7 @@ Item {
     property var pendingDone: null
     // 这一刻显示的片段（主轨道上没有片段时为 null）
     property var currentClip: null
-    // 这一刻显示的上层轨道片段（在 ed.clips 里的序号，按层级从低到高），
+    // 这一刻显示的画中画片段（主轨道之外的片段，在 ed.clips 里的序号，按加入时间线的先后排列），
     // 以及它们各自要显示的画面（图片 = 解码好的原图，视频 = 取到的帧，还没有时为 undefined）
     property var overlays: []
     property var overlayPics: []
@@ -32,7 +32,7 @@ Item {
     property real exportPlayhead: 0
 
     // 把播放位置 playhead 处的画面渲染成图片，保存到下载文件夹；结束后调用 done(ok, path)。
-    // overlays 为这一刻显示的上层轨道片段（在 ed.clips 里的序号，按层级从低到高）
+    // overlays 为这一刻显示的画中画片段（在 ed.clips 里的序号，按加入时间线的先后排列）
     function setup(c, playhead, ovs, done) {
         pendingDone = done
         currentClip = c
@@ -191,41 +191,45 @@ Item {
         }
     }
 
-    // 这一刻显示的上层轨道片段：按层级从低到高叠在主轨道画面上方、文字下方。
-    // 几何规则与主轨道画面相同（等比适配、缩放、位置偏移；旋转、翻转作用于整个方框）
+    // 这一刻显示的一个画中画片段（主轨道之外的片段）的画面。几何规则与主轨道画面相同
+    //（等比适配、缩放、位置偏移；旋转、翻转作用于整个方框）
+    component OverlayPic: Item {
+        id: opic
+        required property int index        // 在 fr.overlays 里的序号
+        readonly property var oc: ed.clips[fr.overlays[index]] || null
+        readonly property var img: fr.overlayPics[index]
+        visible: oc !== null && img !== undefined
+        // 后加入时间线的片段盖在先加入的上面（与导出的叠放顺序一致）；轨道的上下不参与
+        z: oc ? ed.seqOf(oc) : 0
+        readonly property rect fitR: {
+            const c = oc
+            if (!c || !(c.width > 0) || !(c.height > 0)) return Qt.rect(0, 0, fr.width, fr.height)
+            const f = Ed.fitSize(c.width, c.height, fr.width, fr.height)
+            return Qt.rect((fr.width - f.w) / 2, (fr.height - f.h) / 2, f.w, f.h)
+        }
+        readonly property real s: oc ? oc.scale : 1
+        x: fitR.x + (fitR.width - width) / 2 + (oc ? oc.posX * fr.width : 0)
+        y: fitR.y + (fitR.height - height) / 2 + (oc ? oc.posY * fr.height : 0)
+        width: Math.max(1, fitR.width * s); height: Math.max(1, fitR.height * s)
+        transform: Scale {
+            xScale: opic.oc && opic.oc.flipH === true ? -1 : 1
+            yScale: opic.oc && opic.oc.flipV === true ? -1 : 1
+            origin.x: opic.width / 2; origin.y: opic.height / 2
+        }
+        ImageDisplayItem {
+            id: opicDisplay
+            anchors.fill: parent
+            rotation: opic.oc ? opic.oc.rotation : 0
+            fillBox: true; contentW: width; contentH: height
+            property var img: opic.img
+            onImgChanged: if (img !== undefined) image = img
+            Component.onCompleted: if (img !== undefined) image = img
+        }
+    }
+    // 画中画片段（主轨道之外的片段）：按加入时间线的先后叠在主轨道画面上方、文字下方
     Repeater {
         model: fr.overlays.length
-        Item {
-            id: opic
-            required property int index
-            readonly property var oc: ed.clips[fr.overlays[index]] || null
-            readonly property var img: fr.overlayPics[index]
-            visible: oc !== null && img !== undefined
-            readonly property rect fitR: {
-                const c = oc
-                if (!c || !(c.width > 0) || !(c.height > 0)) return Qt.rect(0, 0, fr.width, fr.height)
-                const f = Ed.fitSize(c.width, c.height, fr.width, fr.height)
-                return Qt.rect((fr.width - f.w) / 2, (fr.height - f.h) / 2, f.w, f.h)
-            }
-            readonly property real s: oc ? oc.scale : 1
-            x: fitR.x + (fitR.width - width) / 2 + (oc ? oc.posX * fr.width : 0)
-            y: fitR.y + (fitR.height - height) / 2 + (oc ? oc.posY * fr.height : 0)
-            width: Math.max(1, fitR.width * s); height: Math.max(1, fitR.height * s)
-            transform: Scale {
-                xScale: opic.oc && opic.oc.flipH === true ? -1 : 1
-                yScale: opic.oc && opic.oc.flipV === true ? -1 : 1
-                origin.x: opic.width / 2; origin.y: opic.height / 2
-            }
-            ImageDisplayItem {
-                id: opicDisplay
-                anchors.fill: parent
-                rotation: opic.oc ? opic.oc.rotation : 0
-                fillBox: true; contentW: width; contentH: height
-                property var img: opic.img
-                onImgChanged: if (img !== undefined) image = img
-                Component.onCompleted: if (img !== undefined) image = img
-            }
-        }
+        OverlayPic { required property int index }
     }
 
     // 这一刻显示的文字

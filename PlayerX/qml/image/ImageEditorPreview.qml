@@ -153,6 +153,74 @@ Item {
                            r.width * (1 - k.cropL - k.cropR), r.height * (1 - k.cropT - k.cropB))
         }
     }
+    // 主轨道之外的一个片段在预览里的图层。每个片段固定一个图层（不随播放位置重建），
+    // 只在它的时间范围内显示；视频片段按当前时刻取帧：暂停时拖动播放位置立即刷新，播放中定时刷新
+    component OverlayLayer: Item {
+        id: ovLayer
+        required property int clipIndex     // 片段在 ed.clips 里的序号
+        readonly property var clip: ed.clips[clipIndex] || null
+        // 这一刻是否显示：在主轨道之外的轨道上，并且播放位置在它的时间范围内
+        readonly property bool active: {
+            const c = ovLayer.clip
+            if (!c || !ed.isOverlay(c)) return false
+            const s = ed.clipStart(clipIndex)
+            return ed.playhead >= s - 0.0005 && ed.playhead < s + ed.displayDur(c) - 0.0005
+        }
+        x: 0; y: 0
+        width: canvasItem.width; height: canvasItem.height
+        visible: active
+        // 后加入时间线的片段盖在先加入的上面（与导出的叠放顺序一致）；轨道的上下不参与
+        z: clip ? ed.seqOf(clip) : 0
+        // 视频片段当前时刻的画面
+        property var frame: undefined
+        // 这个片段在源视频里对应的时刻（播放位置减去片段起点）
+        readonly property real localTime: clip
+            ? (clip.tin || 0) + (ed.playhead - ed.clipStart(clipIndex)) * (clip.speed || 1) : 0
+        readonly property string reqKey: "ov" + clipIndex
+        function request() {
+            if (!active || !clip || !clip.isVideo || canvasItem.width < 4) return
+            const r = pv.frameSize(clip)
+            ed.mediaEngine.requestOverlayFrame(reqKey, clip.path,
+                Math.min(clip.tout - 0.05, localTime), Math.round(r.w * pv.dpr), Math.round(r.h * pv.dpr))
+        }
+        Connections {
+            target: ed.mediaEngine
+            function onOverlayFrameReady(key, image) {
+                if (key === ovLayer.reqKey) ovLayer.frame = image
+            }
+        }
+        Component.onCompleted: request()
+        onActiveChanged: if (active && !ed.playing) request()
+        onLocalTimeChanged: if (active && !ed.playing) request()
+        Timer {
+            // 播放中每秒刷新约 6 次（每次都要启动一次取帧，不宜太频繁）
+            interval: 160; repeat: true
+            running: ovLayer.active && ed.playing && ovLayer.clip !== null && ovLayer.clip.isVideo
+            onTriggered: ovLayer.request()
+        }
+        OverlayPicture {
+            id: pic
+            c: ovLayer.clip
+            picture: ovLayer.frame
+            selected: ed.selection.length === 1 && ed.selected === ovLayer.clipIndex
+        }
+        // 裁剪框之外的四块遮罩（背景色）：0 = 上方，1 = 下方，2 = 左侧，3 = 右侧。
+        // 放在画面的上方、按画布坐标摆放，不受画面翻转的影响
+        Repeater {
+            model: ovLayer.clip && Ed.isCropped(ovLayer.clip) ? 4 : 0
+            Rectangle {
+                required property int index
+                readonly property rect r: pic.shownRect
+                readonly property rect k: pic.cropRect
+                color: ed.exportBg === "white" ? "#ffffff" : "#000000"
+                x: index === 3 ? k.x + k.width : r.x
+                y: index === 0 ? r.y : (index === 1 ? k.y + k.height : k.y)
+                width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
+                height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
+                visible: width > 0 && height > 0
+            }
+        }
+    }
     function updateFrame() {
         if (ed.playing || ed.analysisView || ed.frameExportBusy) return
         const c = pv.cur
@@ -347,6 +415,38 @@ Item {
             // 取景外框（画布范围）
             Rectangle { anchors.fill: parent; color: "transparent"; border.color: Ed.cLine2; border.width: 1 }
 
+            // 主轨道画面的四块裁剪遮罩：盖住裁剪框之外、画面范围之内的部分。裁剪在任何时候都生效：
+            // 不管片段是否被选中、是否正在播放，看到的都是裁剪后的画面，与导出结果一致。
+            // 遮罩放在主轨道画面的上面、画中画图层的下面，所以不会盖住主轨道之外的片段
+            Repeater {
+                objectName: "pvCropMasks"
+                model: cropFrame.cropped ? 4 : 0
+                Rectangle {
+                    required property int index
+                    readonly property rect r: pv.shownRect
+                    readonly property rect k: cropFrame.cropRect
+                    color: cropFrame.maskColor
+                    // 0 = 上方，1 = 下方：横跨整个画面宽度；2 = 左侧，3 = 右侧：从裁剪框的边到画面的边
+                    x: index === 3 ? k.x + k.width : r.x
+                    y: index === 0 ? r.y : (index === 1 ? k.y + k.height : k.y)
+                    width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
+                    height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
+                    visible: width > 0 && height > 0
+                }
+            }
+
+            // 主轨道之外的片段（画中画）：都叠在主轨道画面上方、文字下方，
+            // 按加入时间线的先后叠放，后加入的在上面（与导出的叠放顺序一致）
+            Item {
+                objectName: "pvOverlayStack"
+                anchors.fill: parent
+                visible: !ed.analysisView
+                Repeater {
+                    model: ed.clips.length
+                    OverlayLayer { required property int index; clipIndex: index }
+                }
+            }
+
             // 时间线为空时的引导
             Text {
                 visible: ed.clips.length === 0 && !ed.analysisView
@@ -358,70 +458,6 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 width: Math.min(parent.width - 40, implicitWidth)
                 wrapMode: Text.Wrap
-            }
-
-            // 上层轨道（画中画）的片段：叠在主轨道画面上方、文字下方，只在它的时间范围内显示。
-            // 层级低的先画、层级高的盖在上面（与导出的叠放顺序一致）
-            Repeater {
-                model: ed.analysisView ? [] : ed.overlaysAt(ed.playhead)
-                Item {
-                    id: ovLayer
-                    x: 0; y: 0
-                    width: canvasItem.width; height: canvasItem.height
-                    required property int clipIndex
-                    readonly property var clip: ed.clips[clipIndex] || null
-                    visible: clip !== null
-                    // 视频片段当前时刻的画面；图片片段直接用分析通道里解码好的原图
-                    property var frame: undefined
-                    // 这个片段在源视频里对应的时刻（播放位置减去片段起点）
-                    readonly property real localTime: clip
-                        ? (clip.tin || 0) + (ed.playhead - ed.clipStart(clipIndex)) * (clip.speed || 1) : 0
-                    readonly property string reqKey: "ov" + clipIndex
-                    function request() {
-                        if (!clip || !clip.isVideo || canvasItem.width < 4) return
-                        const r = pv.frameSize(clip)
-                        ed.mediaEngine.requestOverlayFrame(ovLayer.reqKey, clip.path,
-                            Math.min(clip.tout - 0.05, ovLayer.localTime),
-                            Math.round(r.w * pv.dpr), Math.round(r.h * pv.dpr))
-                    }
-                    Connections {
-                        target: ed.mediaEngine
-                        function onOverlayFrameReady(key, image) {
-                            if (key === ovLayer.reqKey) ovLayer.frame = image
-                        }
-                    }
-                    Component.onCompleted: request()
-                    // 暂停时拖动播放位置立即刷新；播放中由下面的定时器以较低频率刷新
-                    onLocalTimeChanged: if (!ed.playing) request()
-                    Timer {
-                        // 播放中每秒刷新约 6 次（每次都要启动一次取帧，不宜太频繁）
-                        interval: 160; repeat: true
-                        running: ed.playing && ovLayer.clip !== null && ovLayer.clip.isVideo && ovLayer.visible
-                        onTriggered: ovLayer.request()
-                    }
-                    OverlayPicture {
-                        id: pic
-                        c: ovLayer.clip
-                        picture: ovLayer.frame
-                        selected: ed.selection.length === 1 && ed.selected === ovLayer.clipIndex
-                    }
-                    // 裁剪框之外的四块遮罩（背景色）：0 = 上方，1 = 下方，2 = 左侧，3 = 右侧。
-                    // 放在画面的上方、按画布坐标摆放，不受画面翻转的影响
-                    Repeater {
-                        model: ovLayer.clip && Ed.isCropped(ovLayer.clip) ? 4 : 0
-                        Rectangle {
-                            required property int index
-                            readonly property rect r: pic.shownRect
-                            readonly property rect k: pic.cropRect
-                            color: ed.exportBg === "white" ? "#ffffff" : "#000000"
-                            x: index === 3 ? k.x + k.width : r.x
-                            y: index === 0 ? r.y : (index === 1 ? k.y + k.height : k.y)
-                            width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
-                            height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
-                            visible: width > 0 && height > 0
-                        }
-                    }
-                }
             }
 
             // 文字：叠加在画面上方，只在它的时间范围内显示
@@ -578,26 +614,8 @@ Item {
                 readonly property bool cropped: pv.cur !== null && Ed.isCropped(pv.cur)
                 // 背景色：与画布一致
                 readonly property color maskColor: ed.exportBg === "white" ? "#ffffff" : "#000000"
+                // 四块遮罩声明在主轨道画面的后面、画中画图层的前面（见「取景外框」之后），这里只有边线和手柄
 
-                // 四块遮罩：盖住裁剪框之外、画面范围之内的部分。裁剪在任何时候都生效：
-                // 不管片段是否被选中、是否正在播放，看到的都是裁剪后的画面，与导出结果一致
-                Repeater {
-                    objectName: "pvCropMasks"
-                    model: cropFrame.cropped ? 4 : 0
-                    Rectangle {
-                        required property int index
-                        readonly property rect r: pv.shownRect
-                        readonly property rect k: cropFrame.cropRect
-                        color: cropFrame.maskColor
-                        // 0 = 上方，1 = 下方，2 = 左侧，3 = 右侧
-                        // 0 = 上方，1 = 下方：横跨整个画面宽度；2 = 左侧，3 = 右侧：从裁剪框的边到画面的边
-                        x: index === 3 ? k.x + k.width : r.x
-                        y: index === 0 ? r.y : (index === 1 ? k.y + k.height : k.y)
-                        width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
-                        height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
-                        visible: width > 0 && height > 0
-                    }
-                }
                 // 裁剪框的边线
                 Rectangle {
                     objectName: "pvCropBorder"

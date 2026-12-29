@@ -7,11 +7,14 @@
 //   · 点击片段 → 选中（按住 Ctrl / Shift 多选），暂停播放，播放位置对齐到片段的左端，
 //     预览同步切换到这个片段；按住片段左右拖动 → 调整顺序，其余片段自动让位，
 //     靠近片段边界或播放位置时吸附，松开后播放位置跟随被移动的片段
-//   · 按住片段向上拖 → 放到上层轨道（画中画）：主轨道上方每一层就是一条上层轨道，
-//     上层片段有自己的起点、可以与其它片段重叠，显示时盖在下面的轨道上；拖回主轨道一行则放回主轨道
+//   · 按住片段上下拖动可以换轨道：向上拖 → 放到主轨道上方的层，向下拖 → 放到主轨道下方的层，
+//     拖回主轨道一行则放回主轨道。主轨道之外的片段是画中画，有自己的起点、可以与其它片段重叠，
+//     都显示在主轨道画面上面，彼此按加入时间线的先后叠放（后加入的在上面）；
+//     轨道在主轨道上方还是下方只决定片段在时间线里的位置
 //   · 拖片段两端 → 裁剪：视频裁掉开头或结尾，图片调整显示时长；后面的片段自动跟上
 //   · 把素材库里的素材拖进来 → 拖到主轨道一行：按插入位置的提示线加入时间线；
-//     拖到主轨道上方：放到对应的上层轨道，拖到最上面一行之上则新建一层
+//     拖到主轨道上方或下方：放到对应的一层，拖到所有层的上面 / 下面则新建一层。
+//     这个位置上已经有片段时自动改放到新的一层，让它们各自占一层
 //   · 工具栏右侧调整时间线缩放；按住 Ctrl 滚动滚轮也可以缩放
 //
 // 工具栏与空间视图共用：预览区切到空间视图且布局为画布时，左侧片段工具
@@ -28,58 +31,74 @@ Item {
     readonly property real rulerH: 26        // 刻度高度
     readonly property real trackH: 58        // 主轨道片段的高度
     readonly property real textTrackH: 26
-    // 上层轨道（画中画）：叠在主轨道上方，第 1 层紧贴主轨道，层数越大越靠上、显示时盖在下面各层的上面。
-    // 主轨道上方始终留出一段空间，素材或片段拖到这里就会新建一层（最多 maxLanes 层）
+    readonly property real laneGap: 9       // 轨道之间的间距
+    readonly property real topGap: 26       // 主轨道上方留出的空间：素材或片段拖到这里会新建最上面一层
+    // 主轨道之外的轨道（画中画）：上方第 1 层紧贴主轨道上方，数字越大越靠上；
+    // 下方第 1 层（track = -1）紧贴主轨道下方，数字越大越靠下。
+    // 各层上的片段都显示在主轨道画面上面，彼此按加入时间线的先后叠放（后加入的在上面），
+    // 轨道在主轨道上方还是下方不决定叠放顺序。
+    // 把素材拖到最上面一行之上会新建最上面一层，拖到文字轨道或更下方会新建最下面一层。上下各最多 maxLanes 层
     readonly property int maxLanes: 6
-    // 显示用的层数：拖动过程中如果指向新的一层，这一层也先显示出来（其余各层相应下移）
+    // 落点标记：不在时间线上
+    readonly property int dropNone: -99
+    // 显示用的层数：拖动过程中如果指向新的一层，这一层也先显示出来（其余各层相应让位）
     readonly property int lanes: Math.max(ed.laneCount,
                                           moving && (moving.track || 0) > 0 ? moving.track : 0,
-                                          dropLane === 0 ? ed.laneCount + 1 : 0)
-    readonly property real topGap: 26
+                                          dropLane > ed.laneCount ? dropLane : 0)
+    readonly property int belowLanes: Math.max(ed.belowCount,
+                                               moving && (moving.track || 0) < 0 ? -(moving.track || 0) : 0,
+                                               dropLane < 0 && dropLane !== dropNone && -dropLane > ed.belowCount
+                                                   ? -dropLane : 0)
+    readonly property real laneCount: lanes + belowLanes
     // 每一层的高度：正常与主轨道相同；层数多、面板放不下时逐层压扁，保证都在面板内
-    readonly property real laneH: lanes > 0
-        ? Math.max(30, Math.min(trackH + 9,
-                                (flick.height - rulerH - topGap - trackH - 9 - textTrackH - 10 - 28) / lanes))
-        : trackH + 9
-    // 主轨道（片段）与文字轨道：与常见剪辑软件一致，文字轨道在主轨道下方
+    readonly property real laneH: laneCount > 0
+        ? Math.max(30, Math.min(trackH + laneGap,
+                                (flick.height - rulerH - topGap - trackH - laneGap - textTrackH - 10 - 28) / laneCount))
+        : trackH + laneGap
+    // 主轨道的位置：上方的各层在它上面，下方的各层和文字轨道在它下面
     readonly property real trackY: rulerH + topGap + lanes * laneH
-    readonly property real textTrackY: trackY + trackH + 9
-    // 第 k 层上层轨道的纵坐标，以及层内片段的高度
-    function laneY(k) { return rulerH + topGap + (lanes - k) * laneH }
-    readonly property real laneClipH: laneH - 9
+    readonly property real belowY: trackY + trackH + laneGap
+    readonly property real textTrackY: belowY + belowLanes * laneH
+    // 第 k 层轨道的纵坐标（k 大于 0 是上方的层，小于 0 是下方的层），以及层内片段的高度
+    function laneY(k) { return k > 0 ? rulerH + topGap + (lanes - k) * laneH : belowY + (-k - 1) * laneH }
+    readonly property real laneClipH: laneH - laneGap
     // 面板放不下所有轨道时自动加高时间线（到上限为止）
-    onLanesChanged: {
-        const need = flick.y + rulerH + topGap + lanes * (trackH + 9) + trackH + 9 + textTrackH + 10 + 36 + 8
+    onLaneCountChanged: {
+        const need = flick.y + rulerH + topGap + lanes * (trackH + laneGap) + trackH + laneGap
+                     + belowLanes * (trackH + laneGap) + textTrackH + 10 + 36 + 8
         const limit = Math.min(460, Math.max(150, ed.height - 330))
         if (need > ed.timelineHeight && ed.timelineHeight < limit) ed.timelineHeight = Math.min(limit, need)
     }
-    // 纵坐标（相对时间线面板）落在哪条轨道：-2 = 不在轨道区域（工具栏或底部留白上），
-    // -1 = 主轨道及其下方，0 = 最上面一层的上面（新建一层；层数已满时放到最上面一层），
-    // 大于 0 = 第几层上层轨道
+    // 纵坐标（相对时间线面板）落在哪条轨道，返回片段将放在的轨道：dropNone = 不在时间线上（工具栏上），
+    // 0 = 主轨道，大于 0 = 主轨道上方第几层，小于 0 = 主轨道下方第几层。
+    // 落在所有层的上面（主轨道上方的留白里）是最上面新建的一层；落在下方的层、文字轨道或更下面，
+    // 是下方的某一层或最下面新建的一层
     function dropLaneAt(y) {
         const cy = y - flick.y
-        if (cy < 0 || cy > flick.height) return -2
-        if (cy >= trackY) return -1
-        if (cy < rulerH + topGap - 4)
-            return lanes < maxLanes ? 0 : Math.max(1, lanes)
-        const k = Math.floor((trackY - cy) / laneH) + 1
-        return Ed.clamp(k, 1, Math.max(1, lanes))
+        if (cy < 0 || cy > flick.height) return dropNone
+        // 主轨道一行（上下各放宽 4 像素）
+        if (cy >= trackY - 4 && cy <= trackY + trackH + 4) return 0
+        if (cy < trackY) {
+            if (cy < rulerH + topGap - 4) return Math.min(maxLanes, ed.laneCount + 1)
+            const k = Math.floor((trackY - cy) / laneH) + 1
+            return Ed.clamp(k, 1, Math.max(1, lanes))
+        }
+        const by = cy - belowY
+        if (by < belowLanes * laneH)
+            return -Ed.clamp(Math.floor(by / laneH) + 1, 1, Math.max(1, belowLanes))
+        return -Math.min(maxLanes, ed.belowCount + 1)
     }
     // 正在拖动的文字片段 { index, start }
     property var textMoving: null
     // 正在拖动排序的片段 { index, t, target, snapT, track }。track 为它拖动后所在的轨道：
-    // 0 = 主轨道（按 target 插到其它片段之间），大于 0 = 第几层上层轨道（起点为 t）
+    // 0 = 主轨道（按 target 插到其它片段之间），不为 0 = 主轨道之外的第几层（起点为 t）
     property var moving: null
-    // 从素材库拖入时的落点：insertT 为落点时间（秒），dropLane 为所在的轨道
-    //（-2 = 不在时间线上，-1 = 主轨道，0 = 新建一层，大于 0 = 第几层上层轨道）
+    // 从素材库拖入时的落点：insertT 为落点时间（秒），dropLane 为片段将放在的轨道
+    //（dropNone = 不在时间线上，0 = 主轨道，大于 0 / 小于 0 = 上方 / 下方第几层）
     property real insertT: -1
-    property int dropLane: -2
-    // 拖动时指向的上层轨道层数（0 表示不在上层轨道上）：拖动片段时看 moving.track，拖入素材时看 dropLane
-    readonly property int dragLane: {
-        if (moving) return moving.track || 0
-        if (dropLane > 0) return dropLane
-        return dropLane === 0 ? lanes : 0
-    }
+    property int dropLane: -99
+    // 拖动时指向的主轨道之外的轨道（0 表示不在）：拖动片段时看 moving.track，拖入素材时看 dropLane
+    readonly property int dragLane: moving ? (moving.track || 0) : (dropLane === dropNone ? 0 : dropLane)
 
     // ── 空间视图（画布布局）的合并工具 ──
     // 时间线与画布共用这块工具栏：时间线视图显示片段工具，空间视图的画布布局
@@ -381,9 +400,9 @@ Item {
                 delegate: textDelegate
             }
 
-            // 拖动时指向的上层轨道：这一层显示一条淡淡的高亮带（新建的层也先显示出来）
+            // 拖动时指向的主轨道之外的那一层：显示一条淡淡的高亮带（新建的层也先显示出来）
             Rectangle {
-                visible: tl.dragLane > 0
+                visible: tl.dragLane !== 0
                 x: tl.originX - 8
                 width: parent.width - tl.originX + 16
                 y: tl.laneY(tl.dragLane) - 4
@@ -409,7 +428,7 @@ Item {
 
             // 素材拖入主轨道时的插入位置提示线
             Rectangle {
-                visible: tl.insertT >= 0 && tl.dropLane === -1
+                visible: tl.insertT >= 0 && tl.dropLane === 0
                 x: tl.originX + tl.insertT * ed.pxPerSec - 1
                 y: tl.trackY - 4
                 width: 2; height: tl.trackH + 8
@@ -417,9 +436,9 @@ Item {
                 Rectangle { anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter
                     width: 8; height: 5; color: Ed.cSel }
             }
-            // 素材拖到上层轨道时的落点提示：显示素材放上去后占的位置
+            // 素材拖到主轨道之外的轨道时的落点提示：显示素材放上去后占的位置和所在的那一层
             Rectangle {
-                visible: ed._drag !== null && tl.dropLane >= 0 && tl.insertT >= 0
+                visible: ed._drag !== null && tl.dropLane !== tl.dropNone && tl.dropLane !== 0 && tl.insertT >= 0
                 z: 20
                 x: tl.originX + tl.insertT * ed.pxPerSec
                 y: tl.laneY(tl.dragLane)
@@ -715,13 +734,13 @@ Item {
             readonly property bool isMoving: tl.moving !== null && tl.moving.index === clipItem.index
             // 所在轨道：拖动时用拖动后所在的轨道，平时用片段自己的轨道（0 = 主轨道）
             readonly property int track: clipItem.isMoving ? (tl.moving.track || 0) : (clipItem.c.track || 0)
-            readonly property bool onLane: track > 0
+            readonly property bool onLane: track !== 0
             x: tl.originX + (clipItem.isMoving ? tl.moving.t : ed.displayStart(clipItem.index)) * ed.pxPerSec
             y: onLane ? tl.laneY(track) : tl.trackY
             width: Math.max(5, ed.displayDur(clipItem.c) * ed.pxPerSec)
             height: onLane ? tl.laneClipH : tl.trackH
-            // 上层轨道的片段盖在主轨道片段上面（层级高的更靠上）
-            z: clipItem.isMoving ? 10 : (onLane ? 2 + track : 1)
+            // 主轨道之外的片段画在主轨道片段上面（只是时间线上的画法；预览里的叠放顺序看加入先后）
+            z: clipItem.isMoving ? 10 : (onLane ? 2 + track + tl.maxLanes : 1)
             opacity: clipItem.isMoving ? 0.92 : 1
 
             Rectangle {
@@ -837,20 +856,22 @@ Item {
                         before = ed._snap()
                         ed.pause()
                     }
-                    // 指针所在的轨道：拖到刻度上也按新建一层处理
+                    // 指针所在的轨道：拖到刻度上也按新建最上面一层处理
                     let lane = tl.dropLaneAt(p.y + flick.y)
-                    if (lane === -2) lane = 0
-                    if (lane === 0) lane = Math.min(tl.maxLanes, ed.laneCount + 1)
+                    if (lane === tl.dropNone) lane = Math.min(tl.maxLanes, ed.laneCount + 1)
                     // 片段左边缘对应的时间（按住的位置相对片段不变）
                     const start = pressStart + dx / ed.pxPerSec
-                    if (lane < 0) {
+                    if (lane === 0) {
                         // 主轨道：按位置插到其它片段之间
                         const pos = ed._dragPos(clipItem.index, start)
                         tl.moving = { index: clipItem.index, t: pos.t, target: pos.target, snapT: pos.snapT, track: 0 }
                     } else {
-                        // 上层轨道：起点跟随指针，吸附到播放位置与其它片段的边界
-                        tl.moving = { index: clipItem.index, t: ed.snapOverlayStart(start, ed.displayDur(clipItem.c), clipItem.index),
-                                      target: -1, snapT: -1, track: lane }
+                        // 主轨道之外的轨道：起点跟随指针，吸附到播放位置与其它片段的边界；
+                        // 这一层的这个位置上已经有片段时改放到新的一层，片段跟着显示到那一层的位置上
+                        const dur = ed.displayDur(clipItem.c)
+                        const t = ed.snapOverlayStart(start, dur, clipItem.index)
+                        tl.moving = { index: clipItem.index, t: t, target: -1, snapT: -1,
+                                      track: ed.freeTrack(lane, t, dur, clipItem.index) }
                     }
                 }
                 onReleased: {

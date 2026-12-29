@@ -699,19 +699,23 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
     bool anyAudio = false;
     // 最终的声音输出（成片没有声音时为空）
     QString audioOut;
-    // 画面叠加的当前结果：主轨道画面之后依次盖上各上层轨道的片段、文字
-    QString lastVideo = QStringLiteral("[vout]");
+    // 画面叠加的当前结果（最后叠上去的那一段的输出标签），文字接着叠在它上面
+    QString lastVideo;
+    // 主轨道之外的每个片段的叠加信息：输入序号，以及它在成片里显示的起止时间
+    struct OverlayLink { int i; double start; double end; };
+    QVector<OverlayLink> links;
 
-    // 片段分两类：track 为 0（或不带 track）的在主轨道上按顺序首尾相接；
-    // track 大于 0 的在上层轨道（画中画），各有自己的起点 start（秒），按时间段盖在主轨道画面上。
-    // 处理顺序：主轨道片段在前（保持原有顺序），上层片段在后，按层级从低到高、起点从早到晚，
-    // 这样后处理的盖在先处理的上面。每个片段对应一路输入，输入序号等于它在这里的序号。
+    // 片段分两类：track 为 0（或不带 track）的在主轨道上按顺序首尾相接，是最底层的画面；
+    // track 不为 0 的在主轨道之外的轨道（画中画），各有自己的起点 start（秒），按时间段叠到主轨道画面上。
+    // 处理顺序：主轨道片段在前（保持原有顺序），其余片段在后，按加入时间线的先后排列
+    //（seq 越小越早加入；没有 seq 时按传入的先后），这样后加入的盖在先加入的上面。
+    // 片段在主轨道上方还是下方的轨道上不决定叠放顺序。每个片段对应一路输入，输入序号等于它在这里的序号。
     QVector<int> baseIdx;
     QVector<int> overlayIdx;
     double baseTotal = 0.0;      // 主轨道的总时长
     for (int i = 0; i < clips.size(); ++i) {
         const QVariantMap c = clips.at(i).toMap();
-        if (c.value("track", 0).toInt() > 0) continue;
+        if (c.value("track", 0).toInt() != 0) continue;
         baseIdx.append(i);
         if (c.value("isVideo").toBool())
             baseTotal += std::max(0.05, c.value("tout", 0.0).toDouble() - c.value("tin", 0.0).toDouble())
@@ -720,20 +724,19 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
             baseTotal += std::max(0.05, c.value("tout", 3.0).toDouble());
     }
     if (baseIdx.isEmpty()) { emit exportFinished(false, QString(), "时间线上没有片段"); return; }
-    // 起点已经在成片末尾之后的上层片段不显示，也不必加入
+    // 起点已经在成片末尾之后的主轨道之外的片段不显示，也不必加入
     for (int i = 0; i < clips.size(); ++i) {
         const QVariantMap c = clips.at(i).toMap();
-        if (c.value("track", 0).toInt() <= 0) continue;
+        if (c.value("track", 0).toInt() == 0) continue;
         if (c.value("start", 0.0).toDouble() >= baseTotal) continue;
         overlayIdx.append(i);
     }
     std::sort(overlayIdx.begin(), overlayIdx.end(), [&clips](int a, int b) {
-        const QVariantMap ca = clips.at(a).toMap();
-        const QVariantMap cb = clips.at(b).toMap();
-        const int ta = ca.value("track", 0).toInt();
-        const int tb = cb.value("track", 0).toInt();
-        if (ta != tb) return ta < tb;
-        return ca.value("start", 0.0).toDouble() < cb.value("start", 0.0).toDouble();
+        // 加入时间线的先后：没有记录（旧版界面传来的片段）时按传入的先后
+        const double sa = clips.at(a).toMap().value("seq", a).toDouble();
+        const double sb = clips.at(b).toMap().value("seq", b).toDouble();
+        if (sa != sb) return sa < sb;
+        return a < b;
     });
     const QVector<int> order = baseIdx + overlayIdx;
 
@@ -745,11 +748,9 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
         const bool overlay = i >= baseIdx.size();
         // 上层轨道片段的起点（成片里的时间，秒）
         const double start = overlay ? std::max(0.0, c.value("start", 0.0).toDouble()) : 0.0;
-        // 补边与裁剪让出的地方：主轨道片段填背景色；上层轨道片段必须透明，下层画面才能透出来
+        // 补边与裁剪让出的地方：主轨道片段填背景色；主轨道之外的片段必须透明，主轨道的画面才能透出来
         const QString padColor = overlay ? QStringLiteral("black@0.0") : bgColor;
         const QString outFormat = overlay ? QStringLiteral("yuva420p") : QStringLiteral("yuv420p");
-        // 上层片段的淡入淡出是透明度渐变（从不透明淡入、淡出到全透明），主轨道片段保持渐变到背景色
-        const QString fadeAlpha = overlay ? QStringLiteral(":alpha=1") : QString();
         QString path = c.value("path").toString();
         // AVIF、HEIC、SVG 这类图片视频工具不一定能读：把界面传来的解码结果存成临时文件。
         // 视频工具能读 PNG 时存成 PNG；不能时（Windows 版没有 PNG 解码器）存成 BMP，
@@ -807,7 +808,7 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
         const double scale = std::max(0.05, c.value("scale", 1.0).toDouble());
         const double offX  = std::clamp(c.value("posX", 0.0).toDouble(), -2.0, 2.0) * width;
         const double offY  = std::clamp(c.value("posY", 0.0).toDouble(), -2.0, 2.0) * height;
-        QString padX = QStringLiteral("(ow-iw)/2"), padY = QStringLiteral("(oh-ih)/2");
+        QString posX = QStringLiteral("(main_w-overlay_w)/2"), posY = QStringLiteral("(main_h-overlay_h)/2");
         QString scaleFilter;
         if (std::abs(scale - 1.0) > 0.001)
             scaleFilter = QStringLiteral("scale=trunc(iw*%1/2)*2:trunc(ih*%1/2)*2,")
@@ -859,46 +860,79 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
             }
         }
         if (std::abs(offX) > 0.01 || std::abs(offY) > 0.01) {
-            padX += QStringLiteral("%1%2").arg(offX >= 0 ? QStringLiteral("+") : QString())
+            posX += QStringLiteral("%1%2").arg(offX >= 0 ? QStringLiteral("+") : QString())
                                         .arg(offX, 0, 'f', 1);
-            padY += QStringLiteral("%1%2").arg(offY >= 0 ? QStringLiteral("+") : QString())
+            posY += QStringLiteral("%1%2").arg(offY >= 0 ? QStringLiteral("+") : QString())
                                         .arg(offY, 0, 'f', 1);
         }
-        // 统一帧率与尺寸：等比缩放后补边，保证各段可以首尾相接
+        // 统一帧率与尺寸：等比缩放，再按 scale 缩放、裁剪（见上）。这里不补边：
+        // 画面连同它的位置在下面叠到一张导出尺寸的画布上，放大或偏移到画布之外的部分自动被裁掉
         vf += QStringLiteral("fps=%1,scale=%2:%3:force_original_aspect_ratio=decrease,")
                   .arg(fps).arg(width).arg(height);
         vf += scaleFilter;
         vf += cropFilter;
-        // 参数依次替换编号最小的占位符，所以这里按 1、2、3… 的顺序写
-        vf += QStringLiteral("pad=%1:%2:%3:%4:%5,setsar=1,format=%6,")
-                  .arg(width).arg(height).arg(padX).arg(padY).arg(padColor).arg(outFormat);
-        if (fadeIn > 0.01)
-            vf += QStringLiteral("fade=t=in:st=0:d=%1%2,").arg(fadeIn, 0, 'f', 3).arg(fadeAlpha);
-        if (fadeOut > 0.01)
-            vf += QStringLiteral("fade=t=out:st=%1:d=%2%3,")
-                      .arg(std::max(0.0, disp - fadeOut), 0, 'f', 3).arg(fadeOut, 0, 'f', 3).arg(fadeAlpha);
+        vf += QStringLiteral("setsar=1,format=%1,").arg(outFormat);
+        // 画中画片段的淡入淡出是透明度渐变（从不透明淡入、淡出到全透明），作用在画面本身上。
+        // 主轨道片段的淡入淡出在合成到画布之后再做：整幅画面（连同留白）一起渐变
+        if (overlay && fadeIn > 0.01)
+            vf += QStringLiteral("fade=t=in:st=0:d=%1:alpha=1,").arg(fadeIn, 0, 'f', 3);
+        if (overlay && fadeOut > 0.01)
+            vf += QStringLiteral("fade=t=out:st=%1:d=%2:alpha=1,")
+                      .arg(std::max(0.0, disp - fadeOut), 0, 'f', 3).arg(fadeOut, 0, 'f', 3);
         vf.chop(1);     // 去掉末尾的逗号
 
+        // 画布：导出尺寸，持续这个片段显示的时长。主轨道片段的画布填背景色；
+        // 主轨道之外的片段的画布是透明的（画中画片段的四周），主轨道的画面才能透出来
+        const bool transparent = overlay;
+        // 透明合成要用能保留透明通道的像素格式（默认格式会把透明部分变成不透明的黑色）
+        const QString composeFormat = transparent ? QStringLiteral(":format=yuv444") : QString();
+        // 合成之后是否还有一道处理（主轨道片段的淡入淡出、画中画片段的时间平移）：
+        // 有时先输出到临时标签，没有时直接输出到最终标签
+        const bool postPass = overlay || fadeIn > 0.01 || fadeOut > 0.01;
+        const QString outName = postPass ? QStringLiteral("c") : (overlay ? QStringLiteral("ov") : QStringLiteral("v"));
+        const QString outTag = QStringLiteral("[%1%2]").arg(outName).arg(i);
+        filters << QStringLiteral("[%1:v]%2[p%1]").arg(i).arg(vf)
+                << QStringLiteral("color=c=%1:s=%2x%3:r=%4:d=%5[b%6]")
+                       .arg(transparent ? QStringLiteral("black@0.0") : bgColor)
+                       .arg(width).arg(height).arg(fps)
+                       .arg(overlay ? take : disp, 0, 'f', 3).arg(i)
+                << (QStringLiteral("[b%1][p%1]overlay=x=%2:y=%3%4").arg(i).arg(posX).arg(posY).arg(composeFormat)
+                    + outTag);
+
         if (!overlay) {
-            // 主轨道片段：参与首尾相接
-            filters << QStringLiteral("[%1:v]%2[v%1]").arg(i).arg(vf);
+            // 主轨道片段：淡入淡出作用于整幅画面，然后参与首尾相接
+            if (postPass) {
+                QString f;
+                if (fadeIn > 0.01)
+                    f += QStringLiteral("fade=t=in:st=0:d=%1,").arg(fadeIn, 0, 'f', 3);
+                if (fadeOut > 0.01)
+                    f += QStringLiteral("fade=t=out:st=%1:d=%2,")
+                            .arg(std::max(0.0, disp - fadeOut), 0, 'f', 3).arg(fadeOut, 0, 'f', 3);
+                f.chop(1);
+                filters << QStringLiteral("[c%1]%2[v%1]").arg(i).arg(f);
+            }
             concatV << QStringLiteral("[v%1]").arg(i);
             m_exportTotal += disp;
             continue;
         }
 
-        // 上层轨道片段：时间戳整体平移到它的起点，再在它的时间范围内整幅盖到当前画面上
-        //（画面处理链与主轨道片段相同：缩放、位置、裁剪、淡入淡出等）。
-        // 第二路画面结束后直接露出下层画面；超出成片末尾的部分不显示。
-        const QString tag = QStringLiteral("ov%1").arg(i);
-        const QString next = QStringLiteral("[vov%1]").arg(i);
-        filters << QStringLiteral("[%1:v]%2,setpts=PTS-STARTPTS+%3/TB[%4]")
-                       .arg(i).arg(vf).arg(start, 0, 'f', 3).arg(tag)
-                << QStringLiteral("%1[%2]overlay=0:0:enable='between(t,%3,%4)'%5")
-                       .arg(lastVideo).arg(tag)
-                       .arg(start, 0, 'f', 3)
-                       .arg(std::min(m_exportTotal, start + disp), 0, 'f', 3)
-                       .arg(next);
+        // 主轨道之外的片段：合成结果的时间戳整体平移到它的起点。它与其它画面的叠加关系在循环之后
+        // 按加入时间线的先后统一生成（见下面「叠加」部分）
+        filters << QStringLiteral("[c%1]setpts=PTS+%2/TB[ov%1]").arg(i).arg(start, 0, 'f', 3);
+        links.append({ i, start, std::min(baseTotal, start + disp) });
+    }
+
+    // ── 叠加 ──
+    // 主轨道画面 [vout] 是最底层；主轨道之外的片段按加入时间线的先后（links 的顺序）
+    // 从下往上依次盖上去，每一段只在自己的时间范围内盖上去，结束后露出下面的画面；
+    // 之后（在下面）再盖文字
+    QStringList stack;
+    lastVideo = QStringLiteral("[vout]");
+    for (const OverlayLink& link : links) {
+        const QString next = QStringLiteral("[vov%1]").arg(link.i);
+        stack << QStringLiteral("%1[ov%2]overlay=0:0:enable='between(t,%3,%4)'%5")
+                     .arg(lastVideo).arg(link.i)
+                     .arg(link.start, 0, 'f', 3).arg(link.end, 0, 'f', 3).arg(next);
         lastVideo = next;
     }
 
@@ -1003,6 +1037,7 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
     QString graph = filters.join(QLatin1Char(';'))
         + QLatin1Char(';') + concatV.join(QString())
         + QStringLiteral("concat=n=%1:v=1:a=0[vout]").arg(baseIdx.size());
+    if (!stack.isEmpty()) graph += QLatin1Char(';') + stack.join(QLatin1Char(';'));
 
     // ── 文字叠加 ──
     // 每条文字是一张与导出画面同尺寸的透明图片（由界面按同样的排版渲染），
@@ -1070,6 +1105,8 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
 
     args << QStringLiteral("-filter_complex") << graph
          << QStringLiteral("-map") << lastVideo;
+    // 有主轨道之外的片段时，成片长度固定为主轨道的长度（任何一段画面都不应把它拖长）
+    if (!overlayIdx.isEmpty()) args << QStringLiteral("-t") << timeArg(baseTotal);
     if (!audioOut.isEmpty()) {
         args << QStringLiteral("-map") << audioOut
              << QStringLiteral("-c:a") << QStringLiteral("aac")
