@@ -191,8 +191,8 @@ Item {
         }
     }
 
-    // 这一刻显示的一个画中画片段（主轨道之外的片段）的画面。几何规则与主轨道画面相同
-    //（等比适配、缩放、位置偏移；旋转、翻转作用于整个方框）
+    // 这一刻显示的一个画中画片段（主轨道之外的片段）的画面。铺满画布、只在裁剪矩形内绘制，
+    // 裁掉的部分完全透明，主轨道与其它图层自然透出来
     component OverlayPic: Item {
         id: opic
         required property int index        // 在 fr.overlays 里的序号
@@ -201,6 +201,9 @@ Item {
         visible: oc !== null && img !== undefined
         // 后加入时间线的片段盖在先加入的上面（与导出的叠放顺序一致）；轨道的上下不参与
         z: oc ? ed.seqOf(oc) : 0
+        x: 0; y: 0
+        width: fr.width; height: fr.height
+        clip: true
         readonly property rect fitR: {
             const c = oc
             if (!c || !(c.width > 0) || !(c.height > 0)) return Qt.rect(0, 0, fr.width, fr.height)
@@ -208,22 +211,41 @@ Item {
             return Qt.rect((fr.width - f.w) / 2, (fr.height - f.h) / 2, f.w, f.h)
         }
         readonly property real s: oc ? oc.scale : 1
-        x: fitR.x + (fitR.width - width) / 2 + (oc ? oc.posX * fr.width : 0)
-        y: fitR.y + (fitR.height - height) / 2 + (oc ? oc.posY * fr.height : 0)
-        width: Math.max(1, fitR.width * s); height: Math.max(1, fitR.height * s)
-        transform: Scale {
-            xScale: opic.oc && opic.oc.flipH === true ? -1 : 1
-            yScale: opic.oc && opic.oc.flipV === true ? -1 : 1
-            origin.x: opic.width / 2; origin.y: opic.height / 2
+        readonly property rect shownRect: {
+            const rot = oc ? (((Math.round(oc.rotation || 0) % 360) + 360) % 360) : 0
+            const w = (rot === 90 || rot === 270 ? fitR.height : fitR.width) * s
+            const h = (rot === 90 || rot === 270 ? fitR.width : fitR.height) * s
+            const cx = fitR.x + fitR.width / 2 + (oc ? oc.posX * fr.width : 0)
+            const cy = fitR.y + fitR.height / 2 + (oc ? oc.posY * fr.height : 0)
+            return Qt.rect(cx - w / 2, cy - h / 2, w, h)
         }
-        ImageDisplayItem {
-            id: opicDisplay
-            anchors.fill: parent
-            rotation: opic.oc ? opic.oc.rotation : 0
-            fillBox: true; contentW: width; contentH: height
-            property var img: opic.img
-            onImgChanged: if (img !== undefined) image = img
-            Component.onCompleted: if (img !== undefined) image = img
+        readonly property rect cropRect: {
+            const k = oc ? Ed.cropOnScreen(oc) : ({ cropL: 0, cropT: 0, cropR: 0, cropB: 0 })
+            return Qt.rect(shownRect.x + shownRect.width * k.cropL, shownRect.y + shownRect.height * k.cropT,
+                           shownRect.width * (1 - k.cropL - k.cropR), shownRect.height * (1 - k.cropT - k.cropB))
+        }
+        Item {
+            x: opic.cropRect.x; y: opic.cropRect.y
+            width: Math.max(1, opic.cropRect.width); height: Math.max(1, opic.cropRect.height)
+            clip: true
+            Item {
+                x: opic.shownRect.x - opic.cropRect.x
+                y: opic.shownRect.y - opic.cropRect.y
+                width: Math.max(1, opic.shownRect.width); height: Math.max(1, opic.shownRect.height)
+                transform: Scale {
+                    xScale: opic.oc && opic.oc.flipH === true ? -1 : 1
+                    yScale: opic.oc && opic.oc.flipV === true ? -1 : 1
+                    origin.x: width / 2; origin.y: height / 2
+                }
+                ImageDisplayItem {
+                    anchors.fill: parent
+                    rotation: opic.oc ? opic.oc.rotation : 0
+                    fillBox: true; contentW: width; contentH: height
+                    property var img: opic.img
+                    onImgChanged: if (img !== undefined) image = img
+                    Component.onCompleted: if (img !== undefined) image = img
+                }
+            }
         }
     }
     // 画中画片段（主轨道之外的片段）：按加入时间线的先后叠在主轨道画面上方、文字下方

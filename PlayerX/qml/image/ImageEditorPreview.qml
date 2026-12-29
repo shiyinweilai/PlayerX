@@ -7,10 +7,10 @@
 // 图片片段直接显示图片分析通道里的画面（与空间视图同一份数据，色彩管理一致，
 // 动图会照常播放）；视频片段由视频工具取帧。
 //
-// 点画中画片段的画面可以直接选中它；选中片段后，可以在画面上按住拖动来移动位置，
-// 滚轮 / 双指捏合缩放画面（画面连同裁剪框、手柄一起缩放，与空间视图一致）；
-// 拖画面边上的手柄（四条边与四个角）裁剪画面：框外的部分不显示，露出背景色，
-// 框内的部分保持原来的大小和位置。
+// 点画中画片段的画面可以直接选中它；选中任意轨道上的片段后，画面四周出现手柄，
+// 可以在画面上按住拖动来移动位置，滚轮 / 双指捏合缩放画面（画面连同裁剪框、手柄一起缩放，
+// 与空间视图一致）；拖画面边上的手柄（四条边与四个角）裁剪画面：画中画裁掉的部分完全透明、
+// 透出下层画面，主轨道裁掉的部分露出背景色，与导出结果一致。主轨道与画中画的行为一致。
 //
 // 预览显示的是「正在看的片段」：播放时是播放位置所在的片段；在时间线上单击选中一个片段时，
 // 播放位置会移到它（见 ImageEditorView 的 clickClip），所以预览和右侧面板始终对应同一个片段。
@@ -33,6 +33,17 @@ Item {
     property alias analysisHost: analysisHost
     // 画面是否正好被选中（只有单选时才能在画面上直接调整）
     readonly property bool adjustable: ed.selected === current && ed.selection.length === 1
+    // 当前选中且正在显示的片段（主轨道或画中画）：预览里的手柄、拖动、裁剪都以它为准
+    readonly property int activeClip: {
+        const i = ed.selected
+        if (i < 0 || i >= ed.clips.length || ed.selection.length !== 1) return -1
+        const c = ed.clips[i]
+        if (!ed.isOverlay(c)) return ed.clipIndexAt(ed.playhead) === i ? i : -1
+        const s = ed.clipStart(i)
+        return ed.playhead >= s - 0.0005 && ed.playhead < s + ed.displayDur(c) - 0.0005 ? i : -1
+    }
+    readonly property var activeC: activeClip >= 0 ? ed.clips[activeClip] : null
+    readonly property bool activeAdjustable: activeClip >= 0 && !ed.playing && !ed.analysisView
     // 缩放滚轮的连续操作合并成一步撤销
     property var _wheelBefore: null
     // 滚轮累积计步：±120 才缩放一档（与空间视图一致，降低灵敏度）
@@ -99,6 +110,18 @@ Item {
         const f = Ed.fitSize(sw, sh, cw, ch)
         return { w: f.w, h: f.h, x: (cw - f.w) / 2, y: (ch - f.h) / 2 }
     }
+    // 所选片段（主轨道或画中画）的画面在画布上的显示范围
+    readonly property rect activeShownRect: {
+        const c = activeC
+        if (!c) return Qt.rect(0, 0, 0, 0)
+        const r = contentRect(c)
+        const rot = ((Math.round(c.rotation || 0) % 360) + 360) % 360
+        const w = (rot === 90 || rot === 270 ? r.h : r.w) * (c.scale || 1)
+        const h = (rot === 90 || rot === 270 ? r.w : r.h) * (c.scale || 1)
+        const cx = r.x + r.w / 2 + (c.posX || 0) * canvasItem.width
+        const cy = r.y + r.h / 2 + (c.posY || 0) * canvasItem.height
+        return Qt.rect(cx - w / 2, cy - h / 2, w, h)
+    }
     // 播放视频时逐帧取画面的尺寸：按素材宽高比等比适配，宽高取偶数
     function frameSize(c) {
         const r = contentRect(c)
@@ -130,23 +153,25 @@ Item {
         return Qt.rect(cx - w / 2, cy - h / 2, w, h)
     }
     // 播放位置处盖在这个点上的最上面的画中画片段（后加入的优先）；没有时返回 -1
+    // 命中范围按裁剪后的画面算：被裁掉的部分可以点到下层
     function overlayHit(x, y) {
         const list = ed.overlaysAt(ed.playhead)
         for (let k = list.length - 1; k >= 0; --k) {
+            const c = ed.clips[list[k]]
+            if (!c) continue
             const r = overlayRect(list[k])
-            if (r && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) return list[k]
+            if (!r) continue
+            const kk = Ed.cropOnScreen(c)
+            const cx = r.x + r.width * kk.cropL, cy = r.y + r.height * kk.cropT
+            const cw = r.width * (1 - kk.cropL - kk.cropR), ch = r.height * (1 - kk.cropT - kk.cropB)
+            if (x >= cx && x <= cx + cw && y >= cy && y <= cy + ch) return list[k]
         }
         return -1
     }
-    // 滚轮 / 捏合缩放的目标片段：所选的主轨道片段，或此刻正在显示的所选画中画片段
+    // 滚轮 / 捏合缩放的目标片段：当前选中且正在显示的片段（主轨道或画中画）
     function zoomTarget() {
-        if (pv.adjustable) return pv.current
-        const i = ed.selected
-        if (i >= 0 && i < ed.clips.length && ed.isOverlay(ed.clips[i])) {
-            const s = ed.clipStart(i)
-            if (ed.playhead >= s - 0.0005 && ed.playhead < s + ed.displayDur(ed.clips[i]) - 0.0005) return i
-        }
-        return -1
+        const i = pv.activeClip
+        return i >= 0 ? i : -1
     }
 
     // 「比例」按钮上显示的文字：当前比例的名称，或者自定义尺寸（如 640 × 360）
@@ -160,9 +185,9 @@ Item {
     // ── 视频取帧 ──
     function refresh() { frameDelay.restart() }
 
-    // 一个片段的画面（上层轨道的片段用）：几何规则与主轨道画面相同——画面先等比适配到画布，
-    // 再按 scale 缩放（方框的大小直接算进 width / height），居中后按 posX / posY 偏移；
-    // 旋转、翻转用变换作用于整个方框。裁剪与主轨道一样，用四块背景色的遮罩盖住裁剪框之外的部分
+    // 一个画中画片段在画布上的画面（铺满画布，只显示裁剪矩形内的部分，裁掉的部分透明，
+    // 主轨道和其它图层的画面自然透出来）。几何规则与主轨道画面相同：等比适配画布 → scale →
+    // 居中后按 posX / posY 偏移 → 旋转 / 翻转
     component OverlayPicture: Item {
         id: opic
         required property var c
@@ -171,44 +196,60 @@ Item {
         readonly property var r: c ? pv.contentRect(c) : ({ x: 0, y: 0, w: 0, h: 0 })
         readonly property real s: c ? (c.scale || 1) : 1
         readonly property var img: !c ? undefined : (c.isVideo ? picture : pv.slotImageFor(c.path))
-        visible: img !== undefined
-        x: r.x + (r.w - width) / 2 + (c ? (c.posX || 0) * canvasItem.width : 0)
-        y: r.y + (r.h - height) / 2 + (c ? (c.posY || 0) * canvasItem.height : 0)
-        width: Math.max(1, r.w * s); height: Math.max(1, r.h * s)
-        transform: Scale {
-            xScale: opic.c && opic.c.flipH === true ? -1 : 1
-            yScale: opic.c && opic.c.flipV === true ? -1 : 1
-            origin.x: opic.width / 2; origin.y: opic.height / 2
-        }
-        ImageDisplayItem {
-            id: opicDisplay
-            anchors.fill: parent
-            rotation: opic.c ? (opic.c.rotation || 0) : 0
-            fillBox: true; contentW: width; contentH: height
-            // 拿到画面时才赋值，不赋空值
-            property var img: opic.img
-            onImgChanged: if (img !== undefined) image = img
-            Component.onCompleted: if (img !== undefined) image = img
-        }
-        // 被选中时显示的外框
-        Rectangle {
-            visible: opic.selected
-            anchors.fill: parent
-            color: "transparent"; border.color: Ed.cSel; border.width: 1
-        }
-        // 画面经缩放、位移后在画布上的范围（旋转 90° / 270° 时宽高互换）
+        x: 0; y: 0
+        width: canvasItem.width; height: canvasItem.height
+        clip: true
+        // 完整画面（未裁剪）在画布上的范围，旋转 90°/270° 时宽高互换
         readonly property rect shownRect: {
-            const rot = opic.c ? (((Math.round(opic.c.rotation) % 360) + 360) % 360) : 0
-            const w = (rot === 90 || rot === 270) ? opic.height : opic.width
-            const h = (rot === 90 || rot === 270) ? opic.width : opic.height
-            const cx = opic.x + opic.width / 2, cy = opic.y + opic.height / 2
+            const rot = c ? (((Math.round(c.rotation || 0) % 360) + 360) % 360) : 0
+            const w = (rot === 90 || rot === 270 ? r.h : r.w) * s
+            const h = (rot === 90 || rot === 270 ? r.w : r.h) * s
+            const cx = r.x + r.w / 2 + (c ? (c.posX || 0) * canvasItem.width : 0)
+            const cy = r.y + r.h / 2 + (c ? (c.posY || 0) * canvasItem.height : 0)
             return Qt.rect(cx - w / 2, cy - h / 2, w, h)
         }
         readonly property rect cropRect: {
-            const r = opic.shownRect
-            const k = opic.c ? Ed.cropOnScreen(opic.c) : ({ cropL: 0, cropT: 0, cropR: 0, cropB: 0 })
-            return Qt.rect(r.x + r.width * k.cropL, r.y + r.height * k.cropT,
-                           r.width * (1 - k.cropL - k.cropR), r.height * (1 - k.cropT - k.cropB))
+            const k = c ? Ed.cropOnScreen(c) : ({ cropL: 0, cropT: 0, cropR: 0, cropB: 0 })
+            return Qt.rect(shownRect.x + shownRect.width * k.cropL, shownRect.y + shownRect.height * k.cropT,
+                           shownRect.width * (1 - k.cropL - k.cropR), shownRect.height * (1 - k.cropT - k.cropB))
+        }
+        // 只在裁剪矩形内绘制画面：裁掉的部分完全透明
+        Item {
+            id: picBox
+            x: opic.cropRect.x; y: opic.cropRect.y
+            width: Math.max(1, opic.cropRect.width); height: Math.max(1, opic.cropRect.height)
+            clip: true
+            // 注意坐标是相对于裁剪框的
+            readonly property rect fullRect: {
+                const sr = opic.shownRect
+                return Qt.rect(sr.x - opic.cropRect.x, sr.y - opic.cropRect.y, sr.width, sr.height)
+            }
+            Item {
+                id: picInner
+                x: picBox.fullRect.x + (picBox.fullRect.width - width) / 2
+                y: picBox.fullRect.y + (picBox.fullRect.height - height) / 2
+                width: Math.max(1, picBox.fullRect.width); height: Math.max(1, picBox.fullRect.height)
+                transform: Scale {
+                    xScale: opic.c && opic.c.flipH === true ? -1 : 1
+                    yScale: opic.c && opic.c.flipV === true ? -1 : 1
+                    origin.x: picInner.width / 2; origin.y: picInner.height / 2
+                }
+                ImageDisplayItem {
+                    anchors.fill: parent
+                    rotation: opic.c ? (opic.c.rotation || 0) : 0
+                    fillBox: true; contentW: width; contentH: height
+                    property var img: opic.img
+                    onImgChanged: if (img !== undefined) image = img
+                    Component.onCompleted: if (img !== undefined) image = img
+                }
+            }
+        }
+        // 被选中时显示裁剪后的外框
+        Rectangle {
+            visible: opic.selected
+            x: opic.cropRect.x; y: opic.cropRect.y
+            width: opic.cropRect.width; height: opic.cropRect.height
+            color: "transparent"; border.color: Ed.cSel; border.width: 1
         }
     }
     // 主轨道之外的一个片段在预览里的图层。每个片段固定一个图层（不随播放位置重建），
@@ -261,22 +302,6 @@ Item {
             c: ovLayer.clip
             picture: ovLayer.frame
             selected: ed.selection.length === 1 && ed.selected === ovLayer.clipIndex
-        }
-        // 裁剪框之外的四块遮罩（背景色）：0 = 上方，1 = 下方，2 = 左侧，3 = 右侧。
-        // 放在画面的上方、按画布坐标摆放，不受画面翻转的影响
-        Repeater {
-            model: ovLayer.clip && Ed.isCropped(ovLayer.clip) ? 4 : 0
-            Rectangle {
-                required property int index
-                readonly property rect r: pic.shownRect
-                readonly property rect k: pic.cropRect
-                color: ed.exportBg === "white" ? "#ffffff" : "#000000"
-                x: index === 3 ? k.x + k.width : r.x
-                y: index === 0 ? r.y : (index === 1 ? k.y + k.height : k.y)
-                width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
-                height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
-                visible: width > 0 && height > 0
-            }
         }
     }
     function updateFrame() {
@@ -546,26 +571,6 @@ Item {
             // 取景外框（画布范围）
             Rectangle { anchors.fill: parent; color: "transparent"; border.color: Ed.cLine2; border.width: 1 }
 
-            // 主轨道画面的四块裁剪遮罩：盖住裁剪框之外、画面范围之内的部分。裁剪在任何时候都生效：
-            // 不管片段是否被选中、是否正在播放，看到的都是裁剪后的画面，与导出结果一致。
-            // 遮罩放在主轨道画面的上面、画中画图层的下面，所以不会盖住主轨道之外的片段
-            Repeater {
-                objectName: "pvCropMasks"
-                model: cropFrame.cropped ? 4 : 0
-                Rectangle {
-                    required property int index
-                    readonly property rect r: pv.shownRect
-                    readonly property rect k: cropFrame.cropRect
-                    color: cropFrame.maskColor
-                    // 0 = 上方，1 = 下方：横跨整个画面宽度；2 = 左侧，3 = 右侧：从裁剪框的边到画面的边
-                    x: index === 3 ? k.x + k.width : r.x
-                    y: index === 0 ? r.y : (index === 1 ? k.y + k.height : k.y)
-                    width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
-                    height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
-                    visible: width > 0 && height > 0
-                }
-            }
-
             // 主轨道之外的片段（画中画）：都叠在主轨道画面上方、文字下方，
             // 按加入时间线的先后叠放，后加入的在上面（与导出的叠放顺序一致）
             Item {
@@ -575,6 +580,25 @@ Item {
                 Repeater {
                     model: ed.clips.length
                     OverlayLayer { required property int index; clipIndex: index }
+                }
+            }
+
+            // 主轨道画面的四块裁剪遮罩：裁掉主轨道画面的边缘时填背景色。
+            // 放在主轨道画面之后、画中画图层之前，不会盖住画中画
+            Repeater {
+                objectName: "pvCropMasks"
+                model: cropFrame.baseCropped ? 4 : 0
+                Rectangle {
+                    required property int index
+                    readonly property rect r: pv.shownRect
+                    readonly property rect k: cropFrame.baseCropRect
+                    color: ed.exportBg === "white" ? "#ffffff" : "#000000"
+                    // 0 = 上方，1 = 下方：横跨整个画面宽度；2 = 左侧，3 = 右侧：从裁剪框的边到画面的边
+                    x: index === 3 ? k.x + k.width : r.x
+                    y: index === 0 ? r.y : (index === 1 ? k.y + k.height : k.y)
+                    width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
+                    height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
+                    visible: width > 0 && height > 0
                 }
             }
 
@@ -649,15 +673,15 @@ Item {
                 }
             }
 
-            // 按住拖动移动画面；滚轮缩放。
-            // 主轨道画面被选中时行为不变；按在画中画画面上时，先把它选中，
-            // 之后这次按住就当作拖动它（与剪映一致：点一下选中，按住可以直接拖）
+            // 按住拖动移动所选片段的画面；滚轮缩放。
+            // 所有轨道行为一致：按在画中画画面上就选中并拖动画中画，
+            // 按在主轨道画面上（画中画之外）就选中并拖动主轨道；点画面外空白处取消选中
             MouseArea {
                 objectName: "canvasMa"
                 anchors.fill: parent
                 acceptedButtons: Qt.LeftButton
                 hoverEnabled: true
-                cursorShape: pv.adjustable ? Qt.SizeAllCursor : Qt.ArrowCursor
+                cursorShape: pv.activeAdjustable ? Qt.SizeAllCursor : Qt.ArrowCursor
                 preventStealing: true
                 property var before: null
                 property real startX: 0
@@ -667,23 +691,26 @@ Item {
                 // 这次按住要拖动的片段（按下时决定，拖动过程中不变）
                 property int dragTarget: -1
                 onPressed: (m) => {
-                    // 主轨道画面被选中：沿用原来的行为（在画面空白处按下取消选中）
-                    if (pv.adjustable) {
-                        adjusting = true
+                    adjusting = false
+                    const hit = pv.overlayHit(m.x, m.y)
+                    // 按在画中画画面上：选中它并当场拖动（主轨道与画中画行为一致）
+                    if (hit >= 0) {
+                        ed.clickClip(hit, 0)
+                        dragTarget = hit
+                    } else if (pv.current >= 0) {
+                        // 点在画中画之外的画面：按在主轨道画面上就选中主轨道并可直接拖动；
+                        // 点在主轨道画面外则取消选中
                         const r = pv.shownRect
                         if (m.x < r.x || m.y < r.y || m.x > r.x + r.width || m.y > r.y + r.height) {
-                            adjusting = false
                             ed.selection = []
                             return
                         }
+                        ed.clickClip(pv.current, 0)
+                        adjusting = true
                         dragTarget = pv.current
                     } else {
-                        adjusting = false
-                        // 按在画中画画面上：选中它，这次按住直接用来拖动它
-                        const hit = pv.overlayHit(m.x, m.y)
-                        if (hit < 0) { ed.selection = []; return }
-                        ed.clickClip(hit, 0)
-                        dragTarget = hit
+                        ed.selection = []
+                        return
                     }
                     before = ed._snap()
                     startX = m.x; startY = m.y
@@ -699,7 +726,7 @@ Item {
                     if (Math.abs(py) < 0.01) py = 0
                     ed._setClip(dragTarget, { posX: Ed.clamp(px, -2, 2), posY: Ed.clamp(py, -2, 2) })
                 }
-                onReleased: { if (before) { pv._endAdjust(before); before = null } dragTarget = -1 }
+                onReleased: { if (before) { pv._endAdjust(before); before = null } dragTarget = -1; adjusting = false }
                 onWheel: (w) => {
                     const i = pv.zoomTarget()
                     if (i < 0) return
@@ -737,34 +764,38 @@ Item {
                     pv._zoomSelected(i, delta)
                 }
             }
-            // ── 所选画面的裁剪框 ──
-            // 选中一个片段时，它的画面四周出现裁剪框：拖四条边或四个角上的手柄，把框外的画面裁掉。
-            // 做法是用四块背景色的遮罩盖住框外的部分，画面本身不做任何重采样；框内的部分保持
-            // 原来的大小和位置。遮罩和边线都不接收鼠标事件，所以按住画面拖动、点空白处取消选中
-            // 这些操作不受影响；只有手柄接收鼠标事件。
+            // ── 所选画面的裁剪框（主轨道与画中画共用）──
+            // 选中任意轨道上的片段时，它的画面四周出现裁剪框：拖四条边或四个角上的手柄，
+            // 把框外的画面裁掉。做法是用四块背景色的遮罩盖住框外的部分，画面本身不做重采样；
+            // 框内的部分保持原来的大小和位置。遮罩和边线都不接收鼠标事件，只有手柄接收鼠标事件
             Item {
                 id: cropFrame
                 objectName: "pvCropFrame"
-                // 铺满画布；只负责定位，不显示任何内容
                 anchors.fill: parent
-                // 屏幕方向上的裁剪框（已按片段的旋转、翻转换算）
-                readonly property var cropOf: pv.cur ? Ed.cropOnScreen(pv.cur) : ({ cropL: 0, cropT: 0, cropR: 0, cropB: 0 })
-                // 裁剪框在画布上的位置与大小（shownRect 是画面经缩放、移动后、按旋转后的宽高给出的矩形）
+                // 当前所选片段（主轨道或画中画），以及它的裁剪框（已按旋转、翻转换算到屏幕方向）
+                readonly property var c: pv.activeC
+                readonly property var cropOf: c ? Ed.cropOnScreen(c) : ({ cropL: 0, cropT: 0, cropR: 0, cropB: 0 })
                 readonly property rect cropRect: {
-                    const r = pv.shownRect
+                    const r = pv.activeShownRect
                     const k = cropOf
                     return Qt.rect(r.x + r.width * k.cropL, r.y + r.height * k.cropT,
                                    r.width * (1 - k.cropL - k.cropR), r.height * (1 - k.cropT - k.cropB))
                 }
-                readonly property bool cropped: pv.cur !== null && Ed.isCropped(pv.cur)
-                // 背景色：与画布一致
+                readonly property bool cropped: c !== null && Ed.isCropped(c)
+                // 主轨道画面的裁剪框（供主轨道遮罩使用）
+                readonly property bool baseCropped: pv.cur !== null && Ed.isCropped(pv.cur)
+                readonly property rect baseCropRect: {
+                    const r = pv.shownRect
+                    const k = pv.cur ? Ed.cropOnScreen(pv.cur) : ({ cropL: 0, cropT: 0, cropR: 0, cropB: 0 })
+                    return Qt.rect(r.x + r.width * k.cropL, r.y + r.height * k.cropT,
+                                   r.width * (1 - k.cropL - k.cropR), r.height * (1 - k.cropT - k.cropB))
+                }
                 readonly property color maskColor: ed.exportBg === "white" ? "#ffffff" : "#000000"
-                // 四块遮罩声明在主轨道画面的后面、画中画图层的前面（见「取景外框」之后），这里只有边线和手柄
 
                 // 裁剪框的边线
                 Rectangle {
                     objectName: "pvCropBorder"
-                    visible: pv.adjustable
+                    visible: pv.activeAdjustable
                     x: cropFrame.cropRect.x; y: cropFrame.cropRect.y
                     width: cropFrame.cropRect.width; height: cropFrame.cropRect.height
                     color: "transparent"
@@ -773,27 +804,23 @@ Item {
                 // 手柄：四条边上各一个（单边裁剪），四个角各一个（同时裁两条边）
                 Repeater {
                     objectName: "pvCropHandles"
-                    model: pv.adjustable ? 8 : 0
+                    model: pv.activeAdjustable ? 8 : 0
                     Rectangle {
                         id: handle
                         objectName: "pvCropHandle"
                         required property int index
                         // 0..3 = 左、上、右、下；4..7 = 左上、右上、右下、左下
                         readonly property bool isEdge: index < 4
-                        // 这几个属性不能叫 left / top / right / bottom：这些是所有界面元素都有的锚点属性名
                         readonly property bool atLeft: index === 0 || index === 4 || index === 7
                         readonly property bool atTop: index === 1 || index === 4 || index === 5
                         readonly property bool atRight: index === 2 || index === 5 || index === 6
                         readonly property bool atBottom: index === 3 || index === 6 || index === 7
                         readonly property rect k: cropFrame.cropRect
-                        // 边上的手柄是长条，角上的手柄是方块。尺寸稍微大一些，方便点中
                         readonly property real hw: (index === 0 || index === 2) ? 8 : 14
                         readonly property real hh: (index === 1 || index === 3) ? 8 : 14
-                        // 手柄中心在裁剪框上的位置
                         readonly property real cx: atLeft ? k.x : (atRight ? k.x + k.width : k.x + k.width / 2)
                         readonly property real cy: atTop ? k.y : (atBottom ? k.y + k.height : k.y + k.height / 2)
-                        // 画面被放大或旋转后可能超出画布，边上的手柄会落到画布外面而点不到。
-                        // 所以手柄的显示位置限制在画布范围内（拖动的计算不依赖手柄的显示位置）
+                        // 画面放大或旋转后可能超出画布，手柄显示限制在画布内（拖动计算不依赖显示位置）
                         x: Ed.clamp(cx, 2, Math.max(2, canvasItem.width - 2)) - hw / 2
                         y: Ed.clamp(cy, 2, Math.max(2, canvasItem.height - 2)) - hh / 2
                         width: hw; height: hh
@@ -807,43 +834,41 @@ Item {
                                                       : ((handle.index === 4 || handle.index === 6) ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor)
                             preventStealing: true
                             property var before: null
-                            // 按下时的状态：裁剪框（屏幕方向），以及按下时鼠标相当于画面上的哪个位置
                             property var startCrop: null
                             onPressed: (m) => {
-                                if (pv.cur === null) return
+                                if (cropFrame.c === null) return
                                 before = ed._snap()
-                                startCrop = Ed.cropOnScreen(pv.cur)
-                                const r = pv.shownRect
-                                // 以手柄在画面上的真实位置为起点（不是手柄的显示位置）。
-                                // 画面超出画布时手柄会贴在画布边上显示，如果按显示位置算，起点会偏移
+                                startCrop = Ed.cropOnScreen(cropFrame.c)
+                                m.accept()
                             }
                             onPositionChanged: (m) => {
-                                if (!pressed || pv.cur === null || startCrop === null) return
+                                if (!pressed || cropFrame.c === null || startCrop === null) return
                                 const p = hMa.mapToItem(canvasItem, m.x, m.y)
-                                const r = pv.shownRect
-                                // 画面还没有尺寸（刚切换片段时）不处理
+                                const r = pv.activeShownRect
                                 if (!(r.width > 1) || !(r.height > 1) || !isFinite(p.x) || !isFinite(p.y)) return
-                                // 鼠标现在在画面上的位置（屏幕方向的比例）
                                 const fx = (p.x - r.x) / r.width, fy = (p.y - r.y) / r.height
-                                // 在屏幕方向上调整裁剪框；四边合计至少保留 5%
                                 let l = startCrop.cropL, t = startCrop.cropT, rr = startCrop.cropR, b = startCrop.cropB
                                 const room = 1 - Ed.cropMinKeep
                                 if (handle.atLeft)   l = Ed.clamp(fx, 0, room - t - rr - b)
                                 if (handle.atTop)    t = Ed.clamp(fy, 0, room - l - rr - b)
                                 if (handle.atRight)  rr = Ed.clamp(1 - fx, 0, room - l - t - b)
                                 if (handle.atBottom) b = Ed.clamp(1 - fy, 0, room - l - t - rr)
-                                // 换算回画面自身的方向，收进合法范围后记到片段上
                                 const own = Ed.cropFromScreen({ cropL: l, cropT: t, cropR: rr, cropB: b },
-                                                               pv.cur.rotation, pv.cur.flipH, pv.cur.flipV)
-                                ed._setClip(pv.current, Ed.clampCrop(own.cropL, own.cropT, own.cropR, own.cropB))
+                                                               cropFrame.c.rotation, cropFrame.c.flipH, cropFrame.c.flipV)
+                                ed._setClip(pv.activeClip, Ed.clampCrop(own.cropL, own.cropT, own.cropR, own.cropB))
                             }
+                            onReleased: {
+                                if (before) { pv._endAdjust(before); before = null }
+                                startCrop = null
+                            }
+                            onCanceled: { if (before) { pv._endAdjust(before); before = null }; startCrop = null }
                         }
                     }
                 }
             }
             // 画面上方的提示
             Text {
-                visible: pv.adjustable && !ed.playing
+                visible: pv.activeAdjustable && !ed.playing
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom; anchors.bottomMargin: 10
                 text: "拖动移动画面 · 滚轮缩放 · 拖边上的手柄裁剪"

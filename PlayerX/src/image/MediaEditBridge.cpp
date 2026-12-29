@@ -813,11 +813,9 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
         if (std::abs(scale - 1.0) > 0.001)
             scaleFilter = QStringLiteral("scale=trunc(iw*%1/2)*2:trunc(ih*%1/2)*2,")
                               .arg(scale, 0, 'f', 4);
-        // 裁剪：把画面边缘裁掉，保留的部分大小和位置都不变，空出的地方露出背景色
-        //（与剪辑工作区预览一致）。做法：画面缩放之后，从它上面裁出保留的区域，
-        // 再放回一张与缩放后画面同样大小的画布上原来的位置，空出的地方填成背景色。
-        // 裁剪框按画面自身的方向记录（cropL/T/R/B 是从左、上、右、下裁掉的比例）；
-        // 上面的旋转、翻转已经作用在画面上，所以先换算成此刻画面的方向
+        // 裁剪：画面缩放后裁出保留区域，再放回原位置的同尺寸画布上，让裁掉的部分露出下层。
+        // 主轨道片段填背景色；画中画片段填透明，主轨道和其它图层的画面才能透出来。
+        // 裁剪框按画面自身方向记录（cropL/T/R/B），先按上面的旋转、翻转换算到此刻画面方向
         //（与界面的 ImageEd.js cropOnScreen 相同）。
         QString cropFilter;
         {
@@ -854,8 +852,10 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
                     const int kw = std::max(2, static_cast<int>(std::trunc(pw * std::max(0.05, 1.0 - cl - cr) / 2.0)) * 2);
                     const int kh = std::max(2, static_cast<int>(std::trunc(ph * std::max(0.05, 1.0 - ct - cb) / 2.0)) * 2);
                     // pad 的宽高必须写成具体数值：crop 之后的 iw / ih 是裁剪后的小画面，不是原画面
+                    // 主轨道裁掉的地方填背景色；画中画裁掉的地方必须透明，下层画面才能透出来
+                    const QString cropPadColor = overlay ? QStringLiteral("black@0.0") : bgColor;
                     cropFilter = QStringLiteral("crop=%1:%2:%3:%4,pad=%5:%6:%3:%4:color=%7,")
-                                     .arg(kw).arg(kh).arg(kx).arg(ky).arg(pw).arg(ph).arg(padColor);
+                                     .arg(kw).arg(kh).arg(kx).arg(ky).arg(pw).arg(ph).arg(cropPadColor);
                 }
             }
         }
@@ -882,7 +882,7 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
         vf.chop(1);     // 去掉末尾的逗号
 
         // 画布：导出尺寸，持续这个片段显示的时长。主轨道片段的画布填背景色；
-        // 主轨道之外的片段的画布是透明的（画中画片段的四周），主轨道的画面才能透出来
+        // 画中画片段的画布是透明的（包括四周留白与裁剪让出的地方），下层画面才能透出来
         const bool transparent = overlay;
         // 透明合成要用能保留透明通道的像素格式（默认格式会把透明部分变成不透明的黑色）
         const QString composeFormat = transparent ? QStringLiteral(":format=yuv444") : QString();
