@@ -319,7 +319,8 @@ Item {
                 SectionTitle { text: "画面尺寸" }
                 Choices {
                     Layout.fillWidth: true
-                    items: ["跟随素材", "1920×1080", "1280×720", "1080×1920", "720×720"]
+                    items: ["跟随素材", "1920×1080", "1440×1080", "1920×818", "1920×960", "1920×1038",
+                            "1080×1920", "1080×1440", "1080×2340", "1080×1080", "1080×2160", "1280×720", "720×720"]
                     current: ed.exportSize === "auto" ? "跟随素材" : ed.exportSize.replace("x", "×")
                     onPicked: (v) => ed.exportSize = v === "跟随素材" ? "auto" : v.replace("×", "x")
                 }

@@ -7,8 +7,8 @@
 // 图片片段直接显示图片分析通道里的画面（与空间视图同一份数据，色彩管理一致，
 // 动图会照常播放）；视频片段由视频工具取帧。
 //
-// 选中片段后，可以在画面上按住拖动来移动位置，滚轮 / 双指捏合缩放画面
-// （画面连同裁剪框、手柄一起缩放，与空间视图一致）；
+// 点画中画片段的画面可以直接选中它；选中片段后，可以在画面上按住拖动来移动位置，
+// 滚轮 / 双指捏合缩放画面（画面连同裁剪框、手柄一起缩放，与空间视图一致）；
 // 拖画面边上的手柄（四条边与四个角）裁剪画面：框外的部分不显示，露出背景色，
 // 框内的部分保持原来的大小和位置。
 //
@@ -47,6 +47,22 @@ Item {
         return Qt.rect(Math.round((stage.width - s.w) / 2), Math.round((stage.height - s.h) / 2),
                        Math.max(2, Math.round(s.w)), Math.max(2, Math.round(s.h)))
     }
+
+    // 画布比例选项（即导出尺寸）：v 为 exportSize 的值，r 为宽高比（画小示意图用）。
+    // 分辨率都取偶数，视频工具要求宽高为偶数
+    readonly property var ratioOptions: [
+        { t: "适应（原始）", v: "auto" },
+        { t: "16:9", v: "1920x1080", r: 16 / 9 },
+        { t: "4:3", v: "1440x1080", r: 4 / 3 },
+        { t: "2.35:1", v: "1920x818", r: 2.35 },
+        { t: "2:1", v: "1920x960", r: 2.0 },
+        { t: "1.85:1", v: "1920x1038", r: 1.85 },
+        { t: "9:16", v: "1080x1920", r: 9 / 16 },
+        { t: "3:4", v: "1080x1440", r: 0.75 },
+        { t: "5.8 寸", v: "1080x2340", r: 9 / 19.5 },
+        { t: "1:1", v: "1080x1080", r: 1.0 },
+        { t: "1:2", v: "1080x2160", r: 0.5 }
+    ]
 
     // 当前图片片段在分析通道里的画面；不是图片或没有打开时返回 undefined。
     // 通道按文件对应（视频片段不占通道），所以这里按路径查找。
@@ -97,6 +113,48 @@ Item {
         const w = (rot ? r.h : r.w) * s, h = (rot ? r.w : r.h) * s
         return Qt.rect(r.x + (r.w - w) / 2 + pv.cur.posX * canvasItem.width,
                        r.y + (r.h - h) / 2 + pv.cur.posY * canvasItem.height, w, h)
+    }
+
+    // 画中画片段的画面在画布上的范围（与 OverlayPicture 的几何一致：等比适配、缩放、
+    // 居中后按 posX / posY 偏移；旋转 90°/270° 时宽高互换）
+    function overlayRect(i) {
+        const c = ed.clips[i]
+        if (!c || !ed.isOverlay(c)) return null
+        const r = contentRect(c)
+        const s = c.scale || 1
+        const rot = ((Math.round(c.rotation || 0) % 360) + 360) % 360
+        const w = (rot === 90 || rot === 270 ? r.h : r.w) * s
+        const h = (rot === 90 || rot === 270 ? r.w : r.h) * s
+        const cx = r.x + r.w / 2 + (c.posX || 0) * canvasItem.width
+        const cy = r.y + r.h / 2 + (c.posY || 0) * canvasItem.height
+        return Qt.rect(cx - w / 2, cy - h / 2, w, h)
+    }
+    // 播放位置处盖在这个点上的最上面的画中画片段（后加入的优先）；没有时返回 -1
+    function overlayHit(x, y) {
+        const list = ed.overlaysAt(ed.playhead)
+        for (let k = list.length - 1; k >= 0; --k) {
+            const r = overlayRect(list[k])
+            if (r && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) return list[k]
+        }
+        return -1
+    }
+    // 滚轮 / 捏合缩放的目标片段：所选的主轨道片段，或此刻正在显示的所选画中画片段
+    function zoomTarget() {
+        if (pv.adjustable) return pv.current
+        const i = ed.selected
+        if (i >= 0 && i < ed.clips.length && ed.isOverlay(ed.clips[i])) {
+            const s = ed.clipStart(i)
+            if (ed.playhead >= s - 0.0005 && ed.playhead < s + ed.displayDur(ed.clips[i]) - 0.0005) return i
+        }
+        return -1
+    }
+
+    // 「比例」按钮上显示的文字：当前比例的名称，或者自定义尺寸（如 640 × 360）
+    function _ratioLabel() {
+        for (let k = 0; k < ratioOptions.length; ++k)
+            if (ratioOptions[k].v === ed.exportSize) return ratioOptions[k].t
+        const d = ed._exportDims
+        return d.w + "×" + d.h
     }
 
     // ── 视频取帧 ──
@@ -255,11 +313,12 @@ Item {
         if (JSON.stringify(before.clips) !== JSON.stringify(ed.clips)) ed._commit(before)
         else ed._afterChange()
     }
-    // 缩放所选画面（滚轮 / 双指捏合调用）：只改片段的 scale，画面以自身中心为基准放大缩小。
+    // 缩放某个片段的画面（滚轮 / 双指捏合调用）：只改片段的 scale，画面以自身中心为基准放大缩小。
     // 裁剪框、边线、手柄都按比例附着在画面上，会随画面一起缩放，与空间视图的行为一致。
-    function _zoomSelected(k) {
-        if (pv.cur === null || !(k > 0)) return
-        ed._setClip(pv.current, { scale: Ed.clamp(pv.cur.scale * k, 0.1, 8) })
+    function _zoomSelected(i, k) {
+        const c = i >= 0 && i < ed.clips.length ? ed.clips[i] : null
+        if (!c || !(k > 0)) return
+        ed._setClip(i, { scale: Ed.clamp((c.scale || 1) * k, 0.1, 8) })
     }
     Timer { id: wheelCommit; interval: 450; onTriggered: {
         if (pv._wheelBefore) { ed._commit(pv._wheelBefore); pv._wheelBefore = null } } }
@@ -312,6 +371,78 @@ Item {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: (m) => ed.analysisView = m.x > 75
+                }
+            }
+            // 画布比例（导出尺寸）：从「比例」按钮下方弹出，点外面或 Esc 关闭
+            ImageEdButton {
+                id: btnRatio
+                objectName: "btnRatio"
+                icon: "crop"; text: pv._ratioLabel(); flat: false
+                tip: "画布比例（决定导出画面的宽高比）"
+                checked: ratioMenu.opened
+                onClicked: ratioMenu.opened ? ratioMenu.close() : ratioMenu.open()
+            }
+            Popup {
+                id: ratioMenu
+                x: Math.max(0, btnRatio.mapToItem(pv, 0, 0).x - 60)
+                y: btnRatio.mapToItem(pv, 0, 0).y + btnRatio.height + 6
+                padding: 6
+                modal: false; dim: false
+                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 110 } }
+                exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }
+                background: Rectangle { color: "#e8202027"; border.color: "#3a3a44"; border.width: 1; radius: 6 }
+                contentItem: Column {
+                    spacing: 1
+                    Repeater {
+                        model: pv.ratioOptions
+                        delegate: Item {
+                            id: row
+                            required property var modelData
+                            readonly property bool on: (ed.exportSize === modelData.v)
+                            width: 190; height: 28
+                            // 悬停底色
+                            Rectangle {
+                                anchors.fill: parent; radius: 4
+                                color: rowMa.containsMouse ? "#2a2a32" : "transparent"
+                            }
+                            Row {
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                                spacing: 8
+                                Text {
+                                    text: row.modelData.t; font.pixelSize: 12
+                                    color: row.on ? "#ffffff" : Ed.cText
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 110; elide: Text.ElideRight
+                                }
+                                // 宽高比示意框（按选项的比例画一个小方框）
+                                Item {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 24; height: 24
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        readonly property real fit: 20 / Math.max(row.modelData.r || 1, 1 / (row.modelData.r || 1))
+                                        width: (row.modelData.r || 1) >= 1 ? 20 : Math.max(4, fit)
+                                        height: (row.modelData.r || 1) >= 1 ? Math.max(4, fit) : 20
+                                        color: "transparent"
+                                        border.color: row.on ? "#ffffff" : "#9a9fa8"; border.width: 1
+                                    }
+                                }
+                                Text {
+                                    text: row.on ? "✓" : " "; font.pixelSize: 12; color: "#ffffff"
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 14; horizontalAlignment: Text.AlignHCenter
+                                }
+                            }
+                            MouseArea {
+                                id: rowMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: { ed.exportSize = row.modelData.v; ratioMenu.close() }
+                            }
+                        }
+                    }
                 }
             }
             // 右侧面板被收起时，在这里重新展开
@@ -518,7 +649,9 @@ Item {
                 }
             }
 
-            // 按住拖动移动画面；滚轮缩放
+            // 按住拖动移动画面；滚轮缩放。
+            // 主轨道画面被选中时行为不变；按在画中画画面上时，先把它选中，
+            // 之后这次按住就当作拖动它（与剪映一致：点一下选中，按住可以直接拖）
             MouseArea {
                 objectName: "canvasMa"
                 anchors.fill: parent
@@ -531,34 +664,45 @@ Item {
                 property real startY: 0
                 property real posX0: 0
                 property real posY0: 0
+                // 这次按住要拖动的片段（按下时决定，拖动过程中不变）
+                property int dragTarget: -1
                 onPressed: (m) => {
-                    // 按下时所显示的片段没有被选中：这次按住只是用来取消选中，不调整任何画面
-                    adjusting = pv.adjustable
-                    if (!adjusting) { ed.selection = []; return }
-                    // 按下的位置在画面之外（画布上的空白处）：当作点击空白处，取消选中，不拖动画面。
-                    // 否则画面被选中时，在画布上任何地方按下都会变成拖动画面，就没法取消选中了
-                    const r = pv.shownRect
-                    if (m.x < r.x || m.y < r.y || m.x > r.x + r.width || m.y > r.y + r.height) {
+                    // 主轨道画面被选中：沿用原来的行为（在画面空白处按下取消选中）
+                    if (pv.adjustable) {
+                        adjusting = true
+                        const r = pv.shownRect
+                        if (m.x < r.x || m.y < r.y || m.x > r.x + r.width || m.y > r.y + r.height) {
+                            adjusting = false
+                            ed.selection = []
+                            return
+                        }
+                        dragTarget = pv.current
+                    } else {
                         adjusting = false
-                        ed.selection = []
-                        return
+                        // 按在画中画画面上：选中它，这次按住直接用来拖动它
+                        const hit = pv.overlayHit(m.x, m.y)
+                        if (hit < 0) { ed.selection = []; return }
+                        ed.clickClip(hit, 0)
+                        dragTarget = hit
                     }
                     before = ed._snap()
                     startX = m.x; startY = m.y
-                    posX0 = pv.cur.posX; posY0 = pv.cur.posY
+                    posX0 = ed.clips[dragTarget].posX || 0
+                    posY0 = ed.clips[dragTarget].posY || 0
                 }
                 onPositionChanged: (m) => {
-                    if (!pressed || !adjusting || pv.cur === null) return
+                    if (!pressed || before === null || dragTarget < 0 || dragTarget >= ed.clips.length) return
                     let px = posX0 + (m.x - startX) / canvasItem.width
                     let py = posY0 + (m.y - startY) / canvasItem.height
                     // 靠近中心时吸附，方便回到居中
                     if (Math.abs(px) < 0.01) px = 0
                     if (Math.abs(py) < 0.01) py = 0
-                    ed._setClip(pv.current, { posX: Ed.clamp(px, -2, 2), posY: Ed.clamp(py, -2, 2) })
+                    ed._setClip(dragTarget, { posX: Ed.clamp(px, -2, 2), posY: Ed.clamp(py, -2, 2) })
                 }
-                onReleased: if (before) { pv._endAdjust(before); before = null }
+                onReleased: { if (before) { pv._endAdjust(before); before = null } dragTarget = -1 }
                 onWheel: (w) => {
-                    if (!pv.adjustable) return
+                    const i = pv.zoomTarget()
+                    if (i < 0) return
                     if (!pv._wheelBefore) pv._wheelBefore = ed._snap()
                     // 与空间视图一致：累积 ±120 才缩放一次（factor 1.1），
                     // 触控板轻扫不会一次触发多档缩放
@@ -568,7 +712,7 @@ Item {
                     else if (pv._wheelAccum <= -120) { dir = -1; pv._wheelAccum += 120 }
                     if (dir !== 0) {
                         // 画面连同裁剪框、手柄一起缩放（与空间视图一致）
-                        pv._zoomSelected(dir > 0 ? 1.1 : 1 / 1.1)
+                        pv._zoomSelected(i, dir > 0 ? 1.1 : 1 / 1.1)
                         wheelCommit.restart()
                     }
                 }
@@ -584,12 +728,13 @@ Item {
                     if (!active && before) { pv._endAdjust(before); before = null }
                 }
                 onScaleChanged: {
-                    if (!pv.adjustable || pv.cur === null) return
+                    const i = pv.zoomTarget()
+                    if (i < 0 || i >= ed.clips.length) return
                     var delta = scale / lastScale
                     if (delta > 0.999 && delta < 1.001) return
                     lastScale = scale
                     if (!before) before = ed._snap()
-                    pv._zoomSelected(delta)
+                    pv._zoomSelected(i, delta)
                 }
             }
             // ── 所选画面的裁剪框 ──

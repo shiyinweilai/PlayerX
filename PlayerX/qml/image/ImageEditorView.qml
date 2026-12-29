@@ -1047,7 +1047,8 @@ Item {
         _nextSeq = Math.max(maxSeq + 1, d.nextSeq || 1)
         fps = d.fps === 24 || d.fps === 60 ? d.fps : 30
         draftName = d.draftName || ""
-        exportSize = ["auto", "1280x720", "1920x1080", "1080x1920", "720x720"].indexOf(d.exportSize) >= 0 ? d.exportSize : "auto"
+        exportSize = ["auto", "1280x720", "1920x1080", "1080x1920", "720x720", "1440x1080", "1920x818",
+                      "1920x960", "1920x1038", "1080x1440", "1080x2340", "1080x1080", "1080x2160"].indexOf(d.exportSize) >= 0 ? d.exportSize : "auto"
         exportBg = d.exportBg === "white" ? "white" : "black"
         imageDuration = d.imageDuration > 0 ? d.imageDuration : 3
         // 时间线缩放属于查看方式，不从草稿恢复：始终用默认值（pxPerSec 的初始值），
@@ -1622,8 +1623,12 @@ Item {
                 Layout.fillWidth: true; spacing: 6
                 Repeater {
                     model: [{ t: "跟随素材", v: "auto" }, { t: "1920×1080", v: "1920x1080" },
-                            { t: "1280×720", v: "1280x720" }, { t: "1080×1920", v: "1080x1920" },
-                            { t: "720×720", v: "720x720" }]
+                            { t: "1440×1080", v: "1440x1080" }, { t: "1920×818", v: "1920x818" },
+                            { t: "1920×960", v: "1920x960" }, { t: "1920×1038", v: "1920x1038" },
+                            { t: "1080×1920", v: "1080x1920" }, { t: "1080×1440", v: "1080x1440" },
+                            { t: "1080×2340", v: "1080x2340" }, { t: "1080×1080", v: "1080x1080" },
+                            { t: "1080×2160", v: "1080x2160" },
+                            { t: "1280×720", v: "1280x720" }, { t: "720×720", v: "720x720" }]
                     ImageEdButton {
                         required property var modelData
                         enabled: !ed.exporting
