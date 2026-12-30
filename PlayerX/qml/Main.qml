@@ -157,8 +157,6 @@ ApplicationWindow {
     function syncNoticeBar() {
         if (typeof NoticeBar === "undefined" || !NoticeBar) return
         NoticeBar.setVisible(root.currentTab === "play")
-        // Windows 侧导出按钮在自绘标题栏里（AppMenuBar.qml 直接绑定 _editorShown / _editorExportEnabled），
-        // 此调用在 Windows 上为空操作。
         NoticeBar.setEditorButtons(root._editorShown, root._editorExportEnabled)
     }
 
@@ -167,8 +165,6 @@ ApplicationWindow {
         if (!root._editorExportEnabled) return
         imageViewComp.editorView.requestExport()
     }
-
-
 
     // ─── 沉浸模式 ───────────────────────────────────────────────────────
     // true 表示已进入"独立子界面"：左右导航栏 / 参考图栏 全部隐藏，

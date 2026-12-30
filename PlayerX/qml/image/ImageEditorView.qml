@@ -79,6 +79,8 @@ Item {
     property bool exporting: false
     property real exportRatio: 0
     property bool exportDialogOpen: false
+    // 最近一次导出成功的文件路径：导出设置弹窗里的「打开所在文件夹」按钮使用
+    property string lastExportPath: ""
     // 正在导出当前画面为图片：期间预览区不再取视频帧（取帧一次只能处理一个请求，会互相打断）
     property bool frameExportBusy: false
 
@@ -1149,6 +1151,7 @@ Item {
         }
         exporting = true
         exportRatio = 0
+        lastExportPath = ""
         // 文字先渲染成与导出画面同尺寸的图片，再交给底层按时间段叠加
         _exportTexts(function(overlays) {
             media.exportTimeline(list, { width: _exportDims.w, height: _exportDims.h,
@@ -1435,11 +1438,16 @@ Item {
         function onExportProgress(ratio) { ed.exportRatio = ratio }
         function onExportFinished(ok, path, message) {
             ed.exporting = false
+            ed.lastExportPath = ok ? path : ""
+            if (ok) {
+                // 成功：导出设置弹窗保持打开，底部已有「打开所在文件夹」按钮，
+                // 不再弹居中结果提示，避免两个弹窗叠在一起。
+                ed.exportDialogOpen = true
+                return
+            }
+            // 失败：关掉设置弹窗，沿用居中提示说明原因
             ed.exportDialogOpen = false
-            const d = ed._exportDims
-            ed.exportFinished(ok, path,
-                              ok ? Ed.baseName(path) : message,
-                              ok ? Ed.durText(ed.totalDuration()) + " · " + d.w + " × " + d.h : "")
+            ed.exportFinished(false, path, message, "")
         }
     }
 
@@ -1656,7 +1664,7 @@ Item {
         parent: Overlay.overlay
         x: (parent.width - width) / 2
         y: (parent.height - height) / 2
-        width: 380
+        width: 460
         padding: 22
         modal: true
         focus: true
@@ -1746,7 +1754,7 @@ Item {
                 color: Ed.cText; font.pixelSize: 12
             }
             RowLayout {
-                Layout.fillWidth: true; Layout.topMargin: 6; spacing: 10
+                Layout.fillWidth: true; Layout.topMargin: 6; spacing: 8
                 ImageEdButton {
                     visible: !ed.exporting
                     icon: "image"; text: "导出当前画面为图片"; flat: false; size: 32
@@ -1755,19 +1763,19 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 ImageEdButton {
-                    visible: !ed.exporting
-                    text: "取消"; flat: false; size: 32
-                    onClicked: exportDialog.close()
+                    visible: !ed.exporting && ed.lastExportPath.length > 0
+                    icon: "folder"; text: "打开所在文件夹"; flat: false; size: 32
+                    tip: "打开最近一次导出文件所在文件夹"
+                    onClicked: Fs.revealInFileManager(ed.lastExportPath)
                 }
                 ImageEdButton {
-                    visible: ed.exporting
-                    text: "取消导出"; flat: false; size: 32
-                    onClicked: ed.cancelExport()
-                }
-                ImageEdButton {
-                    visible: !ed.exporting
-                    text: "开始导出"; icon: "export"; accent: true; size: 32
-                    onClicked: ed.startExport()
+                    // 导出与取消共用一个按钮：空闲时是「开始导出」，导出中变成「取消导出」；
+                    // 关闭弹窗用右上角的 ×
+                    text: ed.exporting ? "取消导出" : "开始导出"
+                    icon: ed.exporting ? "" : "export"
+                    accent: !ed.exporting
+                    flat: false; size: 32
+                    onClicked: ed.exporting ? ed.cancelExport() : ed.startExport()
                 }
             }
         }
