@@ -32,6 +32,21 @@ Item {
         { key: "note",    name: "片尾",     sample: "完",       size: 72, bold: true,  x: 0, y: 0, color: "#f2d24b" }
     ]
 
+    // 在素材库任意位置按下时结束文字输入（输入框不再占用键盘）。只旁听按下，
+    // 不拦截素材卡片、按钮自己的点击与拖动；搜索框内部按下由搜索框自己处理
+    //（在搜索框里点一下是为了输入，不能把刚拿到的焦点又释放掉）
+    TapHandler {
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        gesturePolicy: TapHandler.WithinBounds
+        grabPermissions: PointerHandler.CanNotPassApproval
+        onTapped: (eventPoint) => {
+            const p = lib.mapFromItem(searchInput, 0, 0)
+            const inSearch = eventPoint.position.x >= p.x - 27 && eventPoint.position.x <= p.x + searchInput.width + 28
+                            && eventPoint.position.y >= p.y - 8 && eventPoint.position.y <= p.y + searchInput.height + 8
+            if (!inSearch) ed.endTextEditing()
+        }
+    }
+
     // 当前显示的素材（按素材库的顺序过滤后）
     function shownPaths() {
         const out = []
@@ -322,6 +337,10 @@ Item {
                     color: Ed.cText; font.pixelSize: 12
                     clip: true; selectByMouse: true
                     selectionColor: "#66ffffff"
+                    // 输入框获得焦点后，键盘输入会一直进入这里、剪辑快捷键全部失效。
+                    // 所以焦点只在输入框内保留：按 Esc、或鼠标在输入框以外按下时释放焦点
+                    //（释放后快捷键恢复；搜索条件保持不变）
+                    Keys.onEscapePressed: { searchInput.focus = false; searchInput.text = "" }
                     Text { anchors.fill: parent; visible: searchInput.text.length === 0 && !searchInput.activeFocus
                         text: "搜索素材"; color: Ed.cDim2; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter }
                     onTextChanged: lib.query = text

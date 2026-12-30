@@ -40,12 +40,87 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import PlayerX 1.0
 import PlayerX.ImageTools 1.0
+import "ImageEd.js" as Ed
 
 Item {
     id: canvasView
     clip: true
 
     property var slotImageFunc: null
+    // 剪辑工作区根（ImageEditorView）。时间线上的视频片段在画布里显示为视频图层：
+    // 每个视频片段一个图层，显示播放位置处的画面，可拖动、缩放（见 ImageCanvasVideoLayer）
+    property var editor: null
+    // 视频取帧用的底层接口（由 editor.mediaEngine 提供）
+    readonly property var mediaEngine: editor ? editor.mediaEngine : null
+    readonly property var videoClips: {
+        if (!editor) return []
+        const out = []
+        const clips = editor.clips
+        for (let i = 0; i < clips.length; ++i)
+            if (clips[i] && clips[i].isVideo && clips[i].width > 0 && clips[i].height > 0) out.push(i)
+        return out
+    }
+    // 当前选中的视频图层（对应时间线片段的序号；-1 表示没有）
+    property int selectedVideo: -1
+    function selectVideo(layerItem) {
+        selectedVideo = editor ? editor.clips.indexOf(layerItem.clip) : -1
+        // 取消图片图层的选中，避免两边同时出现选中框
+        if (selectedVideo >= 0) clearSelection()
+        // 同步选中时间线上的片段：右侧属性面板显示它的参数（与时间线里点选一致）
+        if (editor && selectedVideo >= 0) {
+            editor.clickClip(selectedVideo, 0)
+            editor.selectedText = -1
+        }
+    }
+    // 取消视频图层选中（点到画布空白处时调用）
+    function clearVideoSelection() { selectedVideo = -1 }
+    // 画布坐标 (x, y) 处最上面的视频图层；没有时返回 null。
+    // 注意返回的是图层对象（不是序号），调用处用 !== null 判断
+    function _videoAtPoint(x, y) {
+        const items = videoLayerRepeater.count
+        for (let i = items - 1; i >= 0; --i) {
+            const it = videoLayerRepeater.itemAt(i)
+            if (!it || !it.visible || !it.clip) continue
+            // 图层的显示位置包含拖动中的偏移
+            const px = it.x + it.dragDx, py = it.y + it.dragDy
+            if (x >= px && x <= px + it.width && y >= py && y <= py + it.height) return it
+        }
+        return null
+    }
+    // 视频图层的拖动、缩放写回片段参数（与时间线预览、导出共用），并记入时间线的撤销历史
+    function beginVideoStep() { return editor ? editor._snap() : null }
+    function endVideoStep(before) { if (editor && before) editor._commit(before) }
+    function setVideoPos(clip, x, y) {
+        if (!editor) return
+        const i = editor.clips.indexOf(clip)
+        if (i >= 0) editor._setClip(i, { posX: x, posY: y })
+    }
+    function zoomVideo(clip, k) {
+        if (!editor) return
+        const i = editor.clips.indexOf(clip)
+        if (i >= 0) editor._setClip(i, { scale: Ed.clamp((clip.scale || 1) * k, 0.1, 8) })
+    }
+    function setVideoScale(clip, s) {
+        if (!editor) return
+        const i = editor.clips.indexOf(clip)
+        if (i >= 0) editor._setClip(i, { scale: Ed.clamp(s, 0.1, 8) })
+    }
+    // 视频图层的层级：在图片图层之上、指针交互层之下。
+    // 交互层（层级 50）固定铺满画布、统一处理图片与视频的点选、拖动；
+    // 视频图层不能放在交互层之上，否则要么挡住交互层、要么需要再铺一块区域而拦截图片的点击
+    //（曾因此出现图片点不了、视频拖不动）。
+    // 图片图层的层级 = 叠放顺序 + 2，这里取「比最大叠放顺序大、又小于 50」的值；
+    // 叠放顺序特别大时退回到紧贴交互层之下
+    readonly property real videoLayerZ: Math.min(49, _maxImageZ() + 3)
+    function _maxImageZ() {
+        const ls = ImageCanvas.layers
+        let m = 0
+        for (let i = 0; i < ls.length; ++i) {
+            const z = ls[i] && ls[i].z !== undefined ? Number(ls[i].z) : i
+            if (z > m) m = z
+        }
+        return m
+    }
     property string renderMode: "standard"
     property bool infoVisible: true
     property int labelMode: 0
@@ -859,6 +934,26 @@ Item {
         }
     }
 
+    // ── 视频图层（时间线上的视频片段）──
+    // 图片图层与图片通道一一对应，视频不占图片通道，所以单独用一组图层显示：
+    // 每个视频片段一个图层，显示播放位置处的画面，可拖动、缩放、点选（见 ImageCanvasVideoLayer）。
+    // 层级在图片图层之上、指针交互层之下：指针交互层只处理图片图层的点选 / 拖动 / 空白取消选中
+    Repeater {
+        id: videoLayerRepeater
+        model: canvasView.videoClips.length
+        ImageCanvasVideoLayer {
+            required property int index
+            readonly property int clipIndex: canvasView.videoClips[index]
+            // 层级直接设在图层上（设在 Repeater 上的 z 不会作用到它生成的子项）
+            z: canvasView.videoLayerZ
+            canvas: canvasView
+            clip: canvasView.editor ? canvasView.editor.clips[clipIndex] || null : null
+            playhead: canvasView.editor ? canvasView.editor.playhead : 0
+            ordinal: index
+            selected: canvasView.selectedVideo === clipIndex
+        }
+    }
+
     // ── 指针交互层（根级，固定铺满画布，坐标即视口坐标）──
     // 职责：点选图层 / 点空白取消选中 / 拖动 / 滚轮缩放，全部在这一块处理。
     // 重要：这块区域绝不能绑定图层几何。若让它跟随图层移动，鼠标相对它的局部
@@ -870,17 +965,19 @@ Item {
         anchors.fill: parent
         z: 50
         hoverEnabled: true
-        // 光标：拖动中抓手；悬停在任意图层上开手；空白处箭头
+        // 光标：拖动中抓手；悬停在任意图层（图片或视频）上开手；空白处箭头
         cursorShape: pressed ? Qt.ClosedHandCursor
-                            : (moveArea._hoverLayer >= 0 ? Qt.OpenHandCursor : Qt.ArrowCursor)
+                            : ((moveArea._hoverLayer >= 0 || moveArea._hoverVideo) ? Qt.OpenHandCursor : Qt.ArrowCursor)
         preventStealing: true
-        // 只要画布上有图层就始终启用：这块区域同时负责拖动、点选与取消选中。
+        // 只要画布上有图层（图片或视频）就始终启用：这块区域同时负责拖动、点选与取消选中。
         // 不能依赖 selected —— 否则一旦取消选中它就失效，再点图层也选不回来。
-        enabled: layerCount > 0
+        enabled: layerCount > 0 || canvasView.videoClips.length > 0
 
-        // 鼠标当前悬停的图层索引（仅用于光标形状）
+        // 鼠标当前悬停的图层索引（仅用于光标形状）。视频图层在图片之上：悬停在视频上也算
         readonly property int _hoverLayer: enabled && containsMouse
             ? canvasView._layerAtPoint(mouseX, mouseY) : -1
+        property bool _hoverVideo: enabled && containsMouse
+            ? !!(canvasView._videoAtPoint(mouseX, mouseY)) : false
 
         // 按下时的锚点（全部为画布坐标）
         property real sx: 0; property real sy: 0
@@ -888,31 +985,90 @@ Item {
         // 本次按住是否真的拖动过：只有拖动过，松手时才执行吸附。
         // 这样「单击选中」不会把图层悄悄挪到附近的引导线上。
         property bool dragged: false
+        // 这次按住拖动的视频图层（按在视频上时）；null 表示这次按的是图片或空白
+        property var videoDrag: null
+        property var videoBefore: null
 
-        onPressed: (m) => {
-            const hit = _pressAt(m.x, m.y)
+        // 按下 / 移动 / 松开的实际逻辑抽成函数，handler 只转发。
+        // 这样验证脚本可以直接调用同一份逻辑（合成鼠标事件在这台机器上送不进应用）
+        function pressAt(x, y) {
+            // 视频图层在图片图层之上：先看是否按在视频上
+            const vid = canvasView._videoAtPoint(x, y)
+            if (vid !== null) {
+                canvasView.selectVideo(vid)
+                moveArea.videoDrag = vid
+                moveArea.sx = x; moveArea.sy = y
+                moveArea.dragged = false
+                vid.dragDx = 0; vid.dragDy = 0
+                vid._dragging = true
+                moveArea.videoBefore = canvasView.beginVideoStep()
+                clearGuides()
+                return
+            }
+            const hit = _pressAt(x, y)
             if (hit < 0) return
             // 按在图层上即开始记录；若最终没有拖动，结束时不会有变化、不记入历史
             _beginStep("移动")
-            moveArea.sx = m.x; moveArea.sy = m.y
+            moveArea.sx = x; moveArea.sy = y
             moveArea.dragged = false
             clearGuides()
         }
-        onPositionChanged: (m) => {
-            if (!pressed || !sel) return
+        function moveTo(x, y) {
+            // 拖动视频：只更新显示偏移，画面直接跟随鼠标（鼠标区域固定不动，坐标即画布坐标）
+            if (moveArea.videoDrag !== null) {
+                moveArea.videoDrag.dragDx = x - moveArea.sx
+                moveArea.videoDrag.dragDy = y - moveArea.sy
+                return
+            }
+            if (!sel) return
             if (!moveArea.dragged) {
                 // 位移超过 1px 才算拖动，过滤单击时的手部抖动
-                if (Math.abs(m.x - moveArea.sx) + Math.abs(m.y - moveArea.sy) <= 1) return
+                if (Math.abs(x - moveArea.sx) + Math.abs(y - moveArea.sy) <= 1) return
                 moveArea.dragged = true
             }
-            _updateDrag(m.x, m.y)
+            _updateDrag(x, y)
         }
-        onReleased: {
+        function releaseAt() {
+            // 松开视频：把位置写回片段参数（原位置 + 位移），靠近画布中心时吸附，并提交撤销记录
+            if (moveArea.videoDrag !== null) {
+                _releaseVideoDrag()
+                return
+            }
             if (moveArea.dragged) _finishDrag()
             clearGuides()
             _endStep()
         }
-        onCanceled: { clearGuides(); _endStep() }
+        onPressed: (m) => pressAt(m.x, m.y)
+        onPositionChanged: (m) => { if (pressed) moveTo(m.x, m.y) }
+        onReleased: releaseAt()
+        onCanceled: {
+            if (moveArea.videoDrag !== null) {
+                moveArea.videoDrag.dragDx = 0; moveArea.videoDrag.dragDy = 0
+                moveArea.videoDrag._dragging = false
+                moveArea.videoDrag = null
+                moveArea.videoBefore = null
+                return
+            }
+            clearGuides(); _endStep()
+        }
+        // 松开视频图层时的收尾
+        function _releaseVideoDrag() {
+            const vl = moveArea.videoDrag
+            if (vl && vl.clip) {
+                const w = Math.max(1, canvasView.width), h = Math.max(1, canvasView.height)
+                let x = (Number(vl.clip.posX) || 0) + vl.dragDx / w
+                let y = (Number(vl.clip.posY) || 0) + vl.dragDy / h
+                // 靠近画布中心时吸附（只在松手时做一次，拖动中不吸附）
+                if (Math.abs(x) < 0.01) x = 0
+                if (Math.abs(y) < 0.01) y = 0
+                vl.dragDx = 0; vl.dragDy = 0
+                vl._dragging = false
+                canvasView.setVideoPos(vl.clip, Ed.clamp(x, -2, 2), Ed.clamp(y, -2, 2))
+                canvasView.endVideoStep(moveArea.videoBefore)
+            }
+            moveArea.videoDrag = null
+            moveArea.videoBefore = null
+        }
         // 滚轮缩放选中图层（此区域铺满画布，滚轮事件在此处理）。
         // 与空间视图其他布局一致：累积 ±120 才缩放一次（factor 1.1），
         // 避免触控板一次轻扫触发多档缩放、灵敏度太高的问题。
@@ -920,6 +1076,23 @@ Item {
         // 同样走这条累积路径，与鼠标滚轮行为一致。
         property real _wheelAccum: 0
         onWheel: (w) => {
+            // 选中的是视频图层：缩放视频（写回片段参数，可撤销）
+            if (canvasView.selectedVideo >= 0 && canvasView.videoClips.indexOf(canvasView.selectedVideo) >= 0) {
+                const vc = canvasView.editor ? canvasView.editor.clips[canvasView.selectedVideo] : null
+                if (vc) {
+                    _wheelAccum += w.angleDelta.y
+                    var vdir = 0
+                    if (_wheelAccum >= 120)      { vdir = 1;  _wheelAccum -= 120 }
+                    else if (_wheelAccum <= -120) { vdir = -1; _wheelAccum += 120 }
+                    if (vdir !== 0) {
+                        const vb = canvasView.beginVideoStep()
+                        canvasView.zoomVideo(vc, vdir > 0 ? 1.1 : 1 / 1.1)
+                        canvasView.endVideoStep(vb)
+                    }
+                    w.accepted = true
+                    return
+                }
+            }
             if (selected < 0) { w.accepted = false; return }
             _wheelAccum += w.angleDelta.y
             var dir = 0
@@ -1032,8 +1205,9 @@ Item {
     // 按下即选中，因此「点一下未选中的图层并直接拖动」可以在同一次按住内完成。
     function _pressAt(cx, cy) {
         const hit = _layerAtPoint(cx, cy)
-        if (hit < 0) { clearSelection(); return -1 }
+        if (hit < 0) { clearSelection(); clearVideoSelection(); return -1 }
         if (hit !== selected) selectLayer(hit)
+        clearVideoSelection()
         const g = ImageCanvas.layerAt(hit)
         moveArea.ox = Number(g.x) || 0; moveArea.oy = Number(g.y) || 0
         return hit

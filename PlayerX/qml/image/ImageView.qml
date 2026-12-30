@@ -639,6 +639,8 @@ Item {
                     }
                     // 「添加图片」按钮复用同一个文件选择框：已有图片时它会把新图追加进来
                     onAddImagesRequested: imageView._openFile()
+                    // 剪辑工作区根：视频图层从这里读取时间线上的视频片段、播放位置
+                    editor: imageView.editorView
                     slotImageFunc: function(slot) { return imageView._slotImage(slot) }
                     renderMode: imageView.renderMode
                     infoVisible: imageView.imageInfoVisible

@@ -614,6 +614,7 @@ Item {
                 // 这次按住要拖动的片段（按下时决定，拖动过程中不变）
                 property int dragTarget: -1
                 onPressed: (m) => {
+                    ed.endTextEditing()
                     // 右键：命中片段就选中并弹出片段菜单（图层 / 复制 / 删除）
                     if (m.button === Qt.RightButton) {
                         const hitR = pv.overlayHit(m.x, m.y)

@@ -122,6 +122,15 @@ Item {
         const f = Window.activeFocusItem
         return !!(f && f.hasOwnProperty("cursorPosition"))
     }
+    // 结束文字输入：把焦点从当前输入框（素材搜索、草稿名称、文字内容等）移走。
+    // 输入框一旦获得焦点，键盘输入会一直进入它、剪辑快捷键全部失效；所以在输入框以外
+    // 的区域按下鼠标时调用它，让键盘立刻回到剪辑操作。输入框自己的点击不受影响
+    //（它们在获得焦点之前调用，或本来就不再把焦点交给输入框）。
+    // 焦点转移到一个不可见的占位元素上，不改变任何可见状态
+    function endTextEditing() {
+        if (!typing) return
+        focusRelay.focus = true
+    }
 
     // 内部状态
     property var _undo: []
@@ -1501,6 +1510,15 @@ Item {
                 ed.libWidth = Ed.clamp(startW + ed.mapFromItem(splitMa, m.x, 0).x - startX, 230, Math.max(230, ed.width * 0.45))
             }
         }
+    }
+
+    // 接收焦点的不可见占位元素：结束文字输入时把焦点移到这里（见 endTextEditing）
+    FocusScope {
+        id: focusRelay
+        width: 0; height: 0
+        visible: false
+        // 占位元素不截获任何按键：按键继续交给快捷键处理
+        Keys.onPressed: (e) => { e.accepted = false }
     }
 
     // 中间：预览 + 时间线

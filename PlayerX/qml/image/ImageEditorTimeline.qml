@@ -219,6 +219,14 @@ Item {
         objectName: "tlToolbar"
         anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
         height: 38
+        // 在工具栏任意位置按下时结束文字输入（输入框不再占用键盘）。
+        // 只旁听按下，不拦截各按钮自己的点击
+        TapHandler {
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            gesturePolicy: TapHandler.WithinBounds
+            grabPermissions: PointerHandler.CanNotPassApproval
+            onTapped: ed.endTextEditing()
+        }
         Row {
             objectName: "tlLeftRow"
             anchors.left: parent.left; anchors.leftMargin: 8
@@ -376,6 +384,7 @@ Item {
                 property real lastX: 0               // 指针在面板中的横坐标（自动滚动时用它刷新选区）
                 property real lastY: 0               // 指针相对刻度下沿的纵坐标
                 onPressed: (m) => {
+                    ed.endTextEditing()
                     if (ed.selection.length > 0) ed.selection = []
                     if (ed.host) ed.host._clearSelection()
                     ed.pause()
@@ -595,7 +604,10 @@ Item {
         width: parent.width
         cursorShape: Qt.ClosedHandCursor
         preventStealing: true
-        onPressed: (m) => { ed.pause(); ed.playhead = Ed.clamp((m.x - tl.originX + flick.contentX) / ed.pxPerSec, 0, ed.totalDuration()) }
+        onPressed: (m) => {
+            ed.endTextEditing()
+            ed.pause(); ed.playhead = Ed.clamp((m.x - tl.originX + flick.contentX) / ed.pxPerSec, 0, ed.totalDuration())
+        }
         onPositionChanged: (m) => { if (pressed) ed.playhead = Ed.clamp((m.x - tl.originX + flick.contentX) / ed.pxPerSec, 0, ed.totalDuration()) }
     }
 
@@ -1016,6 +1028,7 @@ Item {
                 property bool plainClick: false
                 property var before: null
                 onPressed: (m) => {
+                    ed.endTextEditing()
                     // 右键：选中这个片段并弹出片段菜单（图层 / 复制 / 删除）
                     if (m.button === Qt.RightButton) {
                         clipMenu.popupFor(clipItem.index, bodyMa, m.x, m.y)

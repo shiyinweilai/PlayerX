@@ -253,6 +253,7 @@ qt_add_qml_module(PlayerX
         qml/image/ExportResultToast.qml
         qml/image/ImageComposeExportPanel.qml
         qml/image/ImageCanvasView.qml
+qml/image/ImageCanvasVideoLayer.qml
         # 图片剪辑工作区（剪映式：素材库 + 预览 + 属性面板 + 时间线）
         qml/image/ImageEditorView.qml
         qml/image/ImageEditorLibrary.qml
