@@ -476,13 +476,14 @@ Item {
             }
 
             // 主轨道画面的四块裁剪遮罩：裁掉主轨道画面的边缘时填背景色。
-            // z 与主轨画面相同（按加入顺序排序），不会盖住排序在它下层的片段
+            // z 放在所有画中画图层之下（画中画的 z 至少为 1），黑色遮罩只影响主轨道背景，
+            // 不会盖住上层的画中画片段（曾出现大块黑色挡住下方图层）
             Repeater {
                 objectName: "pvCropMasks"
                 model: cropFrame.baseCropped ? 4 : 0
                 Rectangle {
                     required property int index
-                    z: pv.cur ? ed.seqOf(pv.cur) : 0
+                    z: -1
                     readonly property rect r: pv.shownRect
                     readonly property rect k: cropFrame.baseCropRect
                     color: ed.exportBg === "white" ? "#ffffff" : "#000000"

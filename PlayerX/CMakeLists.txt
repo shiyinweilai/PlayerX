@@ -264,6 +264,7 @@ qml/image/ImageCanvasVideoLayer.qml
         qml/image/ImageEdIcon.qml
         qml/image/ImageEdSlider.qml
         qml/image/ImageEdClipMenu.qml
+qml/image/ImageClipEditorDialog.qml
         qml/image/EditorTextLayer.qml
         qml/image/EditorFrameRender.qml
         qml/image/ImageEd.js

@@ -37,6 +37,7 @@ Item {
     property var host: null
     property alias libraryPanel: libraryPanel
     property alias previewPanel: previewPanel
+    property alias clipEditorDialog: clipEditorDialog
     property alias timelinePanel: timelinePanel
     property alias inspectorPanel: inspectorPanel
     // 一次导出结束。ok 表示是否成功；path 为保存路径（失败时为空）；
@@ -624,6 +625,42 @@ Item {
         const s = []
         for (let i = 0; i < clips.length; ++i) s.push(i)
         selection = s
+    }
+
+    // ── 剪映式片段编辑：弹窗里做裁剪 / 旋转 / 翻转，确认后生成独立片段 ──
+    // 与剪映、Premiere 等非编软件一致：非破坏性，不写磁盘新文件、不重编码，
+    // 结果作为一条新的片段记录（新 id / seq，带独立裁剪与旋转参数）加入时间线，
+    // 原片段保留；预览与导出都按新片段的参数渲染，可撤销。
+    property int editClipIndex: -1
+    property bool editDialogOpen: false
+    function openClipEditor(idx) {
+        if (!editing || idx < 0 || idx >= clips.length) return
+        editClipIndex = idx
+        selection = [idx]
+        pause()
+        editDialogOpen = true
+    }
+    // 在弹窗里确认编辑：生成一条新片段（独立 id / seq），替换原片段并保留原片段在素材库里
+    function commitClipEdit(patch) {
+        if (!editing || editClipIndex < 0 || editClipIndex >= clips.length) { editDialogOpen = false; return }
+        const i = editClipIndex
+        const c = clips[i]
+        const merged = Object.assign({}, c, patch)
+        // 给编辑后的片段分配新 id / seq：等同一条独立的新素材进入时间线
+        merged.id = _nextId++
+        merged.seq = _nextSeq++
+        merged.name = (c.name || "未命名") + " · 编辑"
+        const before = _snap()
+        const a = clips.slice()
+        a[i] = merged
+        clips = a
+        _commit(before)
+        editDialogOpen = false
+        showNotice("已完成编辑，原片段仍保留，可撤销")
+    }
+    function cancelClipEdit() {
+        editDialogOpen = false
+        editClipIndex = -1
     }
 
     // ── 片段操作（都会记入撤销历史）──
@@ -1880,5 +1917,20 @@ Item {
             text: ed.notice; color: "#111114"; font.pixelSize: 12
         }
         Behavior on opacity { NumberAnimation { duration: 150 } }
+    }
+
+    // 剪映式片段编辑弹窗（裁剪 / 旋转 / 翻转，确认后生成独立新片段）
+    ImageClipEditorDialog {
+        id: clipEditorDialog
+        parent: ed
+        anchors.centerIn: parent
+        Connections {
+            target: ed
+            function onEditDialogOpenChanged() {
+                if (ed.editDialogOpen) clipEditorDialog.open()
+                else clipEditorDialog.close()
+            }
+        }
+        Component.onCompleted: if (ed.editDialogOpen) clipEditorDialog.open()
     }
 }

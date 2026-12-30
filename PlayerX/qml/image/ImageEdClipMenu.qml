@@ -142,6 +142,15 @@ Menu {
         contentItem: Item { implicitHeight: 1 }
         background: Rectangle { color: "#3a3a44" }
     }
+    // 编辑（剪映式：弹窗裁剪 / 旋转 / 翻转，确认后生成独立新片段）
+    MenuItem {
+        id: miEdit
+        height: 28
+        enabled: menu.editor !== null && menu.editor.editing
+        contentItem: Text { text: "编辑"; font.pixelSize: 12; color: miEdit.enabled ? "#ffffff" : "#6a6a72"; verticalAlignment: Text.AlignVCenter }
+        background: Rectangle { radius: 4; color: miEdit.hovered ? "#2a2a32" : "transparent" }
+        onClicked: { menu.editor.openClipEditor(menu.targetIndex); menu.close() }
+    }
     // 复制一份（复制并粘贴到片段右侧）
     MenuItem {
         id: miCopy
