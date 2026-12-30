@@ -200,16 +200,7 @@ Item {
                 onClicked: ed.stepInfoChannel(1)
             }
         }
-        // 收起面板：之后可以用预览区标题栏上的按钮重新展开
-        ImageEdButton {
-            id: collapseBtn
-            objectName: "inspCollapse"
-            icon: "collapse"; flat: false
-            anchors.right: parent.right; anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            tip: "收起右侧面板"
-            onClicked: ed.inspectorHidden = true
-        }
+        // 收起面板的入口已合并到系统标题栏的四宫格按钮（导出左侧），这里不再重复放一个
     }
 
     // ── 图片信息页：原来的右侧「图片信息」卡片整体放在这里 ──

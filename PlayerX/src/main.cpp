@@ -68,11 +68,10 @@ extern "C" {
 // 实现在 src/qt/MacAppearance.mm（Objective-C++）：
 // 强制 NSApp 深色外观，让系统标题栏 / 原生菜单 / 原生对话框渲染为深色。
 void applyMacDarkAppearance();
-// 标题栏「右侧栏」切换按钮（macOS 原生标题栏 AppKit，挂在标题栏右侧）
-void installTitleBarSidebarButton(QQuickWindow* win, void* ctx, void(*fn)(void*));
 // 标题栏「导出」按钮（macOS 原生标题栏 AppKit，只在图片剪辑界面显示；
 // 点击触发剪辑页的导出）。返回主界面的入口在剪辑页左侧栏的主页图标。
-void installTitleBarEditorButtons(QQuickWindow* win, void* ctx, void(*exportFn)(void*));
+void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
+                                  void(*exportFn)(void*), void(*panelFn)(void*), void(*immersiveFn)(void*));
 // 登录菜单展开拦截：菜单栏「登录/评分人名」点击时在 menuWillOpen 阶段
 // 取消展开（永不出下拉）并回调此处，转而打开 QML 登录对话框。
 void installLoginMenuSuppressor(void* ctx, void(*fn)(void*));
@@ -87,15 +86,20 @@ static void openLoginDialogFromNative(void* ctx) {
     QMetaObject::invokeMethod(static_cast<QObject*>(ctx),
                               "_openLoginDialogFromNative", Qt::QueuedConnection);
 }
-// 标题栏右侧栏按钮点击回调：转发到 QML 根对象的 _onTitleBarSidebarToggle()
-static void onTitleBarSidebarToggleFromNative(void* ctx) {
-    QMetaObject::invokeMethod(static_cast<QObject*>(ctx),
-                              "_onTitleBarSidebarToggle", Qt::QueuedConnection);
-}
 // 标题栏「导出」按钮点击回调：转发到 QML 根对象的 _onTitleBarEditorExport()
 static void onTitleBarEditorExportFromNative(void* ctx) {
     QMetaObject::invokeMethod(static_cast<QObject*>(ctx),
                               "_onTitleBarEditorExport", Qt::QueuedConnection);
+}
+// 标题栏「展开/收起面板」按钮点击回调：转发到 _onTitleBarEditorPanel()
+static void onTitleBarEditorPanelFromNative(void* ctx) {
+    QMetaObject::invokeMethod(static_cast<QObject*>(ctx),
+                              "_onTitleBarEditorPanel", Qt::QueuedConnection);
+}
+// 标题栏「放大预览区/恢复面板」按钮点击回调：转发到 _onTitleBarEditorImmersive()
+static void onTitleBarEditorImmersiveFromNative(void* ctx) {
+    QMetaObject::invokeMethod(static_cast<QObject*>(ctx),
+                              "_onTitleBarEditorImmersive", Qt::QueuedConnection);
 }
 #endif
 
@@ -380,9 +384,9 @@ int main(int argc, char* argv[]) {
     // 登录入口在主界面左侧导航栏底部（LeftNavBar.qml），标题栏不再放个人中心按钮。
     if (!rootObjs.isEmpty()) {
         installTitleBarEditorButtons(qobject_cast<QQuickWindow*>(rootObjs.first()),
-                                     rootObjs.first(), &onTitleBarEditorExportFromNative);
-        installTitleBarSidebarButton(qobject_cast<QQuickWindow*>(rootObjs.first()),
-                                     rootObjs.first(), &onTitleBarSidebarToggleFromNative);
+                                     rootObjs.first(), &onTitleBarEditorExportFromNative,
+                                     &onTitleBarEditorPanelFromNative,
+                                     &onTitleBarEditorImmersiveFromNative);
         installLoginMenuSuppressor(rootObjs.first(), &openLoginDialogFromNative);
         // 标题栏公告文字（放在红绿灯右侧、标题位置，不占内容区；
         // 放不下时左右往复滚动）。内容即打分原则提示。

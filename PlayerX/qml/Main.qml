@@ -152,18 +152,34 @@ ApplicationWindow {
     readonly property bool _editorShown: root.currentTab === "image"
     readonly property bool _editorExportEnabled: _editorShown && imageViewComp.editorView.editing
                                                   && imageViewComp.editorView.clips.length > 0
+    // 剪辑页右侧属性面板 / 沉浸模式状态：同步到标题栏图标按钮
+    readonly property bool _editorPanelCollapsed: _editorShown && imageViewComp.editorView.inspectorHidden
+    readonly property bool _editorImmersive: _editorShown && imageViewComp.editorView.immersive
     on_EditorShownChanged: root.syncNoticeBar()
     on_EditorExportEnabledChanged: root.syncNoticeBar()
+    on_EditorPanelCollapsedChanged: root.syncNoticeBar()
+    on_EditorImmersiveChanged: root.syncNoticeBar()
     function syncNoticeBar() {
         if (typeof NoticeBar === "undefined" || !NoticeBar) return
         NoticeBar.setVisible(root.currentTab === "play")
-        NoticeBar.setEditorButtons(root._editorShown, root._editorExportEnabled)
+        NoticeBar.setEditorButtons(root._editorShown, root._editorExportEnabled,
+                                   root._editorPanelCollapsed, root._editorImmersive)
     }
 
     // macOS 标题栏「导出」按钮：触发图片剪辑界面的导出（与 Windows 自绘标题栏的导出按钮同一个入口）
     function _onTitleBarEditorExport() {
         if (!root._editorExportEnabled) return
         imageViewComp.editorView.requestExport()
+    }
+    // 标题栏「展开/收起面板」按钮：切换剪辑页右侧属性面板（原预览区标题栏按钮的功能）
+    function _onTitleBarEditorPanel() {
+        if (!root._editorShown) return
+        imageViewComp.editorView.toggleInspector()
+    }
+    // 标题栏「放大预览区/恢复面板」按钮：切换剪辑页沉浸模式
+    function _onTitleBarEditorImmersive() {
+        if (!root._editorShown) return
+        imageViewComp.editorView.immersive = !imageViewComp.editorView.immersive
     }
 
     // ─── 沉浸模式 ───────────────────────────────────────────────────────
@@ -235,9 +251,11 @@ ApplicationWindow {
         root._toggleLoginDialog()
     }
 
-    // macOS 标题栏「右侧栏」按钮点击回调（原生 AppKit 触发）
+    // 标题栏侧栏开关回调：仅在图片剪辑界面生效，切换右侧属性面板的收起/展开；
+    // 其他模块（播放对比等）不受影响。
     function _onTitleBarSidebarToggle() {
-        root.rightSidebarOpen = !root.rightSidebarOpen
+        if (root.currentTab !== "image") return
+        imageViewComp.editorView.toggleInspector()
     }
     // macOS 原生标题栏空白处左键点击（由 C++ 的 NSEvent 本地监听器转发）。
     // 标题栏属系统原生区域，QML 收不到鼠标事件，因此需要这条旁路：

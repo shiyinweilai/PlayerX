@@ -95,15 +95,80 @@ MenuBar {
         }
 
         // ─── 无边框标题栏内容（仅 Windows）：自绘窗口控制三键（右侧） ───
-        Row {
-            id: capRow
-            visible: appMenuBar.inTitleBar
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            z: 10
+            Row {
+                id: capRow
+                visible: appMenuBar.inTitleBar
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                z: 10
+                spacing: 4
 
-            // ─── 导出按钮（在窗口控制按钮左边，参考剪映在 Windows 上的布局）──
+                // ─── 剪辑模块右侧栏图标按钮（与 macOS 原生标题栏同款同序）──
+                // 左到右：面板开关（方框+竖线）、沉浸切换（四角括号）、导出（白底最右）
+                // 只在剪辑页显示；其他模块完全不受影响
+                Item {
+                    visible: appMenuBar.root && appMenuBar.root._editorShown
+                    width: visible ? 26 : 0; height: parent.height
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 14; height: 14; radius: 2.2
+                        color: "transparent"; border.color: "#e8e8ec"; border.width: 1.4
+                    }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: parent.width / 2 + 3.4
+                        width: 1.4; height: 12
+                        color: "#e8e8ec"
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: { if (appMenuBar.root) appMenuBar.root._onTitleBarEditorPanel() }
+                    }
+                }
+                Item {
+                    visible: appMenuBar.root && appMenuBar.root._editorShown
+                    width: visible ? 26 : 0; height: parent.height
+                    readonly property bool im: appMenuBar.root && appMenuBar.root._editorImmersive
+                    Rectangle {
+                        visible: !parent.im
+                        anchors.centerIn: parent
+                        width: 14; height: 14
+                        color: "transparent"
+                        Rectangle { x: 0; y: 0; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { x: 0; y: 0; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; y: 0; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; y: 0; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { x: 0; anchors.bottom: parent.bottom; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { x: 0; anchors.bottom: parent.bottom; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; anchors.bottom: parent.bottom; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; anchors.bottom: parent.bottom; width: 1.4; height: 5; color: "#e8e8ec" }
+                    }
+                    Rectangle {
+                        visible: parent.im
+                        anchors.centerIn: parent
+                        width: 14; height: 14
+                        color: "transparent"
+                        Rectangle { x: 5; y: 0; width: 9; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { x: 5; y: 0; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { x: 0; y: 5; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { x: 0; y: 5; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { x: 0; anchors.bottom: parent.bottom; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { x: 0; anchors.bottom: parent.bottom; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; y: 5; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; y: 5; width: 1.4; height: 5; color: "#e8e8ec" }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: { if (appMenuBar.root) appMenuBar.root._onTitleBarEditorImmersive() }
+                    }
+                }
+
+                // ─── 导出按钮（三个剪辑按钮中最右，紧邻窗口控制键）──
             // 只在剪辑页显示；与 macOS 系统标题栏的导出按钮、剪辑页的导出入口共用
             // editorView.requestExport()。时间线上没有片段时置灰不可点。
             // 点击不再向下传递，避免触发外层标题栏的拖动 / 双击最大化。
@@ -132,64 +197,6 @@ MenuBar {
                     color: "#111114"
                     font.pixelSize: 12
                     font.weight: Font.Medium
-                }
-            }
-
-            // 导出按钮与右侧栏切换按钮之间的间距（导出按钮隐藏时一并隐藏，不占位）
-            Item {
-                width: 8
-                height: 1
-                visible: capExportBtn.visible
-            }
-
-            // ─── 自绘按钮：右侧栏切换（在个人中心左侧）──
-            // 圆角方框 + 中间竖线；激活时方框右侧填色。
-            // 状态：open 直接绑定到 root.rightSidebarOpen → 主程序 toggle 时按钮自动填色。
-            Rectangle {
-                id: capSidebarBtn
-                width: 26; height: parent.height
-                color: sbMa.containsMouse ? "#2a2a32" : "transparent"
-                property bool open: root.rightSidebarOpen
-
-                Item {
-                    anchors.centerIn: parent
-                    width: 16; height: 16
-
-                    // 外框（始终显示）
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 3
-                        color: "transparent"
-                        border.color: "#cfcfd2"
-                        border.width: 1.5
-                    }
-                    // 中间竖线（始终显示）：撑满高度，将方框一分为二
-                    Rectangle {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        width: 1.5
-                        color: "#cfcfd2"
-                    }
-                    // 激活态：右半填色（覆盖到竖线右侧 + 右侧圆角）
-                    Rectangle {
-                        visible: capSidebarBtn.open
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        width: parent.width / 2
-                        radius: 3
-                        color: "#cfcfd2"
-                    }
-                }
-
-                MouseArea {
-                    id: sbMa
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    // accepted=true 阻止双击冒泡到外层 TapHandler
-                    onClicked: root._onTitleBarSidebarToggle()
                 }
             }
 

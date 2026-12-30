@@ -328,26 +328,6 @@ Item {
             elide: Text.ElideMiddle
             width: Math.max(60, parent.width - 120)
         }
-        Row {
-            anchors.right: parent.right; anchors.rightMargin: 10
-            anchors.verticalCenter: parent.verticalCenter; spacing: 6
-            // 「空间视图」的入口已隐藏：拼图改由时间线工具栏的「拼图」按钮完成，
-            // 剪辑页只保留时间线预览（空间视图的代码保留，需要时可恢复入口）
-            // 右侧面板被收起时，在这里重新展开
-            ImageEdButton {
-                objectName: "btnShowInspector"
-                visible: !ed.inspectorVisible && !ed.immersive
-                icon: "list"; flat: false
-                tip: "展开右侧面板"
-                onClicked: ed.inspectorHidden = false
-            }
-            ImageEdButton {
-                icon: ed.immersive ? "collapse" : "expand"
-                flat: false
-                tip: ed.immersive ? "恢复面板" : "放大预览区"
-                onClicked: ed.immersive = !ed.immersive
-            }
-        }
     }
 
     // ══ 画面区 ══

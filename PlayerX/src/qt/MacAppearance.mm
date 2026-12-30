@@ -19,18 +19,27 @@ void applyMacDarkAppearance() {
     }
 }
 
-// ─── 标题栏「右侧栏」切换按钮（原生 AppKit，VSCode 风格）──────────────────
-// 图标 = 圆角正方形 + 中间一条竖线；未展开时空心，展开后右侧填色。
-// 按钮自维护展开状态（g_sidebarOpen）用于重绘，点击时同步 toggle 并回调 QML。
-// LEFT_INSET：让两个按钮整体左移，避开 macOS 窗口右上角的圆弧区域。
-#define LEFT_INSET 16.0
-// TITLEBAR_BTN_W：标题栏小按钮宽度。图标实际只有 16 且居中，
-// 原先 26 会在图标左右各留 5 的空白，两个按钮并排时空白叠加成 ~17 的
-// 视觉间隙。收到 20 后内部空白只剩左右各 2，按钮之间看起来才真的紧。
-#define TITLEBAR_BTN_W 20.0
-static void* g_sbCtx = nullptr;
-static void (*g_sbFn)(void*) = nullptr;
-static BOOL g_sidebarOpen = NO;
+// ─── 标题栏「返回」「导出」按钮（原生 AppKit，只在图片剪辑界面显示）──────────
+// 登录入口已移到主界面左侧导航栏底部（LeftNavBar.qml），这里不再提供个人中心按钮。
+// 标题栏只放「导出」一个按钮（titlebar accessory，layoutAttribute = Right）。
+// 「返回主界面」的入口在剪辑页左侧栏最上面的主页图标（ImageEditorLibrary.qml），
+// 标题栏不再放返回按钮，避免同一功能出现两个入口。
+// 点击回调到 QML：导出 = 剪辑页的「导出」入口。
+static void* g_tbCtx = nullptr;
+static void (*g_tbExportFn)(void*) = nullptr;
+static void (*g_tbPanelFn)(void*) = nullptr;
+static void (*g_tbImmersiveFn)(void*) = nullptr;
+// 剪辑界面是否显示（导出按钮随之显示 / 隐藏）
+static BOOL g_editorShown = NO;
+// 导出是否可用（时间线上有片段）；不可用时按钮变淡且不响应点击
+static BOOL g_exportEnabled = YES;
+static const CGFloat kTbBtnH = 22.0;
+// 「导出」是主操作：白底黑字的小胶囊
+static const CGFloat kTbExportW = 46.0;
+// 图标按钮与「导出」之间、图标按钮相互之间的间距
+static const CGFloat kTbIconGap = 4.0;
+// 按钮右侧的留白（避开窗口右上角的圆弧区域）
+static const CGFloat kTbBtnGap = 4.0;
 
 // 标题栏小按钮基类：继承 NSControl，同时【吞掉 mouseUp】。
 // macOS 的标题栏双击 zoom 是在 mouseUp 阶段检测 clickCount==2 触发的；
@@ -53,91 +62,75 @@ static BOOL g_sidebarOpen = NO;
 }
 @end
 
-@interface PXSidebarBtnView : PXTitleBarButton @end
-@implementation PXSidebarBtnView
-- (void)drawRect:(NSRect)dirtyRect {
-    NSColor* fg = [NSColor labelColor];   // 深色模式下系统自动取白
-
-    // 圆角正方形（居中，16×16）
-    CGFloat side = 16.0;
-    NSRect frame = NSMakeRect((self.bounds.size.width  - side) / 2.0,
-                              (self.bounds.size.height - side) / 2.0,
-                              side, side);
-    NSBezierPath* box = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:3.0 yRadius:3.0];
-    box.lineWidth = 1.2;
-    [fg setStroke];
-    [box stroke];
-
-    // 中间一条竖线
-    CGFloat midX = NSMidX(frame);
-    NSBezierPath* div = [NSBezierPath bezierPath];
-    [div moveToPoint:NSMakePoint(midX, frame.origin.y + 2.0)];
-    [div lineToPoint:NSMakePoint(midX, frame.origin.y + frame.size.height - 2.0)];
-    div.lineWidth = 1.2;
-    [div stroke];
-
-    // 展开态：右侧填色（用圆角框裁剪，保证填色不超出圆角）
-    if (g_sidebarOpen) {
-        [box addClip];
-        NSRect rightHalf = NSMakeRect(midX, frame.origin.y,
-                                      frame.size.width / 2.0, frame.size.height);
-        [fg setFill];
-        NSRectFill(rightHalf);
-    }
-}
-@end
-
-void installTitleBarSidebarButton(QQuickWindow* win, void* ctx, void(*fn)(void*)) {
-    g_sbCtx = ctx;
-    g_sbFn = fn;
-    if (!win) return;
-    NSView* view = reinterpret_cast<NSView*>(win->winId());
-    NSWindow* nswin = [view window];
-    if (!nswin) return;
-
-    PXSidebarBtnView* btn = [[PXSidebarBtnView alloc] initWithFrame:NSMakeRect(0, 0, 26, 22)];
-    btn.onClick = ^{
-        g_sidebarOpen = !g_sidebarOpen;
-        [btn setNeedsDisplay:YES];
-        if (g_sbFn) g_sbFn(g_sbCtx);
-    };
-
-    // 容器宽度 = 按钮宽 + LEFT_INSET，按钮靠容器左边（x=0），
-    // 右边多出的 LEFT_INSET 空隙让按钮整体左移，避开窗口右上角圆弧。
-    // 容器高度 = 28（macOS 标准标题栏高度），按钮 22 高居中于容器，
-    // 这样 accessory 居中对齐标题栏中心时按钮也正好和 traffic lights 同基线。
-    NSView* container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, TITLEBAR_BTN_W + LEFT_INSET, 28)];
-    [container addSubview:btn];
-    btn.frame = NSMakeRect(0, 3, TITLEBAR_BTN_W, 22);   // 22 高的按钮在 28 高的容器里居中
-
-    NSTitlebarAccessoryViewController* acc = [[NSTitlebarAccessoryViewController alloc] init];
-    acc.layoutAttribute = NSLayoutAttributeRight;
-    acc.view = container;
-    [nswin addTitlebarAccessoryViewController:acc];
-}
-
-// ─── 标题栏「返回」「导出」按钮（原生 AppKit，只在图片剪辑界面显示）──────────
-// 登录入口已移到主界面左侧导航栏底部（LeftNavBar.qml），这里不再提供个人中心按钮。
-// 标题栏只放「导出」一个按钮（titlebar accessory，layoutAttribute = Right，在右侧栏按钮左边）。
-// 「返回主界面」的入口在剪辑页左侧栏最上面的主页图标（ImageEditorLibrary.qml），
-// 标题栏不再放返回按钮，避免同一功能出现两个入口。
-// 点击回调到 QML：导出 = 剪辑页的「导出」入口。
-static void* g_tbCtx = nullptr;
-static void (*g_tbExportFn)(void*) = nullptr;
-// 剪辑界面是否显示（导出按钮随之显示 / 隐藏）
-static BOOL g_editorShown = NO;
-// 导出是否可用（时间线上有片段）；不可用时按钮变淡且不响应点击
-static BOOL g_exportEnabled = YES;
-static const CGFloat kTbBtnH = 22.0;
-// 「导出」是主操作：白底黑字的小胶囊
-static const CGFloat kTbExportW = 46.0;
-// 按钮右侧的留白（避开窗口右上角的圆弧区域）
-static const CGFloat kTbBtnGap = 4.0;
+// ── 两个图标按钮的状态 ──
+// panelCollapsed：剪辑页右侧属性面板是否被收起（收起时图标切换为「展开面板」）
+// immersive：剪辑页是否处于沉浸模式（沉浸时图标为「恢复面板」，否则为「放大预览区」）
+static BOOL g_panelCollapsed = NO;
+static BOOL g_immersive = NO;
+static PXTitleBarButton* g_panelBtn = nil;
+static PXTitleBarButton* g_immersiveBtn = nil;
 
 @class PXExportBtnView;
 static PXExportBtnView* g_exportBtn = nil;
 static NSView* g_exportContainer = nil;
 static NSTitlebarAccessoryViewController* g_exportAcc = nil;
+
+// 「展开/收起面板」图标按钮：方框 + 竖线（右侧栏视觉）
+// 与右侧四角括号图标、白色「导出」按钮高度对齐：按钮高 22pt，图标绘制跨度 20pt（1..21），
+// 线宽 1.6pt，三个按钮视觉高度与重量一致
+@interface PXPanelBtnView : PXTitleBarButton @end
+@implementation PXPanelBtnView
+- (void)drawRect:(NSRect)dirtyRect {
+    NSColor* fg = [NSColor labelColor];
+    NSRect b = self.bounds;
+    // 以按钮自身 22pt 高度为基准，图标跨度 14pt（4..18），与导出文字、括号图标高度一致
+    CGFloat x0 = (b.size.width - 22.0) / 2.0;
+    CGFloat y0 = (b.size.height - 22.0) / 2.0;
+    [fg setStroke];
+    NSRect frame = NSMakeRect(x0 + 4.0, y0 + 4.0, 14.0, 14.0);
+    NSBezierPath* box = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:2.2 yRadius:2.2];
+    box.lineWidth = 1.4;
+    [box stroke];
+    // 中间竖线（偏右，右侧栏视觉：左宽右窄）
+    NSBezierPath* div = [NSBezierPath bezierPath];
+    [div moveToPoint:NSMakePoint(x0 + 11.4, y0 + 5.0)];
+    [div lineToPoint:NSMakePoint(x0 + 11.4, y0 + 17.0)];
+    div.lineWidth = 1.4;
+    [div stroke];
+}
+@end
+
+// 「放大预览区 / 恢复面板」图标按钮：四角括号样式（expand / collapse）
+// 与左侧方框+竖线图标同跨度 14pt（4..18）、同线宽 1.4pt
+@interface PXImmersiveBtnView : PXTitleBarButton @end
+@implementation PXImmersiveBtnView
+- (void)drawRect:(NSRect)dirtyRect {
+    NSColor* fg = [NSColor labelColor];
+    NSRect b = self.bounds;
+    CGFloat x0 = (b.size.width - 22.0) / 2.0 + 4.0;
+    CGFloat x1 = x0 + 14.0;
+    CGFloat y0 = (b.size.height - 22.0) / 2.0 + 4.0;
+    CGFloat y1 = y0 + 14.0;
+    CGFloat L = 5.0;
+    [fg setStroke];
+    NSBezierPath* p = [NSBezierPath bezierPath];
+    if (!g_immersive) {
+        // expand：四角朝外
+        [p moveToPoint:NSMakePoint(x0, y0 + L)]; [p lineToPoint:NSMakePoint(x0, y0)]; [p lineToPoint:NSMakePoint(x0 + L, y0)];
+        [p moveToPoint:NSMakePoint(x1 - L, y0)]; [p lineToPoint:NSMakePoint(x1, y0)]; [p lineToPoint:NSMakePoint(x1, y0 + L)];
+        [p moveToPoint:NSMakePoint(x1, y1 - L)]; [p lineToPoint:NSMakePoint(x1, y1)]; [p lineToPoint:NSMakePoint(x1 - L, y1)];
+        [p moveToPoint:NSMakePoint(x0 + L, y1)]; [p lineToPoint:NSMakePoint(x0, y1)]; [p lineToPoint:NSMakePoint(x0, y1 - L)];
+    } else {
+        // collapse：四角朝内（内收方框）
+        [p moveToPoint:NSMakePoint(x0 + L, y0 + L)]; [p lineToPoint:NSMakePoint(x0, y0 + L)]; [p lineToPoint:NSMakePoint(x0, y0)]; [p lineToPoint:NSMakePoint(x0 + L, y0)];
+        [p moveToPoint:NSMakePoint(x1 - L, y0)]; [p lineToPoint:NSMakePoint(x1, y0)]; [p lineToPoint:NSMakePoint(x1, y0 + L)];
+        [p moveToPoint:NSMakePoint(x1, y1 - L)]; [p lineToPoint:NSMakePoint(x1, y1)]; [p lineToPoint:NSMakePoint(x1 - L, y1)];
+        [p moveToPoint:NSMakePoint(x0 + L, y1)]; [p lineToPoint:NSMakePoint(x0, y1)]; [p lineToPoint:NSMakePoint(x0, y1 - L)];
+    }
+    p.lineWidth = 1.4;
+    [p stroke];
+}
+@end
 
 // 导出：白色圆角胶囊 + 深色「导出」文字
 @interface PXExportBtnView : PXTitleBarButton @end
@@ -168,20 +161,36 @@ static NSTitlebarAccessoryViewController* g_exportAcc = nil;
 }
 @end
 
-void installTitleBarEditorButtons(QQuickWindow* win, void* ctx, void(*exportFn)(void*)) {
+void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
+                                  void(*exportFn)(void*), void(*panelFn)(void*), void(*immersiveFn)(void*)) {
     g_tbCtx = ctx;
     g_tbExportFn = exportFn;
+    g_tbPanelFn = panelFn;
+    g_tbImmersiveFn = immersiveFn;
     if (!win) return;
     NSView* view = reinterpret_cast<NSView*>(win->winId());
     NSWindow* nswin = [view window];
     if (!nswin) return;
 
-    g_exportBtn = [[PXExportBtnView alloc] initWithFrame:NSMakeRect(0, 3, kTbExportW, kTbBtnH)];
+    CGFloat iconW = 26.0;
+    // 从左到右：面板开关、沉浸切换、导出（导出在最右侧，三个按钮间距一致）
+    g_panelBtn = [[PXPanelBtnView alloc] initWithFrame:NSMakeRect(0, 3, iconW, kTbBtnH)];
+    g_panelBtn.onClick = ^{
+        if (g_tbPanelFn) g_tbPanelFn(g_tbCtx);
+    };
+    g_immersiveBtn = [[PXImmersiveBtnView alloc] initWithFrame:NSMakeRect(iconW + kTbIconGap, 3, iconW, kTbBtnH)];
+    g_immersiveBtn.onClick = ^{
+        if (g_tbImmersiveFn) g_tbImmersiveFn(g_tbCtx);
+    };
+    g_exportBtn = [[PXExportBtnView alloc] initWithFrame:NSMakeRect(iconW + kTbIconGap + iconW + kTbIconGap, 3, kTbExportW, kTbBtnH)];
     g_exportBtn.onClick = ^{
         if (g_tbExportFn) g_tbExportFn(g_tbCtx);
     };
-    g_exportContainer = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kTbExportW + kTbBtnGap, 28)];
+    CGFloat totalW = kTbBtnGap + iconW + kTbIconGap + iconW + kTbIconGap + kTbExportW;
+    g_exportContainer = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, totalW, 28)];
     [g_exportContainer addSubview:g_exportBtn];
+    [g_exportContainer addSubview:g_panelBtn];
+    [g_exportContainer addSubview:g_immersiveBtn];
     g_exportAcc = [[NSTitlebarAccessoryViewController alloc] init];
     g_exportAcc.layoutAttribute = NSLayoutAttributeRight;
     g_exportAcc.view = g_exportContainer;
@@ -192,15 +201,24 @@ void installTitleBarEditorButtons(QQuickWindow* win, void* ctx, void(*exportFn)(
 }
 
 // ─── 剪辑按钮状态同步 ───────────────────────────────────────────────────
-// shown：是否在剪辑界面；exportEnabled：时间线上是否有片段
-void updateTitleBarEditorButtons(bool shown, bool exportEnabled) {
+// shown：是否在剪辑界面；exportEnabled：时间线上是否有片段；
+// panelCollapsed：右侧属性面板是否收起；immersive：是否沉浸模式
+void updateTitleBarEditorButtons(bool shown, bool exportEnabled,
+                                 bool panelCollapsed, bool immersive) {
     BOOL sh = shown ? YES : NO;
     BOOL en = exportEnabled ? YES : NO;
-    if (sh == g_editorShown && en == g_exportEnabled) return;
+    BOOL pc = panelCollapsed ? YES : NO;
+    BOOL im = immersive ? YES : NO;
+    if (sh == g_editorShown && en == g_exportEnabled
+            && pc == g_panelCollapsed && im == g_immersive) return;
     g_editorShown = sh;
     g_exportEnabled = en;
+    g_panelCollapsed = pc;
+    g_immersive = im;
     g_exportContainer.hidden = !sh;
     [g_exportBtn setNeedsDisplay:YES];
+    [g_panelBtn setNeedsDisplay:YES];
+    [g_immersiveBtn setNeedsDisplay:YES];
 }
 
 // ─── 标题栏「公告文字」（原生 AppKit，嵌进系统标题栏，不占内容区）──────────
