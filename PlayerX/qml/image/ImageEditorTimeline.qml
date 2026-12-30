@@ -21,6 +21,7 @@
 // 整组换成画布图层工具（添加图片 / 撤销重做 / 删除 / 排布 / 填充），
 // 右侧时间线缩放组隐藏——两个视图只有时间与空间的差异，按钮也合用一套。
 import QtQuick
+import QtQuick.Controls
 import PlayerX.ImageTools 1.0
 import "ImageEd.js" as Ed
 
@@ -62,13 +63,15 @@ Item {
     // 第 k 层轨道的纵坐标（k 大于 0 是上方的层，小于 0 是下方的层），以及层内片段的高度
     function laneY(k) { return k > 0 ? rulerH + topGap + (lanes - k) * laneH : belowY + (-k - 1) * laneH }
     readonly property real laneClipH: laneH - laneGap
-    // 面板放不下所有轨道时自动加高时间线（到上限为止）
-    onLaneCountChanged: {
-        const need = flick.y + rulerH + topGap + lanes * (trackH + laneGap) + trackH + laneGap
-                     + belowLanes * (trackH + laneGap) + textTrackH + 10 + 36 + 8
+    // 面板高度跟随轨道数调整：放不下所有轨道时加高，轨道变少后收缩，
+    // 避免下方大片空黑；即使只有主轨道，也保持能显示三行轨道（预留拖放画中画的空间）
+    function fitHeight() {
+        const rows = Math.max(lanes + 1 + belowLanes, 3)
+        const need = flick.y + rulerH + topGap + rows * (trackH + laneGap) + textTrackH + 10 + 36 + 8
         const limit = Math.min(460, Math.max(150, ed.height - 330))
-        if (need > ed.timelineHeight && ed.timelineHeight < limit) ed.timelineHeight = Math.min(limit, need)
+        ed.timelineHeight = Ed.clamp(need, 150, limit)
     }
+    onLaneCountChanged: fitHeight()
     // 纵坐标（相对时间线面板）落在哪条轨道，返回片段将放在的轨道：dropNone = 不在时间线上（工具栏上），
     // 0 = 主轨道，大于 0 = 主轨道上方第几层，小于 0 = 主轨道下方第几层。
     // 落在所有层的上面（主轨道上方的留白里）是最上面新建的一层；落在下方的层、文字轨道或更下面，
@@ -127,6 +130,21 @@ Item {
         const s = t - m * 60
         return m + ":" + (step < 1 ? s.toFixed(1) : String(Math.round(s))).padStart(step < 1 ? 4 : 2, "0")
     }
+    // 画布比例选项（即导出尺寸）：v 为 exportSize 的值，r 为宽高比（画小示意图用）。
+    // 分辨率都取偶数，视频工具要求宽高为偶数
+    readonly property var ratioOptions: [
+        { t: "适应（原始）", v: "auto" },
+        { t: "16:9", v: "1920x1080", r: 16 / 9 },
+        { t: "4:3", v: "1440x1080", r: 4 / 3 },
+        { t: "2.35:1", v: "1920x818", r: 2.35 },
+        { t: "2:1", v: "1920x960", r: 2.0 },
+        { t: "1.85:1", v: "1920x1038", r: 1.85 },
+        { t: "9:16", v: "1080x1920", r: 9 / 16 },
+        { t: "3:4", v: "1080x1440", r: 0.75 },
+        { t: "5.8 寸", v: "1080x2340", r: 9 / 19.5 },
+        { t: "1:1", v: "1080x1080", r: 1.0 },
+        { t: "1:2", v: "1080x2160", r: 0.5 }
+    ]
     // 面板坐标（相对工作区）是否落在时间线内
     function containsEd(x, y) {
         const p = ed.mapFromItem(tl, 0, 0)
@@ -145,6 +163,14 @@ Item {
         if (x < flick.contentX + 60) flick.contentX = Math.max(0, x - 60)
         else if (x > flick.contentX + flick.width - 90)
             flick.contentX = x - flick.width + 90
+    }
+    // 按住播放头竖线拖动时更新播放位置（x 为指针在 content 里的横坐标）；
+    // 指针靠近可视区左右边缘时让时间线自动滚动，继续拖动就能越过当前可视范围
+    function scrubPlayhead(x) {
+        ed.playhead = Ed.clamp((x - tl.originX) / ed.pxPerSec, 0, ed.totalDuration())
+        const vx = x - flick.contentX
+        if (vx < 36) flick.contentX = Math.max(0, flick.contentX - (36 - vx) * 0.35)
+        else if (vx > flick.width - 36) flick.contentX += (vx - (flick.width - 36)) * 0.35
     }
     function zoomBy(f) {
         // 以当前可视范围的中点为基准缩放
@@ -208,14 +234,22 @@ Item {
                 ImageEdButton { icon: "snap"; text: "磁吸"; checked: ed.snap; tip: "拖动时吸附到片段边界与播放位置"
                     onClicked: ed.snap = !ed.snap }
                 Item { width: 6; height: 1 }
+                // 画布比例（导出尺寸）：菜单从按钮下方弹出，点外面或 Esc 关闭
+                ImageEdButton {
+                    id: btnRatio
+                    objectName: "btnRatio"
+                    icon: "crop"; text: "比例"
+                    tip: "画布比例（决定导出画面的宽高比）"
+                    checked: ratioMenu.opened
+                    onClicked: ratioMenu.opened ? ratioMenu.close() : ratioMenu.open()
+                }
+                Item { width: 6; height: 1 }
                 ImageEdButton { icon: "split"; text: "分割"; tip: "在播放位置处把片段切成两段（Ctrl+B）"
                     enabled: ed.editing && ed.clips.length > 0; onClicked: ed.splitAtPlayhead() }
                 ImageEdButton { icon: "trash"; text: "删除"; tip: "删除所选片段（Delete）"
                     enabled: ed.editing && ed.selection.length > 0; onClicked: ed.removeSelected() }
-                ImageEdButton { icon: "copy"; tip: "复制所选片段（Ctrl+C）"
-                    enabled: ed.selection.length > 0; onClicked: ed.copySelected() }
-                ImageEdButton { icon: "paste"; tip: "粘贴到所选片段之后（Ctrl+V）"
-                    enabled: ed._clipboard.length > 0; onClicked: ed.paste() }
+                ImageEdButton { icon: "copy"; tip: "复制一份所选片段，粘贴到它右侧（Ctrl+C 复制，Ctrl+V 粘贴）"
+                    enabled: ed.selection.length > 0; onClicked: ed.duplicateSelected() }
                 Item { width: 6; height: 1 }
                 ImageEdButton { icon: "clear"; text: "清空"; tip: "清空时间线（可撤销）"
                     enabled: ed.editing && ed.clips.length > 0; onClicked: ed.clearTimeline() }
@@ -475,6 +509,7 @@ Item {
             // 播放位置指示线
             // 层级要高于片段（拖动时 10）和文字条（8），这样白线始终压在缩略图上面，不会被遮挡
             Rectangle {
+                id: playheadLine
                 z: 30
                 x: tl.playheadX()
                 y: 0; width: 1; height: parent.height
@@ -494,6 +529,58 @@ Item {
                             c.lineTo(parent.width / 2, parent.height); c.lineTo(0, 6)
                             c.closePath(); c.fill()
                         }
+                    }
+                }
+
+                // 整条竖线都能抓取拖动：左右各 8 像素的透明热区（覆盖从刻度到底部），
+                // hover 时出现半透明高亮带和「按住拖动」提示；按住后保持按下处与竖线的
+                // 相对偏移跟随指针（不跳变），靠近可视区左右边缘时时间线自动滚动。
+                // 注意热区随竖线一起移动，指针位置要映射到 content 坐标再换算
+                MouseArea {
+                    id: lineMa
+                    objectName: "playheadLineMa"
+                    x: -8; width: 17
+                    y: 0; height: parent.height
+                    acceptedButtons: Qt.LeftButton
+                    hoverEnabled: true
+                    cursorShape: lineMa.pressed || lineMa.containsMouse ? Qt.SizeHorCursor : Qt.ArrowCursor
+                    preventStealing: true
+                    // 按下处指针与竖线的水平偏移（content 坐标），拖动时保持不变
+                    property real grabOffset: 0
+                    onPressed: (m) => {
+                        ed.pause()
+                        grabOffset = lineMa.mapToItem(content, m.x, 0).x - tl.playheadX()
+                    }
+                    onPositionChanged: (m) => {
+                        if (!pressed) return
+                        tl.scrubPlayhead(lineMa.mapToItem(content, m.x, 0).x - grabOffset)
+                    }
+                    onReleased: edgeAutoScroll.stop()
+                    onCanceled: edgeAutoScroll.stop()
+                }
+
+                // hover 高亮带（拖动时加深一点）
+                Rectangle {
+                    visible: lineMa.containsMouse || lineMa.pressed
+                    anchors.top: parent.top; anchors.bottom: parent.bottom
+                    width: 17; x: -8
+                    color: lineMa.pressed ? "#30ffffff" : "#1fffffff"
+                }
+
+                // 附着在竖线上的提示：左右箭头 + 「按住拖动」，跟随竖线移动；按下拖动时隐藏
+                Rectangle {
+                    visible: lineMa.containsMouse && !lineMa.pressed
+                    width: hintRow.implicitWidth + 16; height: 20; radius: 10
+                    x: 8; y: 18
+                    color: "#e0e8f0ff"
+                    border.color: "#3a3a44"; border.width: 1
+                    Row {
+                        id: hintRow
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Text { text: "‹"; color: "#202026"; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+                        Text { text: "按住拖动"; color: "#202026"; font.pixelSize: 10; anchors.verticalCenter: parent.verticalCenter }
+                        Text { text: "›"; color: "#202026"; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
                     }
                 }
             }
@@ -539,6 +626,72 @@ Item {
             trackMa.updateMarquee(trackMa.lastX + flick.contentX, trackMa.lastY)
         }
     }
+    // 画布比例菜单：从工具栏「比例」按钮下方弹出，点外面或 Esc 关闭
+    Popup {
+        id: ratioMenu
+        objectName: "tlRatioMenu"
+        x: Ed.clamp(btnRatio.mapToItem(tl, 0, 0).x - 6, 0, Math.max(0, tl.width - width))
+        y: btnRatio.mapToItem(tl, 0, 0).y + btnRatio.height + 6
+        padding: 6
+        modal: false; dim: false
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 110 } }
+        exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }
+        background: Rectangle { color: "#e8202027"; border.color: "#3a3a44"; border.width: 1; radius: 6 }
+        contentItem: Column {
+            spacing: 1
+            Repeater {
+                model: tl.ratioOptions
+                delegate: Item {
+                    id: row
+                    required property var modelData
+                    readonly property bool on: (ed.exportSize === modelData.v)
+                    width: 190; height: 28
+                    // 悬停底色
+                    Rectangle {
+                        anchors.fill: parent; radius: 4
+                        color: rowMa.containsMouse ? "#2a2a32" : "transparent"
+                    }
+                    Row {
+                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                        spacing: 8
+                        Text {
+                            text: row.modelData.t; font.pixelSize: 12
+                            color: row.on ? "#ffffff" : Ed.cText
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 110; elide: Text.ElideRight
+                        }
+                        // 宽高比示意框（按选项的比例画一个小方框）
+                        Item {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 24; height: 24
+                            Rectangle {
+                                anchors.centerIn: parent
+                                readonly property real fit: 20 / Math.max(row.modelData.r || 1, 1 / (row.modelData.r || 1))
+                                width: (row.modelData.r || 1) >= 1 ? 20 : Math.max(4, fit)
+                                height: (row.modelData.r || 1) >= 1 ? Math.max(4, fit) : 20
+                                color: "transparent"
+                                border.color: row.on ? "#ffffff" : "#9a9fa8"; border.width: 1
+                            }
+                        }
+                        Text {
+                            text: row.on ? "✓" : " "; font.pixelSize: 12; color: "#ffffff"
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 14; horizontalAlignment: Text.AlignHCenter
+                        }
+                    }
+                    MouseArea {
+                        id: rowMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: { ed.exportSize = row.modelData.v; ratioMenu.close() }
+                    }
+                }
+            }
+        }
+    }
+
     // 框选的范围提示：从按下处到指针处的矩形
     Rectangle {
         id: marquee
@@ -850,7 +1003,7 @@ Item {
                 objectName: "clipBody"
                 anchors.fill: parent
                 anchors.leftMargin: 8; anchors.rightMargin: 8
-                acceptedButtons: Qt.LeftButton
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
                 hoverEnabled: true
                 cursorShape: Qt.OpenHandCursor
                 // 不让时间线的滚动区域抢走鼠标，否则拖动一开始就会被取消
@@ -863,6 +1016,11 @@ Item {
                 property bool plainClick: false
                 property var before: null
                 onPressed: (m) => {
+                    // 右键：选中这个片段并弹出片段菜单（图层 / 复制 / 删除）
+                    if (m.button === Qt.RightButton) {
+                        clipMenu.popupFor(clipItem.index, bodyMa, m.x, m.y)
+                        return
+                    }
                     const p = bodyMa.mapToItem(content, m.x, m.y)
                     pressX = p.x; pressY = p.y
                     pressStart = ed.clipStart(clipItem.index)
@@ -985,4 +1143,7 @@ Item {
             }
         }
     }
+
+    // 片段右键菜单（时间线上右键点片段时弹出）：图层顺序 / 复制一份 / 删除
+    ImageEdClipMenu { id: clipMenu; editor: ed; timeline: tl }
 }

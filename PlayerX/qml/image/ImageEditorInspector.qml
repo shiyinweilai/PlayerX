@@ -375,7 +375,7 @@ Item {
                         onClicked: ed.timelinePanel.fitWidth() }
                 }
                 Text { Layout.fillWidth: true; Layout.topMargin: 8
-                    text: "空格 播放 / 暂停    ← → 逐帧    Shift + ← → 前后 1 秒\n↑ ↓ 上一个 / 下一个片段    Ctrl + B 分割\nDelete 删除    Ctrl + C / V 复制粘贴    Ctrl + Z 撤销\n把素材拖到时间线：拖到主轨道一行按位置插入，拖到主轨道上方或下方可放到画中画轨道（位置上已有片段时自动放到新的一层）\n按住时间线上的片段上下拖动可换轨道。画中画片段都显示在主轨道画面上面，按加入时间线的先后叠放，后加入的在上面\n点击时间线下方空白处移动播放位置，按住拖动可框选片段\n在预览画面上拖动图片或文字可调整位置，滚轮缩放\n左侧「文本」里可以给成片加文字"
+                    text: "空格 播放 / 暂停    ← → 逐帧    Shift + ← → 前后 1 秒\n↑ ↓ 上一个 / 下一个片段    Ctrl + B 分割\nDelete 删除    Ctrl + C / V 复制粘贴    Ctrl + Z 撤销\n把素材拖到时间线：拖到主轨道一行按位置插入，拖到主轨道上方或下方可放到画中画轨道（位置上已有片段时自动放到新的一层）\n按住时间线上的片段上下拖动可换轨道。画中画片段都显示在主轨道画面上面，按加入时间线的先后叠放，后加入的在上面\n右键点预览画面或时间线片段：图层上移 / 下移 / 置顶 / 置底，复制一份 / 复制并叠放、删除\n点击时间线下方空白处移动播放位置，按住拖动可框选片段\n在预览画面上拖动图片或文字可调整位置，滚轮缩放\n左侧「文本」里可以给成片加文字"
                     color: Ed.cDim2; font.pixelSize: 10; wrapMode: Text.Wrap
                     lineHeight: 1.5
                 }
@@ -403,13 +403,11 @@ Item {
                     onClicked: ed.showImageInfo()
                 }
 
-                // 多选时只有整体操作
+                // 多选时只有整体操作（分割）；复制、删除统一走片段右键菜单
                 Flow {
                     Layout.fillWidth: true; Layout.topMargin: 10; spacing: 6
                     visible: ed.selection.length > 1
                     ImageEdButton { icon: "split"; text: "分割"; flat: false; onClicked: ed.splitAtPlayhead() }
-                    ImageEdButton { icon: "copy"; text: "复制"; flat: false; onClicked: ed.copySelected() }
-                    ImageEdButton { icon: "trash"; text: "删除"; flat: false; onClicked: ed.removeSelected() }
                 }
 
                 // ── 时长 ──
@@ -564,14 +562,6 @@ Item {
                 Text { Layout.fillWidth: true; text: "画面与声音同时淡入淡出"
                     color: Ed.cDim2; font.pixelSize: 10 }
 
-                // ── 操作 ──
-                SectionTitle { text: "操作"; visible: ed.selection.length > 0 }
-                Flow {
-                    Layout.fillWidth: true; spacing: 6
-                    visible: ed.selection.length > 0
-                    ImageEdButton { icon: "copy"; text: "复制一份"; flat: false; onClicked: ed.duplicateSelected() }
-                    ImageEdButton { icon: "trash"; text: "删除"; flat: false; onClicked: ed.removeSelected() }
-                }
                 Item { Layout.fillWidth: true; Layout.preferredHeight: 16 }
             }
 

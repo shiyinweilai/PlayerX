@@ -697,7 +697,7 @@ Item {
         playhead = Math.min(playhead, totalDuration())
         _commit(before)
     }
-    function duplicateSelected() {
+    function duplicateSelected(stacked) {
         if (!editing || selection.length === 0) return
         const before = _snap()
         const list = clips.slice()
@@ -707,7 +707,12 @@ Item {
         for (let k = 0; k < selection.length; ++k) {
             const src = clips[selection[k]]
             const c = Object.assign({}, src, { id: _nextId++, seq: _nextSeq++ })
-            if (isOverlay(src)) {
+            if (stacked) {
+                // 复制并叠放：副本与原片段同轨道、同一起点、同时长，直接盖在它上面
+                //（seq 最新 = 最上层）。多选时都叠放到各自原片段上
+                c.start = src.start || 0
+                tail.push(c)
+            } else if (isOverlay(src)) {
                 // 上层轨道上的片段：在同一层紧接在原片段后面；后面放不下时留在原处
                 const end = (src.start || 0) + displayDur(src)
                 c.start = end + displayDur(src) <= totalDuration() ? end : (src.start || 0)
@@ -727,6 +732,8 @@ Item {
         clips = list
         selection = sel
         _commit(before)
+        // 叠放复制：播放位置对齐到副本左端，预览立即显示叠放效果
+        if (stacked && sel.length > 0) focusClip(sel[sel.length - 1])
     }
     function copySelected() {
         if (selection.length === 0) return
@@ -1057,6 +1064,7 @@ Item {
         libWidth = Ed.clamp(d.libWidth || 300, 230, 520)
         inspWidth = Ed.clamp(d.inspWidth || 320, 280, 480)
         timelineHeight = Ed.clamp(d.timelineHeight || 252, 150, 460)
+        timelinePanel.fitHeight()
         snap = d.snap !== false
         loop = d.loop === true
         libraryPanel.railTab = d.railTab === "text" ? "text" : "media"

@@ -129,10 +129,12 @@ Item {
         return Qt.rect((width - f.w) / 2, (height - f.h) / 2, f.w, f.h)
     }
     // 片段画面：与预览区相同，大小由方框几何决定（fillBox 模式不看 imgScale），
-    // 缩放、位置直接算进 x / y / width / height；旋转、翻转用 QML 变换作用于整个方框
+    // 缩放、位置直接算进 x / y / width / height；旋转、翻转用 QML 变换作用于整个方框。
+    // 所有片段按加入时间线的先后统一叠放：主轨画面的 z 也用它的加入顺序 seq
     Item {
         id: pic
         visible: fr.currentClip !== null
+        z: fr.currentClip ? ed.seqOf(fr.currentClip) : 0
         // 拿到画面时才赋值，不赋空值
         property var sourceImage: undefined
         onSourceImageChanged: if (sourceImage !== undefined) picDisplay.image = sourceImage
@@ -174,11 +176,13 @@ Item {
         return Qt.rect(r.x + r.width * k.cropL, r.y + r.height * k.cropT,
                        r.width * (1 - k.cropL - k.cropR), r.height * (1 - k.cropT - k.cropB))
     }
-    // 裁剪框之外的四块遮罩（背景色）
+    // 裁剪框之外的四块遮罩（背景色）：z 与主轨画面相同（按加入顺序排序），
+    // 不会盖住排序在它下层的片段
     Repeater {
         model: fr.currentClip && Ed.isCropped(fr.currentClip) ? 4 : 0
         Rectangle {
             required property int index
+            z: fr.currentClip ? ed.seqOf(fr.currentClip) : 0
             readonly property rect r: fr.shownRect
             readonly property rect k: fr.cropRect
             color: bgRect.color
@@ -248,15 +252,16 @@ Item {
             }
         }
     }
-    // 画中画片段（主轨道之外的片段）：按加入时间线的先后叠在主轨道画面上方、文字下方
+    // 画中画片段（主轨道之外的片段）：与主轨道画面按加入时间线的先后统一叠放，后加入的在上层
     Repeater {
         model: fr.overlays.length
         OverlayPic { required property int index }
     }
 
-    // 这一刻显示的文字
+    // 这一刻显示的文字（始终画在所有片段之上：片段的 z 是加入顺序 seq）
     Repeater {
         id: textsRepeater
+        z: 1000000000
         model: ed.texts.length
         function sync(playhead) {
             for (let i = 0; i < count; ++i) {

@@ -262,6 +262,7 @@ qt_add_qml_module(PlayerX
         qml/image/ImageEdButton.qml
         qml/image/ImageEdIcon.qml
         qml/image/ImageEdSlider.qml
+        qml/image/ImageEdClipMenu.qml
         qml/image/EditorTextLayer.qml
         qml/image/EditorFrameRender.qml
         qml/image/ImageEd.js

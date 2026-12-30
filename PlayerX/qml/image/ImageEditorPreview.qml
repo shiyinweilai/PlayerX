@@ -30,6 +30,9 @@ Item {
     property var videoImage: undefined
     property int _frameReq: 0
     readonly property real dpr: Math.max(1, Screen.devicePixelRatio)
+    // 界面元素（文字、裁剪框与手柄、画布鼠标区域）的层级：高于任何片段（片段的 z 是加入顺序 seq），
+    // 保证它们始终画在所有片段之上，不受片段之间叠放顺序的影响
+    readonly property real uiZ: 1000000000
     // 空间视图挂在这个区域里
     property alias analysisHost: analysisHost
     // 画面是否正好被选中（只有单选时才能在画面上直接调整）
@@ -59,22 +62,6 @@ Item {
         return Qt.rect(Math.round((stage.width - s.w) / 2), Math.round((stage.height - s.h) / 2),
                        Math.max(2, Math.round(s.w)), Math.max(2, Math.round(s.h)))
     }
-
-    // 画布比例选项（即导出尺寸）：v 为 exportSize 的值，r 为宽高比（画小示意图用）。
-    // 分辨率都取偶数，视频工具要求宽高为偶数
-    readonly property var ratioOptions: [
-        { t: "适应（原始）", v: "auto" },
-        { t: "16:9", v: "1920x1080", r: 16 / 9 },
-        { t: "4:3", v: "1440x1080", r: 4 / 3 },
-        { t: "2.35:1", v: "1920x818", r: 2.35 },
-        { t: "2:1", v: "1920x960", r: 2.0 },
-        { t: "1.85:1", v: "1920x1038", r: 1.85 },
-        { t: "9:16", v: "1080x1920", r: 9 / 16 },
-        { t: "3:4", v: "1080x1440", r: 0.75 },
-        { t: "5.8 寸", v: "1080x2340", r: 9 / 19.5 },
-        { t: "1:1", v: "1080x1080", r: 1.0 },
-        { t: "1:2", v: "1080x2160", r: 0.5 }
-    ]
 
     // 当前图片片段在分析通道里的画面；不是图片或没有打开时返回 undefined。
     // 通道按文件对应（视频片段不占通道），所以这里按路径查找。
@@ -139,11 +126,11 @@ Item {
                        r.y + (r.h - h) / 2 + pv.cur.posY * canvasItem.height, w, h)
     }
 
-    // 画中画片段的画面在画布上的范围（与 OverlayPicture 的几何一致：等比适配、缩放、
-    // 居中后按 posX / posY 偏移；旋转 90°/270° 时宽高互换）
+    // 一个片段的画面在画布上的范围（与 OverlayPicture 的几何一致：等比适配、缩放、
+    // 居中后按 posX / posY 偏移；旋转 90°/270° 时宽高互换）。主轨道与画中画通用
     function overlayRect(i) {
         const c = ed.clips[i]
-        if (!c || !ed.isOverlay(c)) return null
+        if (!c) return null
         const r = contentRect(c)
         const s = c.scale || 1
         const rot = ((Math.round(c.rotation || 0) % 360) + 360) % 360
@@ -153,10 +140,17 @@ Item {
         const cy = r.y + r.h / 2 + (c.posY || 0) * canvasItem.height
         return Qt.rect(cx - w / 2, cy - h / 2, w, h)
     }
-    // 播放位置处盖在这个点上的最上面的画中画片段（后加入的优先）；没有时返回 -1
+    // 播放位置处盖在这个点上的最上面的片段（含主轨道；按加入顺序，后加入的优先）；没有时返回 -1
     // 命中范围按裁剪后的画面算：被裁掉的部分可以点到下层
     function overlayHit(x, y) {
-        const list = ed.overlaysAt(ed.playhead)
+        // 此刻显示的所有片段：画中画按时间范围，主轨道片段看播放位置落在哪一段
+        let list = ed.overlaysAt(ed.playhead).slice()
+        const base = ed.clipIndexAt(ed.playhead)
+        if (base >= 0) list.push(base)
+        list.sort(function(a, b) {
+            const d = ed.seqOf(ed.clips[a]) - ed.seqOf(ed.clips[b])
+            return d !== 0 ? d : a - b
+        })
         for (let k = list.length - 1; k >= 0; --k) {
             const c = ed.clips[list[k]]
             if (!c) continue
@@ -173,14 +167,6 @@ Item {
     function zoomTarget() {
         const i = pv.activeClip
         return i >= 0 ? i : -1
-    }
-
-    // 「比例」按钮上显示的文字：当前比例的名称，或者自定义尺寸（如 640 × 360）
-    function _ratioLabel() {
-        for (let k = 0; k < ratioOptions.length; ++k)
-            if (ratioOptions[k].v === ed.exportSize) return ratioOptions[k].t
-        const d = ed._exportDims
-        return d.w + "×" + d.h
     }
 
     // ── 视频取帧 ──
@@ -399,78 +385,6 @@ Item {
                     onClicked: (m) => ed.analysisView = m.x > 75
                 }
             }
-            // 画布比例（导出尺寸）：从「比例」按钮下方弹出，点外面或 Esc 关闭
-            ImageEdButton {
-                id: btnRatio
-                objectName: "btnRatio"
-                icon: "crop"; text: pv._ratioLabel(); flat: false
-                tip: "画布比例（决定导出画面的宽高比）"
-                checked: ratioMenu.opened
-                onClicked: ratioMenu.opened ? ratioMenu.close() : ratioMenu.open()
-            }
-            Popup {
-                id: ratioMenu
-                x: Math.max(0, btnRatio.mapToItem(pv, 0, 0).x - 60)
-                y: btnRatio.mapToItem(pv, 0, 0).y + btnRatio.height + 6
-                padding: 6
-                modal: false; dim: false
-                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 110 } }
-                exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }
-                background: Rectangle { color: "#e8202027"; border.color: "#3a3a44"; border.width: 1; radius: 6 }
-                contentItem: Column {
-                    spacing: 1
-                    Repeater {
-                        model: pv.ratioOptions
-                        delegate: Item {
-                            id: row
-                            required property var modelData
-                            readonly property bool on: (ed.exportSize === modelData.v)
-                            width: 190; height: 28
-                            // 悬停底色
-                            Rectangle {
-                                anchors.fill: parent; radius: 4
-                                color: rowMa.containsMouse ? "#2a2a32" : "transparent"
-                            }
-                            Row {
-                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
-                                spacing: 8
-                                Text {
-                                    text: row.modelData.t; font.pixelSize: 12
-                                    color: row.on ? "#ffffff" : Ed.cText
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 110; elide: Text.ElideRight
-                                }
-                                // 宽高比示意框（按选项的比例画一个小方框）
-                                Item {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 24; height: 24
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        readonly property real fit: 20 / Math.max(row.modelData.r || 1, 1 / (row.modelData.r || 1))
-                                        width: (row.modelData.r || 1) >= 1 ? 20 : Math.max(4, fit)
-                                        height: (row.modelData.r || 1) >= 1 ? Math.max(4, fit) : 20
-                                        color: "transparent"
-                                        border.color: row.on ? "#ffffff" : "#9a9fa8"; border.width: 1
-                                    }
-                                }
-                                Text {
-                                    text: row.on ? "✓" : " "; font.pixelSize: 12; color: "#ffffff"
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 14; horizontalAlignment: Text.AlignHCenter
-                                }
-                            }
-                            MouseArea {
-                                id: rowMa
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: { ed.exportSize = row.modelData.v; ratioMenu.close() }
-                            }
-                        }
-                    }
-                }
-            }
             // 右侧面板被收起时，在这里重新展开
             ImageEdButton {
                 objectName: "btnShowInspector"
@@ -519,6 +433,9 @@ Item {
                 objectName: "pvImage"
                 readonly property var img: pv.cur && !pv.cur.isVideo ? pv.slotImage() : undefined
                 visible: img !== undefined
+                // 所有片段按加入时间线的先后统一叠放（后加入的在上层），主轨道片段也参与：
+                // z 用加入顺序 seq，与各画中画图层（同级元素）一起排序
+                z: pv.cur ? ed.seqOf(pv.cur) : 0
                 readonly property var r: pv.cur ? pv.contentRect(pv.cur) : ({ x: 0, y: 0, w: 0, h: 0 })
                 readonly property real s: pv.cur ? pv.cur.scale : 1
                 // 画面方框：等比适配的尺寸 × 缩放，居中于适配框，再按片段位置偏移
@@ -546,6 +463,8 @@ Item {
             Item {
                 id: videoClipItem
                 visible: pv.cur !== null && pv.cur.isVideo && pv.videoImage !== undefined
+                // 与图片片段相同：按加入顺序 seq 参与统一叠放
+                z: pv.cur ? ed.seqOf(pv.cur) : 0
                 readonly property var r: pv.cur ? pv.contentRect(pv.cur) : ({ x: 0, y: 0, w: 0, h: 0 })
                 readonly property real s: pv.cur ? pv.cur.scale : 1
                 x: r.x + (r.w - width) / 2 + (pv.cur ? pv.cur.posX * canvasItem.width : 0)
@@ -572,25 +491,25 @@ Item {
             // 取景外框（画布范围）
             Rectangle { anchors.fill: parent; color: "transparent"; border.color: Ed.cLine2; border.width: 1 }
 
-            // 主轨道之外的片段（画中画）：都叠在主轨道画面上方、文字下方，
-            // 按加入时间线的先后叠放，后加入的在上面（与导出的叠放顺序一致）
-            Item {
+            // 主轨道之外的片段（画中画）。必须与主轨道画面是同级元素：
+            // Qt Quick 的 z 只在同一父级的兄弟之间比较，如果装在容器里，容器整体排在
+            // 主轨道画面之上或之下，各画中画自己的 z 无法把它们插到主轨道的上层、下层之间
+            //（曾因此出现主轨道画面永远盖住所有画中画、调整图层没有效果的问题）。
+            // 每个图层的 z 用加入顺序 seq，与主轨道画面一起统一排序：后加入的在上层（与导出一致）
+            Repeater {
                 objectName: "pvOverlayStack"
-                anchors.fill: parent
-                visible: !ed.analysisView
-                Repeater {
-                    model: ed.clips.length
-                    OverlayLayer { required property int index; clipIndex: index }
-                }
+                model: ed.clips.length
+                OverlayLayer { required property int index; clipIndex: index }
             }
 
             // 主轨道画面的四块裁剪遮罩：裁掉主轨道画面的边缘时填背景色。
-            // 放在主轨道画面之后、画中画图层之前，不会盖住画中画
+            // z 与主轨画面相同（按加入顺序排序），不会盖住排序在它下层的片段
             Repeater {
                 objectName: "pvCropMasks"
                 model: cropFrame.baseCropped ? 4 : 0
                 Rectangle {
                     required property int index
+                    z: pv.cur ? ed.seqOf(pv.cur) : 0
                     readonly property rect r: pv.shownRect
                     readonly property rect k: cropFrame.baseCropRect
                     color: ed.exportBg === "white" ? "#ffffff" : "#000000"
@@ -616,9 +535,10 @@ Item {
                 wrapMode: Text.Wrap
             }
 
-            // 文字：叠加在画面上方，只在它的时间范围内显示
+            // 文字：叠加在画面上方，只在它的时间范围内显示（层级高于所有片段）
             Repeater {
                 id: textRepeater
+                z: pv.uiZ
                 model: ed.texts.length
                 EditorTextLayer {
                     required property int index
@@ -642,7 +562,7 @@ Item {
                 width: lr.width + 8; height: lr.height + 8
                 color: "transparent"
                 border.color: Ed.cSel; border.width: 1
-                z: 5
+                z: pv.uiZ + 3
                 MouseArea {
                     objectName: "pvTextMa"
                     anchors.fill: parent
@@ -680,7 +600,9 @@ Item {
             MouseArea {
                 objectName: "canvasMa"
                 anchors.fill: parent
-                acceptedButtons: Qt.LeftButton
+                // 高于所有片段；裁剪框与手柄的层级更高，先于这里接收点击
+                z: pv.uiZ + 1
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
                 hoverEnabled: true
                 cursorShape: pv.activeAdjustable ? Qt.SizeAllCursor : Qt.ArrowCursor
                 preventStealing: true
@@ -692,24 +614,22 @@ Item {
                 // 这次按住要拖动的片段（按下时决定，拖动过程中不变）
                 property int dragTarget: -1
                 onPressed: (m) => {
+                    // 右键：命中片段就选中并弹出片段菜单（图层 / 复制 / 删除）
+                    if (m.button === Qt.RightButton) {
+                        const hitR = pv.overlayHit(m.x, m.y)
+                        if (hitR >= 0) clipMenu.popupFor(hitR, pv, m.x, m.y)
+                        return
+                    }
                     adjusting = false
                     const hit = pv.overlayHit(m.x, m.y)
-                    // 按在画中画画面上：选中它并当场拖动（主轨道与画中画行为一致）
+                    // 按在某个片段的画面上（主轨道或画中画，按叠放层级取最上面的）：
+                    // 选中它并当场拖动（所有轨道行为一致）
                     if (hit >= 0) {
                         ed.clickClip(hit, 0)
                         dragTarget = hit
-                    } else if (pv.current >= 0) {
-                        // 点在画中画之外的画面：按在主轨道画面上就选中主轨道并可直接拖动；
-                        // 点在主轨道画面外则取消选中
-                        const r = pv.shownRect
-                        if (m.x < r.x || m.y < r.y || m.x > r.x + r.width || m.y > r.y + r.height) {
-                            ed.selection = []
-                            return
-                        }
-                        ed.clickClip(pv.current, 0)
                         adjusting = true
-                        dragTarget = pv.current
                     } else {
+                        // 点在所有画面之外：取消选中
                         ed.selection = []
                         return
                     }
@@ -789,6 +709,8 @@ Item {
                 id: cropFrame
                 objectName: "pvCropFrame"
                 anchors.fill: parent
+                // 高于所有片段与画布鼠标区域：手柄始终可见、可点
+                z: pv.uiZ + 2
                 // 当前所选片段（主轨道或画中画），以及它的裁剪框（已按旋转、翻转换算到屏幕方向）
                 readonly property var c: pv.activeC
                 readonly property var cropOf: c ? Ed.cropOnScreen(c) : ({ cropL: 0, cropT: 0, cropR: 0, cropB: 0 })
@@ -1027,4 +949,7 @@ Item {
             ImageEdButton { icon: "loop"; checked: ed.loop; tip: "循环播放"; onClicked: ed.loop = !ed.loop }
         }
     }
+
+    // 片段右键菜单（画布上右键命中片段时弹出）：图层顺序 / 复制一份 / 删除
+    ImageEdClipMenu { id: clipMenu; editor: ed }
 }
