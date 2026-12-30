@@ -820,16 +820,19 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
         if (c.value("flipV", false).toBool()) vf += QStringLiteral("vflip,");
         if (isVideo) vf += QStringLiteral("setpts=PTS/%1,").arg(speed, 0, 'f', 4);
         // 画面缩放与位置偏移（与剪辑工作区预览一致）：画面先等比适配到导出尺寸，
-        // 再按 scale 缩放（取偶数像素，保证后续处理正常），最后居中放到导出画面上，
-        // 并按 posX / posY（相对画面宽高）偏移；超出画面的部分被裁掉。
-        const double scale = std::max(0.05, c.value("scale", 1.0).toDouble());
+        // 再按 scale 缩放（取偶数像素），居中放到导出画面上后按 posX / posY 偏移。
+        // 锚定缩放时预览会把未拖动边的位移算进 posX / posY，因此导出无需额外字段。
+        const double baseScale = std::max(0.05, c.value("scale", 1.0).toDouble());
+        const double scaleX = std::max(0.05, c.value("scaleX", baseScale).toDouble());
+        const double scaleY = std::max(0.05, c.value("scaleY", baseScale).toDouble());
         const double offX  = std::clamp(c.value("posX", 0.0).toDouble(), -2.0, 2.0) * width;
         const double offY  = std::clamp(c.value("posY", 0.0).toDouble(), -2.0, 2.0) * height;
         QString posX = QStringLiteral("(main_w-overlay_w)/2"), posY = QStringLiteral("(main_h-overlay_h)/2");
         QString scaleFilter;
-        if (std::abs(scale - 1.0) > 0.001)
-            scaleFilter = QStringLiteral("scale=trunc(iw*%1/2)*2:trunc(ih*%1/2)*2,")
-                              .arg(scale, 0, 'f', 4);
+        // 独立宽高缩放：边手柄只改一个方向；角手柄等比。用 force_original_aspect_ratio=disable 允许非等比。
+        if (std::abs(scaleX - 1.0) > 0.001 || std::abs(scaleY - 1.0) > 0.001)
+            scaleFilter = QStringLiteral("scale=trunc(iw*%1/2)*2:trunc(ih*%2/2)*2:flags=lanczos,")
+                              .arg(scaleX, 0, 'f', 4).arg(scaleY, 0, 'f', 4);
         // 裁剪：画面缩放后裁出保留区域，再放回原位置的同尺寸画布上，让裁掉的部分露出下层。
         // 主轨道片段填背景色；画中画片段填透明，主轨道和其它图层的画面才能透出来。
         // 裁剪框按画面自身方向记录（cropL/T/R/B），先按上面的旋转、翻转换算到此刻画面方向
@@ -861,8 +864,8 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
                     const double fit = std::min(static_cast<double>(width) / sw, static_cast<double>(height) / sh);
                     const int fw = static_cast<int>(std::floor(sw * fit / 2.0)) * 2;
                     const int fh = static_cast<int>(std::floor(sh * fit / 2.0)) * 2;
-                    const int pw = static_cast<int>(std::trunc(fw * scale / 2.0)) * 2;
-                    const int ph = static_cast<int>(std::trunc(fh * scale / 2.0)) * 2;
+                    const int pw = static_cast<int>(std::trunc(fw * scaleX / 2.0)) * 2;
+                    const int ph = static_cast<int>(std::trunc(fh * scaleY / 2.0)) * 2;
                     // 保留区域：位置与大小都取偶数像素，避免后续处理出现半像素错位
                     const int kx = static_cast<int>(std::trunc(pw * cl / 2.0)) * 2;
                     const int ky = static_cast<int>(std::trunc(ph * ct / 2.0)) * 2;

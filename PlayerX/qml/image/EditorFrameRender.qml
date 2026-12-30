@@ -139,12 +139,15 @@ Item {
         property var sourceImage: undefined
         onSourceImageChanged: if (sourceImage !== undefined) picDisplay.image = sourceImage
         Component.onCompleted: if (sourceImage !== undefined) picDisplay.image = sourceImage
-        readonly property real s: fr.currentClip ? fr.currentClip.scale : 1
+        readonly property real sx: fr.currentClip ? ed.scaleXOf(fr.currentClip) : 1
+        readonly property real sy: fr.currentClip ? ed.scaleYOf(fr.currentClip) : 1
         x: fr.fitRect.x + (fr.fitRect.width - width) / 2
            + (fr.currentClip ? fr.currentClip.posX * fr.width : 0)
+
         y: fr.fitRect.y + (fr.fitRect.height - height) / 2
            + (fr.currentClip ? fr.currentClip.posY * fr.height : 0)
-        width: Math.max(1, fr.fitRect.width * s); height: Math.max(1, fr.fitRect.height * s)
+
+        width: Math.max(1, fr.fitRect.width * sx); height: Math.max(1, fr.fitRect.height * sy)
         transform: Scale {
             xScale: fr.currentClip && fr.currentClip.flipH === true ? -1 : 1
             yScale: fr.currentClip && fr.currentClip.flipV === true ? -1 : 1
@@ -214,11 +217,13 @@ Item {
             const f = Ed.fitSize(c.width, c.height, fr.width, fr.height)
             return Qt.rect((fr.width - f.w) / 2, (fr.height - f.h) / 2, f.w, f.h)
         }
-        readonly property real s: oc ? oc.scale : 1
+        readonly property real sx: oc ? ed.scaleXOf(oc) : 1
+        readonly property real sy: oc ? ed.scaleYOf(oc) : 1
         readonly property rect shownRect: {
             const rot = oc ? (((Math.round(oc.rotation || 0) % 360) + 360) % 360) : 0
-            const w = (rot === 90 || rot === 270 ? fitR.height : fitR.width) * s
-            const h = (rot === 90 || rot === 270 ? fitR.width : fitR.height) * s
+            const bw = (rot === 90 || rot === 270 ? fitR.height : fitR.width)
+            const bh = (rot === 90 || rot === 270 ? fitR.width : fitR.height)
+            const w = bw * sx, h = bh * sy
             const cx = fitR.x + fitR.width / 2 + (oc ? oc.posX * fr.width : 0)
             const cy = fitR.y + fitR.height / 2 + (oc ? oc.posY * fr.height : 0)
             return Qt.rect(cx - w / 2, cy - h / 2, w, h)

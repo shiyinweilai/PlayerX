@@ -160,19 +160,23 @@ public:
         //    级渲染的清晰度要求；用户主动缩放仍由 m_imgScale 叠加生效。
         // 画布模式：框的物理像素即目标尺寸，CPU 端精确缩放后 1:1 贴，
         // 不再叠加 fitScale 上限（否则小框会显示成原图尺寸导致裁切）。
-        double actual;
+        double actual = 1.0, actualX = 1.0, actualY = 1.0;
         if (m_fillBox) {
-            // 内容尺寸（逻辑像素）→ 物理像素，再换算成源图缩放系数
+            // 内容尺寸（逻辑像素）→ 物理像素，再换算成源图缩放系数。
+            // contentW / contentH 分别指定时支持非等比拉伸（边手柄只改宽或只改高）。
             const qreal cw = m_contentW > 0 ? m_contentW : dstRect.width();
-            actual = (cw * dpr) / double(iw);
+            const qreal ch = m_contentH > 0 ? m_contentH : dstRect.height();
+            actualX = (cw * dpr) / double(swapped ? ih : iw);
+            actualY = (ch * dpr) / double(swapped ? iw : ih);
         } else {
             const double fitScale = std::min(1.0,
                 std::min(double(areaW) / double(fitW),
                          double(areaH) / double(fitH)));
             actual = fitScale * m_imgScale;
+            actualX = actualY = actual;
         }
-        const int dstW = std::max(1, int(std::round(iw * actual)));
-        const int dstH = std::max(1, int(std::round(ih * actual)));
+        const int dstW = std::max(1, int(std::round((swapped ? ih : iw) * actualX)));
+        const int dstH = std::max(1, int(std::round((swapped ? iw : ih) * actualY)));
 
         // ④ CPU 端缩放到物理像素目标尺寸（缓存，避免每帧重算）
         if (m_cacheW != dstW || m_cacheH != dstH
@@ -205,11 +209,17 @@ public:
             painter->scale(m_flipH ? -1.0 : 1.0, m_flipV ? -1.0 : 1.0);
 
         // ⑦ 上屏矩形：物理像素 / dpr → 逻辑像素（QPainter 坐标系是逻辑像素）
+        // 旋转 90/270 时，painter 已旋转，绘制矩形需要按旋转前的宽高给出，
+        // 使旋转后正好占满 contentW × contentH
         const double logicalW = double(dstW) / dpr;
         const double logicalH = double(dstH) / dpr;
-        painter->drawImage(
-            QRectF(-logicalW / 2.0, -logicalH / 2.0, logicalW, logicalH),
-            m_scaled);
+        if (swapped) {
+            const qreal boxW = m_contentW > 0 ? m_contentW : dstRect.width();
+            const qreal boxH = m_contentH > 0 ? m_contentH : dstRect.height();
+            painter->drawImage(QRectF(-boxH / 2.0, -boxW / 2.0, boxH, boxW), m_scaled);
+        } else {
+            painter->drawImage(QRectF(-logicalW / 2.0, -logicalH / 2.0, logicalW, logicalH), m_scaled);
+        }
 
         painter->restore();
     }

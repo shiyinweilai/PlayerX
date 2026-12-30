@@ -111,7 +111,7 @@ Popup {
         if (overV > 0) { t -= overV / 2; b -= overV / 2 }
         ed.commitClipEdit({ cropL: l, cropT: t, cropR: r, cropB: b,
                             rotation: d.rotation, flipH: d.flipH, flipV: d.flipV,
-                            scale: 1, posX: 0, posY: 0 })
+                            posX: 0, posY: 0 })
     }
 
     background: Rectangle { color: "#16161b"; radius: 8; border.color: "#3a3a44"; border.width: 1 }

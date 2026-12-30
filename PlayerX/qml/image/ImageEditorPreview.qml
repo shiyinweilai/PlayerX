@@ -98,48 +98,36 @@ Item {
         const f = Ed.fitSize(sw, sh, cw, ch)
         return { w: f.w, h: f.h, x: (cw - f.w) / 2, y: (ch - f.h) / 2 }
     }
-    // 所选片段（主轨道或画中画）的画面在画布上的显示范围
-    readonly property rect activeShownRect: {
-        const c = activeC
+    // 片段画面在画布上的完整范围（统一几何）：
+    // 素材等比适配画布 → 按 scale 缩放 → 居中后按 posX/posY 偏移；旋转 90/270 时宽高互换。
+    // 锚定缩放时预览把未拖动边的位移算进 posX/posY，几何与导出一致。
+    function framedRect(c) {
         if (!c) return Qt.rect(0, 0, 0, 0)
         const r = contentRect(c)
         const rot = ((Math.round(c.rotation || 0) % 360) + 360) % 360
-        const w = (rot === 90 || rot === 270 ? r.h : r.w) * (c.scale || 1)
-        const h = (rot === 90 || rot === 270 ? r.w : r.h) * (c.scale || 1)
+        const sx = ed.scaleXOf(c), sy = ed.scaleYOf(c)
+        const w = (rot === 90 || rot === 270 ? r.h : r.w) * sx
+        const h = (rot === 90 || rot === 270 ? r.w : r.h) * sy
         const cx = r.x + r.w / 2 + (c.posX || 0) * canvasItem.width
         const cy = r.y + r.h / 2 + (c.posY || 0) * canvasItem.height
         return Qt.rect(cx - w / 2, cy - h / 2, w, h)
     }
+    // 所选片段（主轨道或画中画）的画面在画布上的显示范围
+    readonly property rect activeShownRect: framedRect(activeC)
     // 播放视频时逐帧取画面的尺寸：按素材宽高比等比适配，宽高取偶数
     function frameSize(c) {
         const r = contentRect(c)
         return Ed.fitEven(c.width, c.height, r.w, r.h)
     }
     // 画面经缩放、位移后在画布上的显示范围
-    readonly property rect shownRect: {
-        if (!pv.cur) return Qt.rect(0, 0, 0, 0)
-        const r = contentRect(pv.cur)
-        const rot = pv.cur.rotation % 180 !== 0
-        const s = pv.cur.scale
-        const w = (rot ? r.h : r.w) * s, h = (rot ? r.w : r.h) * s
-        return Qt.rect(r.x + (r.w - w) / 2 + pv.cur.posX * canvasItem.width,
-                       r.y + (r.h - h) / 2 + pv.cur.posY * canvasItem.height, w, h)
+    readonly property rect shownRect: framedRect(pv.cur)
+
+    // 一个片段的画面在画布上的范围（与 OverlayPicture 的几何一致）
+    // 一个片段的画面在画布上的范围（主轨道与画中画通用）
+    function overlayRect(i) {
+        return framedRect(ed.clips[i])
     }
 
-    // 一个片段的画面在画布上的范围（与 OverlayPicture 的几何一致：等比适配、缩放、
-    // 居中后按 posX / posY 偏移；旋转 90°/270° 时宽高互换）。主轨道与画中画通用
-    function overlayRect(i) {
-        const c = ed.clips[i]
-        if (!c) return null
-        const r = contentRect(c)
-        const s = c.scale || 1
-        const rot = ((Math.round(c.rotation || 0) % 360) + 360) % 360
-        const w = (rot === 90 || rot === 270 ? r.h : r.w) * s
-        const h = (rot === 90 || rot === 270 ? r.w : r.h) * s
-        const cx = r.x + r.w / 2 + (c.posX || 0) * canvasItem.width
-        const cy = r.y + r.h / 2 + (c.posY || 0) * canvasItem.height
-        return Qt.rect(cx - w / 2, cy - h / 2, w, h)
-    }
     // 播放位置处盖在这个点上的最上面的片段（含主轨道；按加入顺序，后加入的优先）；没有时返回 -1
     // 命中范围按裁剪后的画面算：被裁掉的部分可以点到下层
     function overlayHit(x, y) {
@@ -181,20 +169,14 @@ Item {
         property var picture: undefined      // 视频片段：当前时刻的画面
         property bool selected: false
         readonly property var r: c ? pv.contentRect(c) : ({ x: 0, y: 0, w: 0, h: 0 })
-        readonly property real s: c ? (c.scale || 1) : 1
+        readonly property real sx: c ? ed.scaleXOf(c) : 1
+        readonly property real sy: c ? ed.scaleYOf(c) : 1
         readonly property var img: !c ? undefined : (c.isVideo ? picture : pv.slotImageFor(c.path))
         x: 0; y: 0
         width: canvasItem.width; height: canvasItem.height
         clip: true
-        // 完整画面（未裁剪）在画布上的范围，旋转 90°/270° 时宽高互换
-        readonly property rect shownRect: {
-            const rot = c ? (((Math.round(c.rotation || 0) % 360) + 360) % 360) : 0
-            const w = (rot === 90 || rot === 270 ? r.h : r.w) * s
-            const h = (rot === 90 || rot === 270 ? r.w : r.h) * s
-            const cx = r.x + r.w / 2 + (c ? (c.posX || 0) * canvasItem.width : 0)
-            const cy = r.y + r.h / 2 + (c ? (c.posY || 0) * canvasItem.height : 0)
-            return Qt.rect(cx - w / 2, cy - h / 2, w, h)
-        }
+        // 完整画面（未裁剪）在画布上的范围（含锚点缩放偏移）
+        readonly property rect shownRect: pv.framedRect(c)
         readonly property rect cropRect: {
             const k = c ? Ed.cropOnScreen(c) : ({ cropL: 0, cropT: 0, cropR: 0, cropB: 0 })
             return Qt.rect(shownRect.x + shownRect.width * k.cropL, shownRect.y + shownRect.height * k.cropT,
@@ -330,7 +312,8 @@ Item {
     function _zoomSelected(i, k) {
         const c = i >= 0 && i < ed.clips.length ? ed.clips[i] : null
         if (!c || !(k > 0)) return
-        ed._setClip(i, { scale: Ed.clamp((c.scale || 1) * k, 0.1, 8) })
+        const ns = Ed.clamp((c.scale || 1) * k, 0.1, 8)
+        ed._setClip(i, { scale: ns, scaleX: Ed.clamp(ed.scaleXOf(c) * k, 0.1, 8), scaleY: Ed.clamp(ed.scaleYOf(c) * k, 0.1, 8) })
     }
     Timer { id: wheelCommit; interval: 450; onTriggered: {
         if (pv._wheelBefore) { ed._commit(pv._wheelBefore); pv._wheelBefore = null } } }
@@ -389,6 +372,7 @@ Item {
         // 画布
         Item {
             id: canvasItem
+            objectName: "pvCanvas"
             visible: !ed.analysisView
             x: pv.canvasRect.x; y: pv.canvasRect.y
             width: pv.canvasRect.width; height: pv.canvasRect.height
@@ -410,11 +394,12 @@ Item {
                 // z 用加入顺序 seq，与各画中画图层（同级元素）一起排序
                 z: pv.cur ? ed.seqOf(pv.cur) : 0
                 readonly property var r: pv.cur ? pv.contentRect(pv.cur) : ({ x: 0, y: 0, w: 0, h: 0 })
-                readonly property real s: pv.cur ? pv.cur.scale : 1
-                // 画面方框：等比适配的尺寸 × 缩放，居中于适配框，再按片段位置偏移
-                x: r.x + (r.w - width) / 2 + (pv.cur ? pv.cur.posX * canvasItem.width : 0)
-                y: r.y + (r.h - height) / 2 + (pv.cur ? pv.cur.posY * canvasItem.height : 0)
-                width: Math.max(1, r.w * s); height: Math.max(1, r.h * s)
+                readonly property real sx: pv.cur ? ed.scaleXOf(pv.cur) : 1
+                readonly property real sy: pv.cur ? ed.scaleYOf(pv.cur) : 1
+                readonly property rect fr: pv.cur ? pv.framedRect(pv.cur) : Qt.rect(0, 0, 0, 0)
+                // 画面方框：等比适配 × 缩放，再按 posX/posY 偏移
+                x: fr.x; y: fr.y
+                width: fr.width; height: fr.height
                 // 翻转作用在旋转之后的屏幕方向上（与导出一致）
                 transform: Scale {
                     xScale: pv.cur && pv.cur.flipH === true ? -1 : 1
@@ -439,10 +424,11 @@ Item {
                 // 与图片片段相同：按加入顺序 seq 参与统一叠放
                 z: pv.cur ? ed.seqOf(pv.cur) : 0
                 readonly property var r: pv.cur ? pv.contentRect(pv.cur) : ({ x: 0, y: 0, w: 0, h: 0 })
-                readonly property real s: pv.cur ? pv.cur.scale : 1
-                x: r.x + (r.w - width) / 2 + (pv.cur ? pv.cur.posX * canvasItem.width : 0)
-                y: r.y + (r.h - height) / 2 + (pv.cur ? pv.cur.posY * canvasItem.height : 0)
-                width: Math.max(1, r.w * s); height: Math.max(1, r.h * s)
+                readonly property real sx: pv.cur ? ed.scaleXOf(pv.cur) : 1
+                readonly property real sy: pv.cur ? ed.scaleYOf(pv.cur) : 1
+                readonly property rect fr: pv.cur ? pv.framedRect(pv.cur) : Qt.rect(0, 0, 0, 0)
+                x: fr.x; y: fr.y
+                width: fr.width; height: fr.height
                 transform: Scale {
                     xScale: pv.cur && pv.cur.flipH === true ? -1 : 1
                     yScale: pv.cur && pv.cur.flipV === true ? -1 : 1
@@ -791,6 +777,103 @@ Item {
                                                    c.rotation, c.flipH, c.flipV)
                     ed._setClip(pv.activeClip, Ed.clampCrop(own.cropL, own.cropT, own.cropR, own.cropB))
                 }
+                // 主预览手柄「锚定缩放」：按下时记下起始框与起始锚点，
+                // 拖动中保持未拖动的边不动，只朝被拖手柄方向拉伸/收缩。
+                // 每个手柄对应的「固定边锚点」（未拖动边的相对位置，0=左/上，1=右/下）
+                // 被拖手柄对应的锚点（未拖动边的相对位置）：
+                // 拖上边 → 下边固定(ay=1)；拖左边 → 右边固定(ax=1)；
+                // 拖右下角 → 左上角固定(ax=0,ay=0)；以此类推
+                // 边手柄只改一个方向（宽动高定 / 高动宽定），角手柄等比改宽高；
+                // 未拖动的边保持不动。按下时记下起始框与 posX/posY，拖动中直接计算目标框。
+                readonly property var scaleAnchors: [
+                    { ax: 1, ay: 0.5 }, { ax: 0.5, ay: 1 }, { ax: 0, ay: 0.5 }, { ax: 0.5, ay: 0 },
+                    { ax: 1, ay: 1 }, { ax: 0, ay: 1 }, { ax: 0, ay: 0 }, { ax: 1, ay: 0 }
+                ]
+                function anchorForHandle(index) {
+                    const a = scaleAnchors[index]
+                    return { ax: a.ax, ay: a.ay }
+                }
+                function anchoredScale(handle, p, startScaleX, startScaleY, r, startPos) {
+                    const target = anchorForHandle(handle.index)
+                    const s = target.ax, t = target.ay
+                    if (!(r.width > 1) || !(r.height > 1)) return null
+                    const fixedX = r.x + r.width * s
+                    const fixedY = r.y + r.height * t
+                    const draggedX0 = r.x + r.width * (1 - s)
+                    const draggedY0 = r.y + r.height * (1 - t)
+                    let kx = 1, ky = 1
+                    const moveX = handle.atLeft || handle.atRight
+                    const moveY = handle.atTop || handle.atBottom
+                    if (moveX) kx = Math.abs(p.x - fixedX) / Math.max(1, Math.abs(draggedX0 - fixedX))
+                    if (moveY) ky = Math.abs(p.y - fixedY) / Math.max(1, Math.abs(draggedY0 - fixedY))
+                    // 角手柄等比：取两个方向平均；边手柄：只改对应方向，另一方向=1
+                    let k = 1
+                    if (handle.isEdge) k = moveX ? kx : ky
+                    else k = (kx + ky) / 2
+                    k = Ed.clamp(k, 0.15, 3.0)
+                    const nsx = moveX ? (handle.isEdge ? Ed.clamp(startScaleX * kx, 0.1, 8) : Ed.clamp(startScaleX * k, 0.1, 8)) : startScaleX
+                    const nsy = moveY ? (handle.isEdge ? Ed.clamp(startScaleY * ky, 0.1, 8) : Ed.clamp(startScaleY * k, 0.1, 8)) : startScaleY
+                    const newW = r.width * (nsx / Math.max(0.001, startScaleX))
+                    const newH = r.height * (nsy / Math.max(0.001, startScaleY))
+                    const newCx = fixedX + (0.5 - s) * newW
+                    const newCy = fixedY + (0.5 - t) * newH
+                    const baseCx = r.x + r.width / 2 - startPos.x * canvasItem.width
+                    const baseCy = r.y + r.height / 2 - startPos.y * canvasItem.height
+                    return { scaleX: nsx, scaleY: nsy, scale: Math.max(nsx, nsy),
+                             posX: Ed.clamp((newCx - baseCx) / Math.max(1, canvasItem.width), -2, 2),
+                             posY: Ed.clamp((newCy - baseCy) / Math.max(1, canvasItem.height), -2, 2) }
+                }
+                // 缩放手柄的指针处理：靠近画布边缘 8px 自动吸附对齐；
+                // 拖出画布后画面停在边界，手柄按橡皮筋曲线缓慢外移（over* 驱动），松手回弹。
+                function scalePointerWithDamping(handle, p, r) {
+                    resetRubber()
+                    let px = p.x, py = p.y
+                    const cw = canvasItem.width, ch = canvasItem.height
+                    const snap = 8
+                    const moveX = handle.atLeft || handle.atRight
+                    const moveY = handle.atTop || handle.atBottom
+                    const a = anchorForHandle(handle.index)
+                    // 拖右/下边：靠近画布对应边缘自动对齐，越界后阻尼；同时检查未拖动的左/上边是否贴齐画布
+                    if (moveX && handle.atRight) {
+                        if (px > cw - snap) {
+                            if (px <= cw) px = cw
+                            else { overRight = overshoot(px - cw, cw); px = cw }
+                        }
+                    } else if (moveX && handle.atLeft) {
+                        if (px < snap) {
+                            if (px >= 0) px = 0
+                            else { overLeft = -overshoot(px, cw); px = 0 }
+                        }
+                    }
+                    if (moveY && handle.atBottom) {
+                        if (py > ch - snap) {
+                            if (py <= ch) py = ch
+                            else { overBottom = overshoot(py - ch, ch); py = ch }
+                        }
+                    } else if (moveY && handle.atTop) {
+                        if (py < snap) {
+                            if (py >= 0) py = 0
+                            else { overTop = -overshoot(py, ch); py = 0 }
+                        }
+                    }
+                    // 未拖动的固定边贴齐画布边缘时自动吸附（例如拖上边、下边靠近画布底部）
+                    if (r) {
+                        if (a.ax === 1 && Math.abs(r.x + r.width - cw) <= snap && px > cw - snap) px = cw
+                        if (a.ax === 0 && Math.abs(r.x) <= snap && px < snap) px = 0
+                        if (a.ay === 1 && Math.abs(r.y + r.height - ch) <= snap && py > ch - snap) py = ch
+                        if (a.ay === 0 && Math.abs(r.y) <= snap && py < snap) py = 0
+                    }
+                    return { x: px, y: py }
+                }
+                function applyScaleDrag(handle, p, startScaleX, startScaleY, startRect, startPos) {
+                    const c = cropFrame.c
+                    if (!c) return
+                    const dp = scalePointerWithDamping(handle, p, startRect)
+                    const v = anchoredScale(handle, dp, startScaleX, startScaleY, startRect, startPos)
+                    if (!v) return
+                    ed._setClip(pv.activeClip, { scaleX: v.scaleX, scaleY: v.scaleY, scale: v.scale,
+                                                 posX: v.posX, posY: v.posY })
+                }
                 ParallelAnimation {
                     id: springBack
                     NumberAnimation { target: cropFrame; property: "overLeft";   to: 0; duration: 220; easing.type: Easing.OutCubic }
@@ -799,17 +882,18 @@ Item {
                     NumberAnimation { target: cropFrame; property: "overBottom"; to: 0; duration: 220; easing.type: Easing.OutCubic }
                 }
 
-                // 裁剪框的边线：白色细线；越界拖动时随橡皮筋向外延伸（与参考图一致）
-                Rectangle {
-                    objectName: "pvCropBorder"
-                    visible: pv.activeAdjustable
-                    x: cropFrame.cropRect.x - cropFrame.overLeft
-                    y: cropFrame.cropRect.y - cropFrame.overTop
-                    width: Math.max(1, cropFrame.cropRect.width + cropFrame.overLeft + cropFrame.overRight)
-                    height: Math.max(1, cropFrame.cropRect.height + cropFrame.overTop + cropFrame.overBottom)
-                    color: "transparent"
-                    border.color: "#ffffff"; border.width: 1
-                }
+                    // 缩放框：淡蓝色细线，跟随当前画面框与橡皮筋偏移
+                    Rectangle {
+                        objectName: "pvCropBorder"
+                        visible: pv.activeAdjustable
+                        readonly property rect sr: pv.activeShownRect
+                        x: sr.x - cropFrame.overLeft
+                        y: sr.y - cropFrame.overTop
+                        width: Math.max(1, sr.width + cropFrame.overLeft + cropFrame.overRight)
+                        height: Math.max(1, sr.height + cropFrame.overTop + cropFrame.overBottom)
+                        color: "transparent"
+                        border.color: "#5b9cf5"; border.width: 1
+                    }
                 // 手柄：四角圆形、四边中间短胶囊（与参考图一致）；显示位置允许超出画布
                 Repeater {
                     objectName: "pvCropHandles"
@@ -824,20 +908,21 @@ Item {
                         readonly property bool atTop: index === 1 || index === 4 || index === 5
                         readonly property bool atRight: index === 2 || index === 5 || index === 6
                         readonly property bool atBottom: index === 3 || index === 6 || index === 7
-                        readonly property rect k: cropFrame.cropRect
-                        // 四角圆形 12×12；四边中间短胶囊 20×6 / 6×20
-                        readonly property real hw: isEdge ? (index === 0 || index === 2 ? 6 : 20) : 12
-                        readonly property real hh: isEdge ? (index === 1 || index === 3 ? 6 : 20) : 12
+                        readonly property rect k: pv.activeShownRect
+                        // 缩放手柄：蓝色圆角方形（四角 12×12、四边 10×10），
+                        // 与编辑弹窗里的白色圆形/胶囊「裁剪手柄」明显区分
+                        readonly property real hw: isEdge ? 10 : 12
+                        readonly property real hh: isEdge ? 10 : 12
                         readonly property real cx: atLeft ? k.x : (atRight ? k.x + k.width : k.x + k.width / 2)
                         readonly property real cy: atTop ? k.y : (atBottom ? k.y + k.height : k.y + k.height / 2)
-                        readonly property real ox: atLeft ? -cropFrame.overLeft : (atRight ? cropFrame.overRight : 0)
-                        readonly property real oy: atTop ? -cropFrame.overTop : (atBottom ? cropFrame.overBottom : 0)
+                        readonly property real ox: atLeft ? cropFrame.overLeft : (atRight ? cropFrame.overRight : 0)
+                        readonly property real oy: atTop ? cropFrame.overTop : (atBottom ? cropFrame.overBottom : 0)
                         x: cx + ox - hw / 2
                         y: cy + oy - hh / 2
                         width: hw; height: hh
-                        radius: isEdge ? 3 : hw / 2
-                        color: hMa.containsMouse || hMa.pressed ? "#ffffff" : "#e8e8ec"
-                        border.color: "#66000000"; border.width: 1
+                        radius: 3
+                        color: hMa.containsMouse || hMa.pressed ? "#8ec5ff" : "#5b9cf5"
+                        border.color: "#ffffff"; border.width: 1
                         MouseArea {
                             id: hMa; anchors.fill: parent
                             hoverEnabled: true
@@ -845,25 +930,30 @@ Item {
                                                       : ((handle.index === 4 || handle.index === 6) ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor)
                             preventStealing: true
                             property var before: null
-                            property var startCrop: null
+                            property real startScaleX: 1
+                            property real startScaleY: 1
+                            property rect startRect: Qt.rect(0, 0, 0, 0)
+                            property var startPos: ({ x: 0, y: 0 })
                             onPressed: (m) => {
                                 if (cropFrame.c === null) return
                                 springBack.stop()
                                 before = ed._snap()
-                                startCrop = Ed.cropOnScreen(cropFrame.c)
+                                startScaleX = ed.scaleXOf(cropFrame.c)
+                                startScaleY = ed.scaleYOf(cropFrame.c)
+                                startRect = pv.activeShownRect
+                                startPos = { x: cropFrame.c.posX || 0, y: cropFrame.c.posY || 0 }
                                 cropFrame.resetRubber()
                                 m.accept()
                             }
                             onPositionChanged: (m) => {
-                                if (!pressed || cropFrame.c === null || startCrop === null) return
-                                cropFrame.applyDrag(handle, hMa.mapToItem(canvasItem, m.x, m.y), startCrop)
+                                if (!pressed || cropFrame.c === null) return
+                                cropFrame.applyScaleDrag(handle, hMa.mapToItem(canvasItem, m.x, m.y), startScaleX, startScaleY, startRect, startPos)
                             }
                             onReleased: {
                                 cropFrame.releaseRubber()
                                 if (before) { pv._endAdjust(before); before = null }
-                                startCrop = null
                             }
-                            onCanceled: { cropFrame.resetRubber(); if (before) { pv._endAdjust(before); before = null }; startCrop = null }
+                            onCanceled: { cropFrame.resetRubber(); if (before) { pv._endAdjust(before); before = null } }
                         }
                     }
                 }
@@ -873,7 +963,7 @@ Item {
                 visible: pv.activeAdjustable && !ed.playing
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom; anchors.bottomMargin: 10
-                text: "拖动移动画面 · 滚轮缩放 · 拖边上的手柄裁剪"
+                text: "拖动移动画面 · 蓝色手柄缩放 · 滚轮缩放 · 右键「编辑」裁剪"
                 color: "#b3ffffff"; font.pixelSize: 11
             }
         }

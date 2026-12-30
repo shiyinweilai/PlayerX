@@ -177,6 +177,9 @@ Item {
     // 片段所在的轨道：0 = 主轨道（首尾相接）；大于 0 = 主轨道上方第几层（数字越大越靠上）；
     // 小于 0 = 主轨道下方第几层（-1 紧挨主轨道下方，数字越大越靠下）。主轨道之外的片段都是画中画。
     // 轨道只决定片段在时间线里的位置，不决定叠放顺序
+    // 有效宽/高缩放：scaleX/scaleY 支持独立宽高拉伸；未设置时回退到统一的 scale。
+    function scaleXOf(c) { return c ? (c.scaleX !== undefined ? (c.scaleX || 1) : (c.scale || 1)) : 1 }
+    function scaleYOf(c) { return c ? (c.scaleY !== undefined ? (c.scaleY || 1) : (c.scale || 1)) : 1 }
     function trackOf(c) { return c ? (c.track || 0) : 0 }
     function isOverlay(c) { return trackOf(c) !== 0 }
     // 片段加入时间线的先后：序号越小越早加入。显示与导出时，主轨道之外的片段按这个顺序叠放，
@@ -324,7 +327,7 @@ Item {
                  width: info.width || 0, height: info.height || 0,
                  tin: 0, tout: isVideo ? (info.duration || 0) : imageDuration, speed: 1,
                  volume: 1, fadeIn: 0, fadeOut: 0, rotation: 0, flipH: false, flipV: false,
-                 scale: 1, posX: 0, posY: 0, cropL: 0, cropT: 0, cropR: 0, cropB: 0,
+                 scale: 1, scaleX: 1, scaleY: 1, posX: 0, posY: 0, cropL: 0, cropT: 0, cropR: 0, cropB: 0,
                  // 所在轨道：0 = 主轨道（首尾相接），不为 0 = 主轨道之外的第几层；start 为它在成片里的起点（秒）
                  track: 0, start: 0,
                  // 加入时间线的先后（见 seqOf）
@@ -778,7 +781,7 @@ Item {
             // 素材等比适配到画布的尺寸；按目标尺寸反推 scale
             const fitW = Math.min(W, H * ratio[k]), fitH = fitW / ratio[k]
             const scale = h / fitH
-            const patch = { scale: scale, posX: cx / W, posY: cy / H,
+            const patch = { scale: scale, scaleX: scale, scaleY: scale, posX: cx / W, posY: cy / H,
                             cropL: 0, cropT: 0, cropR: 0, cropB: 0,
                             start: 0, track: k === 0 ? 0 : k }
             // 每个片段都显示到成片结束：图片直接改显示时长；视频最多到源文件结尾
@@ -1184,7 +1187,7 @@ Item {
         } catch (e) { d = null }
         if (!d || !Array.isArray(d.clips)) return
         const defaults = { speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, rotation: 0,
-                           flipH: false, flipV: false, scale: 1, posX: 0, posY: 0,
+                           flipH: false, flipV: false, scale: 1, scaleX: 1, scaleY: 1, posX: 0, posY: 0,
                            cropL: 0, cropT: 0, cropR: 0, cropB: 0, track: 0, start: 0 }
         const list = []
         let maxId = 0, maxSeq = 0
@@ -1259,7 +1262,7 @@ Item {
                         seq: seqOf(c),
                         speed: c.speed, hasAudio: c.hasAudio, fadeIn: c.fadeIn,
                         fadeOut: c.fadeOut, volume: c.volume, rotation: c.rotation,
-                        flipH: c.flipH, flipV: c.flipV, scale: c.scale,
+                        flipH: c.flipH, flipV: c.flipV, scale: c.scale, scaleX: c.scaleX, scaleY: c.scaleY,
                         posX: c.posX, posY: c.posY, image: img,
                         cropL: c.cropL, cropT: c.cropT, cropR: c.cropR, cropB: c.cropB,
                         // 素材的宽高：底层计算裁剪后的画面位置时要用

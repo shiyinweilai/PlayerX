@@ -76,7 +76,7 @@ Item {
         _liveBefore = null
     }
     function resetTransform() {
-        ed.patchClip(ed.selected, { scale: 1, posX: 0, posY: 0, rotation: 0, flipH: false, flipV: false })
+        ed.patchClip(ed.selected, { scale: 1, scaleX: 1, scaleY: 1, posX: 0, posY: 0, rotation: 0, flipH: false, flipV: false })
     }
     // 取消裁剪：画面恢复完整
     function resetCrop() {
@@ -451,12 +451,23 @@ Item {
                         readonly property real lo: Math.log(0.1)
                         readonly property real hi: Math.log(8)
                         value: insp.c ? (Math.log(insp.c.scale) - lo) / (hi - lo) : 0
-                        onChanged: insp.live({ scale: Ed.clamp(Math.exp(lo + value * (hi - lo)), 0.1, 8) })
+                        onChanged: {
+                    const ns = Ed.clamp(Math.exp(lo + value * (hi - lo)), 0.1, 8)
+                    const c = insp.c
+                    const rx = c ? ed.scaleXOf(c) / (c.scale || 1) : 1
+                    const ry = c ? ed.scaleYOf(c) / (c.scale || 1) : 1
+                    insp.live({ scale: ns, scaleX: Ed.clamp(ns * rx, 0.1, 8), scaleY: Ed.clamp(ns * ry, 0.1, 8) })
+                }
                         onCommitted: insp.liveEnd()
                     }
                     Stepper {
                         value: insp.c ? insp.c.scale * 100 : 100; stepSize: 5; minV: 10; maxV: 800; suffix: "%"
-                        onEdited: (v) => ed.patchClip(ed.selected, { scale: v / 100 })
+                        onEdited: (v) => {
+                    const ns = v / 100, c = insp.c
+                    const rx = c ? ed.scaleXOf(c) / (c.scale || 1) : 1
+                    const ry = c ? ed.scaleYOf(c) / (c.scale || 1) : 1
+                    ed.patchClip(ed.selected, { scale: ns, scaleX: Ed.clamp(ns * rx, 0.1, 8), scaleY: Ed.clamp(ns * ry, 0.1, 8) })
+                }
                     }
                 }
                 RowLayout {
