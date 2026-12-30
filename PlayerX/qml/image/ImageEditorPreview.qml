@@ -42,7 +42,6 @@ Item {
         const i = ed.selected
         if (i < 0 || i >= ed.clips.length || ed.selection.length !== 1) return -1
         const c = ed.clips[i]
-        if (!ed.isOverlay(c)) return ed.clipIndexAt(ed.playhead) === i ? i : -1
         const s = ed.clipStart(i)
         return ed.playhead >= s - 0.0005 && ed.playhead < s + ed.displayDur(c) - 0.0005 ? i : -1
     }
@@ -128,17 +127,9 @@ Item {
         return framedRect(ed.clips[i])
     }
 
-    // 播放位置处盖在这个点上的最上面的片段（含主轨道；按加入顺序，后加入的优先）；没有时返回 -1
-    // 命中范围按裁剪后的画面算：被裁掉的部分可以点到下层
+    // 播放位置处盖在这个点上的最上面的片段（所有轨道统一按 seq 叠放，后加入的优先）
     function overlayHit(x, y) {
-        // 此刻显示的所有片段：画中画按时间范围，主轨道片段看播放位置落在哪一段
-        let list = ed.overlaysAt(ed.playhead).slice()
-        const base = ed.clipIndexAt(ed.playhead)
-        if (base >= 0) list.push(base)
-        list.sort(function(a, b) {
-            const d = ed.seqOf(ed.clips[a]) - ed.seqOf(ed.clips[b])
-            return d !== 0 ? d : a - b
-        })
+        const list = ed.overlaysAt(ed.playhead)
         for (let k = list.length - 1; k >= 0; --k) {
             const c = ed.clips[list[k]]
             if (!c) continue
@@ -221,16 +212,17 @@ Item {
             color: "transparent"; border.color: Ed.cSel; border.width: 1
         }
     }
-    // 主轨道之外的一个片段在预览里的图层。每个片段固定一个图层（不随播放位置重建），
-    // 只在它的时间范围内显示；视频片段按当前时刻取帧：暂停时拖动播放位置立即刷新，播放中定时刷新
+    // 一个片段在预览里的图层（所有轨道统一，不再区分主轨/画中画）。
+    // 每个片段固定一个图层（不随播放位置重建），只在它的时间范围内显示；
+    // 视频片段按当前时刻取帧：暂停时拖动播放位置立即刷新，播放中定时刷新
     component OverlayLayer: Item {
         id: ovLayer
         required property int clipIndex     // 片段在 ed.clips 里的序号
         readonly property var clip: ed.clips[clipIndex] || null
-        // 这一刻是否显示：在主轨道之外的轨道上，并且播放位置在它的时间范围内
+        // 这一刻是否显示：播放位置在它的时间范围内（所有轨道统一）
         readonly property bool active: {
             const c = ovLayer.clip
-            if (!c || !ed.isOverlay(c)) return false
+            if (!c) return false
             const s = ed.clipStart(clipIndex)
             return ed.playhead >= s - 0.0005 && ed.playhead < s + ed.displayDur(c) - 0.0005
         }
@@ -385,68 +377,9 @@ Item {
             // 画面的大小由方框的几何决定：ImageDisplayItem 的 fillBox 模式按方框出图、
             // 不看 imgScale，所以缩放、位置要直接算进 x / y / width / height。
             // 旋转、翻转用 QML 变换作用在整个方框上，内容不会被方框裁掉。
-            Item {
-                id: imageClipItem
-                objectName: "pvImage"
-                readonly property var img: pv.cur && !pv.cur.isVideo ? pv.slotImage() : undefined
-                visible: img !== undefined
-                // 所有片段按加入时间线的先后统一叠放（后加入的在上层），主轨道片段也参与：
-                // z 用加入顺序 seq，与各画中画图层（同级元素）一起排序
-                z: pv.cur ? ed.seqOf(pv.cur) : 0
-                readonly property var r: pv.cur ? pv.contentRect(pv.cur) : ({ x: 0, y: 0, w: 0, h: 0 })
-                readonly property real sx: pv.cur ? ed.scaleXOf(pv.cur) : 1
-                readonly property real sy: pv.cur ? ed.scaleYOf(pv.cur) : 1
-                readonly property rect fr: pv.cur ? pv.framedRect(pv.cur) : Qt.rect(0, 0, 0, 0)
-                // 画面方框：等比适配 × 缩放，再按 posX/posY 偏移
-                x: fr.x; y: fr.y
-                width: fr.width; height: fr.height
-                // 翻转作用在旋转之后的屏幕方向上（与导出一致）
-                transform: Scale {
-                    xScale: pv.cur && pv.cur.flipH === true ? -1 : 1
-                    yScale: pv.cur && pv.cur.flipV === true ? -1 : 1
-                    origin.x: imageClipItem.width / 2; origin.y: imageClipItem.height / 2
-                }
-                ImageDisplayItem {
-                    id: imageDisplay
-                    anchors.fill: parent
-                    rotation: pv.cur ? pv.cur.rotation : 0
-                    fillBox: true; contentW: width; contentH: height
-                    // 有画面时才赋值；没有画面时隐藏，不赋空值
-                    property var img: imageClipItem.img
-                    onImgChanged: if (img !== undefined) image = img
-                    Component.onCompleted: if (img !== undefined) image = img
-                }
-            }
-            // 视频片段（结构与图片片段相同）
-            Item {
-                id: videoClipItem
-                visible: pv.cur !== null && pv.cur.isVideo && pv.videoImage !== undefined
-                // 与图片片段相同：按加入顺序 seq 参与统一叠放
-                z: pv.cur ? ed.seqOf(pv.cur) : 0
-                readonly property var r: pv.cur ? pv.contentRect(pv.cur) : ({ x: 0, y: 0, w: 0, h: 0 })
-                readonly property real sx: pv.cur ? ed.scaleXOf(pv.cur) : 1
-                readonly property real sy: pv.cur ? ed.scaleYOf(pv.cur) : 1
-                readonly property rect fr: pv.cur ? pv.framedRect(pv.cur) : Qt.rect(0, 0, 0, 0)
-                x: fr.x; y: fr.y
-                width: fr.width; height: fr.height
-                transform: Scale {
-                    xScale: pv.cur && pv.cur.flipH === true ? -1 : 1
-                    yScale: pv.cur && pv.cur.flipV === true ? -1 : 1
-                    origin.x: videoClipItem.width / 2; origin.y: videoClipItem.height / 2
-                }
-                ImageDisplayItem {
-                    id: videoItem
-                    anchors.fill: parent
-                    rotation: pv.cur ? pv.cur.rotation : 0
-                    fillBox: true; contentW: width; contentH: height
-                    // 取到新的视频帧时才赋值；没有画面时隐藏，不赋空值
-                    Connections {
-                        target: pv
-                        function onVideoImageChanged() { if (pv.videoImage !== undefined) videoItem.image = pv.videoImage }
-                    }
-                    Component.onCompleted: if (pv.videoImage !== undefined) videoItem.image = pv.videoImage
-                }
-            }
+            // 所有轨道的片段统一由下面的 pvOverlayStack 渲染（同一套 OverlayLayer，
+            // 几何、裁剪、旋转、叠放顺序都与导出一致），不再区分「主轨画面」和「画中画画面」。
+
             // 取景外框（画布范围）
             Rectangle { anchors.fill: parent; color: "transparent"; border.color: Ed.cLine2; border.width: 1 }
 
@@ -459,27 +392,6 @@ Item {
                 objectName: "pvOverlayStack"
                 model: ed.clips.length
                 OverlayLayer { required property int index; clipIndex: index }
-            }
-
-            // 主轨道画面的四块裁剪遮罩：裁掉主轨道画面的边缘时填背景色。
-            // z 放在所有画中画图层之下（画中画的 z 至少为 1），黑色遮罩只影响主轨道背景，
-            // 不会盖住上层的画中画片段（曾出现大块黑色挡住下方图层）
-            Repeater {
-                objectName: "pvCropMasks"
-                model: cropFrame.baseCropped ? 4 : 0
-                Rectangle {
-                    required property int index
-                    z: -1
-                    readonly property rect r: pv.shownRect
-                    readonly property rect k: cropFrame.baseCropRect
-                    color: ed.exportBg === "white" ? "#ffffff" : "#000000"
-                    // 0 = 上方，1 = 下方：横跨整个画面宽度；2 = 左侧，3 = 右侧：从裁剪框的边到画面的边
-                    x: index === 3 ? k.x + k.width : r.x
-                    y: index === 0 ? r.y : (index === 1 ? k.y + k.height : k.y)
-                    width: (index === 0 || index === 1) ? r.width : (index === 2 ? k.x - r.x : r.x + r.width - k.x - k.width)
-                    height: index === 0 ? k.y - r.y : (index === 1 ? r.y + r.height - k.y - k.height : k.height)
-                    visible: width > 0 && height > 0
-                }
             }
 
             // 时间线为空时的引导

@@ -174,16 +174,17 @@ Item {
     function displayDur(c) {
         return c.isVideo ? Math.max(0.05, (c.tout - c.tin) / (c.speed || 1)) : Math.max(0.05, c.tout)
     }
-    // 片段所在的轨道：0 = 主轨道（首尾相接）；大于 0 = 主轨道上方第几层（数字越大越靠上）；
-    // 小于 0 = 主轨道下方第几层（-1 紧挨主轨道下方，数字越大越靠下）。主轨道之外的片段都是画中画。
-    // 轨道只决定片段在时间线里的位置，不决定叠放顺序
+    // 片段所在的轨道：0 = 中间那一行；大于 0 = 上方第几层；小于 0 = 下方第几层。
+    // 所有轨道行为完全一致（自己的 start、自由拖动、磁吸、预览与导出），轨道只决定时间线里的行位置，
+    // 不决定叠放顺序：所有片段按加入先后 seq 叠放，后加入的在上层。
     // 有效宽/高缩放：scaleX/scaleY 支持独立宽高拉伸；未设置时回退到统一的 scale。
     function scaleXOf(c) { return c ? (c.scaleX !== undefined ? (c.scaleX || 1) : (c.scale || 1)) : 1 }
     function scaleYOf(c) { return c ? (c.scaleY !== undefined ? (c.scaleY || 1) : (c.scale || 1)) : 1 }
     function trackOf(c) { return c ? (c.track || 0) : 0 }
+    // 仅用于时间线行位置/历史兼容；所有轨道的拖动、起点与导出规则完全相同
     function isOverlay(c) { return trackOf(c) !== 0 }
-    // 片段加入时间线的先后：序号越小越早加入。显示与导出时，主轨道之外的片段按这个顺序叠放，
-    // 后加入的盖在先加入的上面（主轨道始终在最底层）。分割出来的两部分沿用原片段的顺序；
+    // 片段加入时间线的先后：序号越小越早加入。显示与导出时，所有片段都按这个顺序叠放，
+    // 后加入的盖在先加入的上面。分割出来的两部分沿用原片段的顺序；
     // 复制、粘贴出来的片段算重新加入的，排在最后
     function seqOf(c) { return c && typeof c.seq === "number" ? c.seq : 0 }
     // 主轨道上方用到的层数 / 下方用到的层数（所有片段里各自最大的层数）
@@ -197,39 +198,35 @@ Item {
         for (let i = 0; i < clips.length; ++i) n = Math.max(n, -(clips[i].track || 0))
         return n
     }
-    // 成片总时长 = 主轨道上所有片段的时长之和。上层轨道的片段都放在主轨道的时间范围之内
+    // 成片总时长 = 所有片段里最晚的结束时间（所有轨道行为一致，可自由摆放在任意起点，允许留空隙）
     function totalDuration() {
         let t = 0
         for (let i = 0; i < clips.length; ++i)
-            if (!isOverlay(clips[i])) t += displayDur(clips[i])
+            t = Math.max(t, (clips[i].start || 0) + displayDur(clips[i]))
         return t
     }
-    // 片段在时间线上的起点：主轨道上的片段按顺序首尾相接；上层轨道上的片段用它自己的起点
+    // 片段在时间线上的起点：所有轨道都使用片段自己的 start
     function clipStart(index) {
-        if (isOverlay(clips[index])) return clips[index].start || 0
-        let t = 0
-        for (let i = 0; i < index && i < clips.length; ++i)
-            if (!isOverlay(clips[i])) t += displayDur(clips[i])
-        return t
+        const c = clips[index]
+        return c ? (c.start || 0) : 0
     }
-    // 播放位置落在主轨道的哪个片段里；主轨道上没有片段时返回 -1
+    // 播放位置落在哪个片段里（所有轨道统一按 [start, start+dur) 匹配，重叠时后加入的在上；
+    // 空隙时返回 -1）
     function clipIndexAt(t) {
-        let last = -1, acc = 0
+        let last = -1, bestSeq = -Infinity
         for (let i = 0; i < clips.length; ++i) {
-            if (isOverlay(clips[i])) continue
-            last = i
-            acc += displayDur(clips[i])
-            if (t < acc) return i
+            const s = clipStart(i), e = s + displayDur(clips[i])
+            if (t >= s - 0.0005 && t < e - 0.0005 && seqOf(clips[i]) >= bestSeq) {
+                bestSeq = seqOf(clips[i]); last = i
+            }
         }
         return last
     }
-    // 这一刻显示的画中画片段（主轨道之外的片段），按加入时间线的先后排列：后加入的排在后面
-    //（显示时盖在先加入的上面，与导出一致）。轨道在主轨道上方还是下方不决定叠放顺序
+    // 这一刻显示的所有片段（含中间行），按加入时间线的先后叠放（后加入的在上层）
     function overlaysAt(t) {
         const list = []
         for (let i = 0; i < clips.length; ++i) {
             const c = clips[i]
-            if (!isOverlay(c)) continue
             const s = clipStart(i)
             if (t >= s - 0.0005 && t < s + displayDur(c) - 0.0005) list.push(i)
         }
@@ -239,23 +236,8 @@ Item {
         })
         return list
     }
-    // 主轨道上的片段在时间线上的起始时间。拖动排序时，按「被拖片段放到目标位置」的临时顺序排列。
-    // 被拖的片段如果正被拖向上层轨道（或本来就是上层片段），它在主轨道上不占位置
-    function displayStart(i) {
-        const m = timelinePanel.moving
-        if (!m || m.index === i || isOverlay(clips[i])) return clipStart(i)
-        const d = displayDur(clips[m.index])
-        const leaving = (m.track || 0) > 0
-        let t = 0, k = 0
-        for (let j = 0; j < clips.length; ++j) {
-            if (j === m.index || isOverlay(clips[j])) continue
-            if (!leaving && k === m.target) t += d
-            if (j === i) return t
-            t += displayDur(clips[j])
-            ++k
-        }
-        return t + d
-    }
+    // 主轨道片段在时间线上的起始时间（自由起点，拖动中的片段由 tl.moving.t 直接显示）
+    function displayStart(i) { return clipStart(i) }
 
     // ── 探测 ──
     // 界面显示只用缓存里的结果（只读，不触发探测），探测在素材库变化时预先完成。
@@ -328,7 +310,7 @@ Item {
                  tin: 0, tout: isVideo ? (info.duration || 0) : imageDuration, speed: 1,
                  volume: 1, fadeIn: 0, fadeOut: 0, rotation: 0, flipH: false, flipV: false,
                  scale: 1, scaleX: 1, scaleY: 1, posX: 0, posY: 0, cropL: 0, cropT: 0, cropR: 0, cropB: 0,
-                 // 所在轨道：0 = 主轨道（首尾相接），不为 0 = 主轨道之外的第几层；start 为它在成片里的起点（秒）
+                 // 所在轨道：0 = 主轨道，不为 0 = 主轨道之外的第几层；start 为它在成片里的起点（秒）
                  track: 0, start: 0,
                  // 加入时间线的先后（见 seqOf）
                  seq: _nextSeq++ }
@@ -386,11 +368,7 @@ Item {
             if (!isOverlay(c)) continue
             const patch = {}
             if (remap[c.track] !== c.track) patch.track = remap[c.track]
-            if (total > 0) {
-                const maxS = Math.max(0, total - displayDur(c))
-                if ((c.start || 0) > maxS + 0.0005) patch.start = maxS
-            }
-            if (patch.track !== undefined || patch.start !== undefined) {
+            if (patch.track !== undefined) {
                 list[i] = Object.assign({}, c, patch)
                 changed = true
             }
@@ -435,10 +413,9 @@ Item {
         if (!snap) return t
         const tol = 8 / pxPerSec
         const marks = [0, playhead]
-        let acc = 0
         for (let i = 0; i < clips.length; ++i) {
-            if (!isOverlay(clips[i])) { acc += displayDur(clips[i]); marks.push(acc) }
-            else marks.push(clips[i].start || 0, (clips[i].start || 0) + displayDur(clips[i]))
+            const s = clipStart(i), e = s + displayDur(clips[i])
+            marks.push(s, e)
         }
         let best = tol, out = t
         for (let k = 0; k < marks.length; ++k)
@@ -462,36 +439,21 @@ Item {
             showNotice("这些文件无法识别，没有加入时间线")
             return []
         }
-        if (track !== 0 && totalDuration() > 0) {
-            const before = _snap()
-            const list = clips.slice()
-            const sel = []
-            let at = atTime >= 0 ? Math.max(0, atTime) : playhead
-            for (let i = 0; i < made.length; ++i) {
-                const c = made[i]
-                c.start = snapOverlayStart(at, displayDur(c), -1)
-                c.track = freeTrack(track, c.start, displayDur(c), -1)
-                list.push(c)
-                sel.push(list.length - 1)
-                at = c.start + displayDur(c)
-            }
-            clips = list
-            selection = sel
-            playhead = made[0].start
-            _commit(before)
-            return sel
-        }
-        const t = atTime >= 0 ? snapTime(Math.max(0, atTime)) : -1
-        let idx = t >= 0 ? insertIndexAt(t) : insertIndexAt(Infinity)
         const before = _snap()
         const list = clips.slice()
-        for (let i = 0; i < made.length; ++i) list.splice(idx + i, 0, made[i])
-        clips = list
         const sel = []
-        for (let i = 0; i < made.length; ++i) sel.push(idx + i)
+        let at = atTime >= 0 ? Math.max(0, atTime) : totalDuration()
+        for (let i = 0; i < made.length; ++i) {
+            const c = made[i]
+            c.start = snapTime(Math.max(0, at))
+            c.track = track === undefined ? 0 : (track || 0)
+            list.push(c)
+            sel.push(list.length - 1)
+            at = c.start + displayDur(c)
+        }
+        clips = list
         selection = sel
-        playhead = clipStart(idx)
-        for (let i = 0; i < made.length; ++i) playhead += displayDur(made[i])
+        playhead = made[0].start
         _commit(before)
         return sel
     }
@@ -530,10 +492,9 @@ Item {
         }
         return side * max
     }
-    // 画中画片段的起点吸附：起点或终点靠近播放位置、其它片段的边界时贴上去，并且不超出成片范围
+    // 所有轨道共用的起点吸附：起点或终点靠近其它片段的边界/播放位置/0/末尾时贴齐
     function snapOverlayStart(t, dur, exclude) {
-        const hi = Math.max(0, totalDuration() - dur)
-        let out = Ed.clamp(t, 0, hi)
+        let out = Math.max(0, t)
         if (!snap) return out
         const tol = 8 / pxPerSec
         const marks = [0, playhead, totalDuration()]
@@ -544,49 +505,24 @@ Item {
         let best = tol
         for (let k = 0; k < marks.length; ++k) {
             const m = marks[k]
+            if (m < -0.0005) continue
             if (Math.abs(m - out) < best) { best = Math.abs(m - out); out = m }
             if (Math.abs(m - (out + dur)) < best) { best = Math.abs(m - (out + dur)); out = m - dur }
         }
-        return Ed.clamp(out, 0, hi)
+        return Math.max(0, out)
     }
     // 把片段放到指定的轨道上：track 为 0 表示放回主轨道（按时间 start 插到主轨道的片段之间），
     // 不为 0 表示主轨道之外的第几层（大于 0 在上方，小于 0 在下方）、起点为 start（秒），
     // 该层这个位置已有片段时改放到新的一层。返回片段移动后的序号
     function dropClip(index, track, start, before) {
         const c = clips[index]
-        const was = trackOf(c)
-        if (track === was) {
-            if (track === 0) {
-                // 主轨道内移动：按落点时间决定插到哪里（序号按不含被移片段的顺序计算）
-                const at = insertIndexAt(start)
-                return moveClip(index, at > index ? at - 1 : at, before)
-            }
-            const s = Ed.clamp(start, 0, Math.max(0, totalDuration() - displayDur(c)))
-            if (Math.abs((c.start || 0) - s) < 0.0005) { _afterChange(); return index }
-            _setClip(index, { start: s })
-            _commit(before)
-            return index
-        }
-        const list = clips.slice()
-        const n = Object.assign({}, c)
-        let sel = index
-        if (track === 0) {
-            n.track = 0; n.start = 0
-            list.splice(index, 1)
-            // insertIndexAt 是按原来的数组算的，被移走的片段在它前面时要减 1
-            let at = insertIndexAt(start)
-            if (at > index) --at
-            list.splice(at, 0, n)
-            sel = at
-        } else {
-            n.start = Ed.clamp(start, 0, Math.max(0, totalDuration() - displayDur(c)))
-            n.track = freeTrack(track, n.start, displayDur(c), index)
-            list[index] = n
-        }
-        clips = list
-        selection = [sel]
+        if (!c) return index
+        const s = snapOverlayStart(start, displayDur(c), index)
+        const t = track === undefined ? trackOf(c) : (track || 0)
+        if (t === trackOf(c) && Math.abs(s - (c.start || 0)) < 0.0005) { _afterChange(); return index }
+        _setClip(index, { start: s, track: t })
         _commit(before)
-        return sel
+        return index
     }
 
     // ── 选中 ──
@@ -1012,96 +948,39 @@ Item {
         timelinePanel.dropLane = timelinePanel.dropNone
     }
 
-    // ── 拖动排序 ──
-    // 被拖片段的起点移到 tRaw 时：返回它应该插到哪里（其余片段之间的位置）、
-    // 磁吸后的起点 snapT（没有吸附时为 -1）。吸附只看其它片段的边界，这样片段
-    // 总能和邻接片段首尾相接，不会出现空隙或重叠。
+    // ── 片段自由拖动（所有轨道行为一致：任意起点、磁吸对齐、允许留空隙）──
     function _dragPos(index, tRaw) {
         const d = displayDur(clips[index])
-        const bounds = [0]
-        for (let j = 0; j < clips.length; ++j)
-            if (j !== index && !isOverlay(clips[j])) bounds.push(bounds[bounds.length - 1] + displayDur(clips[j]))
-        let t = Ed.clamp(tRaw, 0, bounds[bounds.length - 1])
-        let snapT = -1, target = -1
+        let t = Math.max(0, tRaw)
+        let snapT = -1
         if (snap) {
             const tol = 8 / pxPerSec
-            let best = tol
-            for (let k = 0; k < bounds.length; ++k) {
-                const dist = Math.abs(bounds[k] - t)
-                if (dist < best) { best = dist; snapT = bounds[k]; target = k }
-            }
-            // 没有对齐边界时，也可以吸附到播放位置
-            if (snapT < 0 && Math.abs(playhead - t) < tol) t = playhead
-        }
-        if (snapT >= 0) {
-            t = snapT
-        } else {
-            // 按片段中心越过其它片段的中心来决定落点
-            const c = t + d / 2
-            let acc = 0
-            target = 0
+            const marks = [0, playhead, totalDuration()]
             for (let j = 0; j < clips.length; ++j) {
-                if (j === index || isOverlay(clips[j])) continue
-                if (c >= acc + displayDur(clips[j]) / 2) ++target
-                acc += displayDur(clips[j])
+                if (j === index) continue
+                const s = clipStart(j), e = s + displayDur(clips[j])
+                marks.push(s, e, s - d, e - d)   // 起点贴齐 / 终点贴齐
             }
+            let best = tol
+            for (let k = 0; k < marks.length; ++k) {
+                const m = marks[k]
+                if (m < -0.0005) continue
+                if (Math.abs(m - t) < best) { best = Math.abs(m - t); snapT = m }
+            }
+            if (snapT >= 0) t = snapT
         }
-        return { index: index, t: t, target: target, snapT: snapT }
+        return { index: index, t: t, target: index, snapT: snapT, track: trackOf(clips[index]) }
     }
-
-    // ── 文字 ──
-    // 新建一条文字：加到播放位置，默认显示 3 秒（不超过时间线末尾）
-    function addText(preset) {
-        if (!editing) return -1
-        const before = _snap()
-        const total = totalDuration()
-        const p = preset || {}
-        const want = p.dur || 3
-        // 加在播放位置；离时间线末尾不够默认时长时，往前挪到能完整显示为止
-        const start = Ed.clamp(playhead, 0, Math.max(0, total - want))
-        const t = { id: _nextId++, start: start, dur: Math.min(want, Math.max(0.5, total - start)),
-                    text: p.text || "输入文字", size: p.size || 48, color: p.color || "#ffffff",
-                    bold: !!p.bold, outline: p.outline || "", x: p.x || 0, y: p.y || 0 }
-        texts = texts.concat([t])
-        selection = []
-        selectedText = texts.length - 1
-        if (host) host._clearSelection()
+    // 任意轨道片段自由修改起点（允许留空隙），所有轨道共用
+    function moveClipStart(index, start, before) {
+        const c = clips[index]
+        if (!c) return index
+        const s = Math.max(0, start)
+        if (Math.abs(s - (c.start || 0)) < 0.0005) { _afterChange(); return index }
+        _setClip(index, { start: s })
         _commit(before)
-        return selectedText
+        return index
     }
-    function _setText(i, patch) {
-        const a = texts.slice()
-        a[i] = Object.assign({}, a[i], patch)
-        texts = a
-    }
-    function patchText(i, patch) {
-        if (!editing || i < 0 || i >= texts.length) return
-        let changed = false
-        for (const k in patch) if (texts[i][k] !== patch[k]) changed = true
-        if (!changed) return
-        const before = _snap()
-        _setText(i, patch)
-        _commit(before)
-    }
-    function removeText(i) {
-        if (!editing || i < 0 || i >= texts.length) return
-        const before = _snap()
-        const list = texts.slice()
-        list.splice(i, 1)
-        texts = list
-        selectedText = -1
-        _commit(before)
-    }
-    function duplicateText(i) {
-        if (!editing || i < 0 || i >= texts.length) return
-        const before = _snap()
-        const list = texts.slice()
-        list.splice(i + 1, 0, Object.assign({}, texts[i], { id: _nextId++ }))
-        texts = list
-        selectedText = i + 1
-        _commit(before)
-    }
-    // 拖动文字片段：起点移到 t（吸附到播放位置与主轨道片段的边界）
     function moveText(i, t, before) {
         const dur = texts[i].dur
         const start = Ed.clamp(snapTime(t), 0, Math.max(0, totalDuration() - Math.min(dur, 0.5)))

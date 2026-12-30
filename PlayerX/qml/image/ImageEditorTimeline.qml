@@ -1126,35 +1126,21 @@ Item {
                         before = ed._snap()
                         ed.pause()
                     }
-                    // 指针所在的轨道：拖到刻度上也按新建最上面一层处理
+                    // 所有轨道行为完全一致：起点 = 按下时起点 + 鼠标水平位移，
+                    // 磁吸统一走 _dragPos；纵向只决定落在哪一行（轨道），不改变移动规则。
                     let lane = tl.dropLaneAt(p.y + flick.y)
-                    if (lane === tl.dropNone) lane = Math.min(tl.maxLanes, ed.laneCount + 1)
-                    // 片段左边缘对应的时间（按住的位置相对片段不变）
+                    if (lane === tl.dropNone) lane = trackOf(clipItem.c)
                     const start = pressStart + dx / ed.pxPerSec
-                    if (lane === 0) {
-                        // 主轨道：按位置插到其它片段之间
-                        const pos = ed._dragPos(clipItem.index, start)
-                        tl.moving = { index: clipItem.index, t: pos.t, target: pos.target, snapT: pos.snapT, track: 0 }
-                    } else {
-                        // 主轨道之外的轨道：起点跟随指针，吸附到播放位置与其它片段的边界；
-                        // 这一层的这个位置上已经有片段时改放到新的一层，片段跟着显示到那一层的位置上
-                        const dur = ed.displayDur(clipItem.c)
-                        const t = ed.snapOverlayStart(start, dur, clipItem.index)
-                        tl.moving = { index: clipItem.index, t: t, target: -1, snapT: -1,
-                                      track: ed.freeTrack(lane, t, dur, clipItem.index) }
-                    }
+                    const pos = ed._dragPos(clipItem.index, start)
+                    tl.moving = { index: clipItem.index, t: pos.t, target: pos.target,
+                                  snapT: pos.snapT, track: lane }
                 }
                 onReleased: {
                     if (moved && tl.moving !== null) {
                         const mv = tl.moving
-                        const wasOverlay = ed.isOverlay(clipItem.c)
                         tl.moving = null
-                        // 拖动后：播放位置跟随这个片段（在它新的起点），预览继续显示它
-                        let at
-                        if (mv.track === 0 && !wasOverlay)
-                            at = ed.moveClip(mv.index, mv.target, before)       // 主轨道内排序
-                        else
-                            at = ed.dropClip(mv.index, mv.track, mv.t, before)   // 换轨道，或在上层轨道内移动
+                        // 所有轨道统一：写回起点与落点行，播放位置跟随片段新起点
+                        const at = ed.dropClip(mv.index, mv.track, mv.t, before)
                         ed.focusClip(at)
                     } else if (plainClick) {
                         // 单击（没有拖动）：暂停播放，播放位置对齐到片段的左端，预览同步切换到它

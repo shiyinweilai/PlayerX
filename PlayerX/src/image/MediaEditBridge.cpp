@@ -704,69 +704,39 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
     struct OverlayLink { int i; double start; double end; };
     QVector<OverlayLink> links;
 
-    // 所有片段（含主轨道）按加入时间线的先后（seq）统一叠放：后加入的盖在先加入的上面，
-    // 轨道在主轨道上方还是下方不决定叠放顺序。每个片段对应一路输入，输入序号等于它在这里的序号。
-    // 主轨道片段首尾相接：它的成片起点 = 在它之前的主轨道片段时长累计；
-    // 主轨道之外的片段有自己的起点 start（秒）。
-    QVector<int> baseIdx;
+    // 所有轨道行为完全一致：所有片段都按自己的 start 摆放，按加入顺序 seq 叠放，
+    // 成片时长 = 所有片段里最晚的结束时间。每个片段对应一路输入，输入序号按 order 排列。
     QVector<int> order;
-    double baseTotal = 0.0;      // 主轨道的总时长（也是成片时长）
+    double baseTotal = 0.0;
     for (int i = 0; i < clips.size(); ++i) {
         const QVariantMap c = clips.at(i).toMap();
-        if (c.value("track", 0).toInt() != 0) continue;
-        baseIdx.append(i);
-        if (c.value("isVideo").toBool())
-            baseTotal += std::max(0.05, c.value("tout", 0.0).toDouble() - c.value("tin", 0.0).toDouble())
-                         / std::max(0.25, c.value("speed", 1.0).toDouble());
-        else
-            baseTotal += std::max(0.05, c.value("tout", 3.0).toDouble());
-    }
-    if (baseIdx.isEmpty()) { emit exportFinished(false, QString(), "时间线上没有片段"); return; }
-    order = baseIdx;
-    // 起点已经在成片末尾之后的主轨道之外的片段不显示，也不必加入
-    for (int i = 0; i < clips.size(); ++i) {
-        const QVariantMap c = clips.at(i).toMap();
-        if (c.value("track", 0).toInt() == 0) continue;
-        if (c.value("start", 0.0).toDouble() >= baseTotal) continue;
         order.append(i);
+        const double dur = c.value("isVideo").toBool()
+            ? std::max(0.05, c.value("tout", 0.0).toDouble() - c.value("tin", 0.0).toDouble())
+              / std::max(0.25, c.value("speed", 1.0).toDouble())
+            : std::max(0.05, c.value("tout", 3.0).toDouble());
+        baseTotal = std::max(baseTotal, std::max(0.0, c.value("start", 0.0).toDouble()) + dur);
     }
+    if (clips.isEmpty()) { emit exportFinished(false, QString(), "时间线上没有片段"); return; }
     std::sort(order.begin(), order.end(), [&clips](int a, int b) {
-        // 加入时间线的先后：没有记录（旧版界面传来的片段）时按传入的先后
         const double sa = clips.at(a).toMap().value("seq", a).toDouble();
         const double sb = clips.at(b).toMap().value("seq", b).toDouble();
         if (sa != sb) return sa < sb;
         return a < b;
     });
-    // 每个片段在成片里的显示起点：主轨道片段按主轨道内的先后累计；主轨道之外的片段用 start
     QHash<int, double> starts;
-    double acc = 0.0;
-    for (int i : baseIdx) {
-        const QVariantMap c = clips.at(i).toMap();
-        starts.insert(i, acc);
-        if (c.value("isVideo").toBool())
-            acc += std::max(0.05, c.value("tout", 0.0).toDouble() - c.value("tin", 0.0).toDouble())
-                   / std::max(0.25, c.value("speed", 1.0).toDouble());
-        else
-            acc += std::max(0.05, c.value("tout", 3.0).toDouble());
-    }
-    for (int i : order) {
-        const QVariantMap c = clips.at(i).toMap();
-        if (c.value("track", 0).toInt() != 0)
-            starts.insert(i, std::max(0.0, c.value("start", 0.0).toDouble()));
-    }
-    m_exportTotal = baseTotal;   // 进度条与成片时长都以主轨道总长为准
+    for (int i : order)
+        starts.insert(i, std::max(0.0, clips.at(i).toMap().value("start", 0.0).toDouble()));
+    m_exportTotal = baseTotal;   // 进度条与成片时长都以所有片段的最晚结束为准
 
     // 第一遍：加入各片段的输入，并生成每段画面的处理链
     for (int i = 0; i < order.size(); ++i) {
         const QVariantMap c = clips.at(order.at(i)).toMap();
         const bool isVideo = c.value("isVideo").toBool();
-        // 这一路输入是否在主轨道上
-        const bool onBase = c.value("track", 0).toInt() == 0;
-        // 片段的起点（成片里的时间，秒）：主轨道片段按主轨道内的先后累计，主轨道之外的片段用 start
+        // 片段的起点（成片里的时间，秒）：所有片段都使用自己的 start
         const double start = starts.value(order.at(i), 0.0);
-        // 裁剪让出的地方：主轨道片段填背景色（与预览里主轨的裁剪遮罩一致）；
-        // 主轨道之外的片段必须透明，下层的画面才能透出来
-        const QString padColor = onBase ? bgColor : QStringLiteral("black@0.0");
+        // 裁剪让出的地方：所有轨道统一填成片背景色，行为与预览一致
+        const QString padColor = bgColor;
         const QString outFormat = QStringLiteral("yuva420p");
         QString path = c.value("path").toString();
         // AVIF、HEIC、SVG 这类图片视频工具不一定能读：把界面传来的解码结果存成临时文件。
@@ -792,9 +762,9 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
         if (isVideo) disp /= speed;
         const double srcDur = isVideo ? disp * speed : disp;
 
-        // 画中画片段只读取到成片末尾为止：它的画面流如果比成片长，叠加滤镜会等它结束，
-        // 把成片拖长（多出的部分是定格画面）。主轨道片段首尾相接，按完整时长读取
-        const double take = onBase ? disp : std::min(disp, m_exportTotal - start);
+        // 所有轨道都只读取到成片末尾为止：画面流比成片长时，叠加滤镜会等它结束，
+        // 把成片拖长（多出的部分是定格画面）
+        const double take = std::min(disp, std::max(0.0, m_exportTotal - start));
         if (isVideo) {
             args << QStringLiteral("-ss") << timeArg(tin)
                  << QStringLiteral("-t") << timeArg(srcDur * take / disp)
@@ -872,8 +842,8 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
                     const int kw = std::max(2, static_cast<int>(std::trunc(pw * std::max(0.05, 1.0 - cl - cr) / 2.0)) * 2);
                     const int kh = std::max(2, static_cast<int>(std::trunc(ph * std::max(0.05, 1.0 - ct - cb) / 2.0)) * 2);
                     // pad 的宽高必须写成具体数值：crop 之后的 iw / ih 是裁剪后的小画面，不是原画面
-                    // 主轨道裁掉的地方填背景色；画中画裁掉的地方必须透明，下层画面才能透出来
-                    const QString cropPadColor = onBase ? bgColor : QStringLiteral("black@0.0");
+                    // 所有轨道裁掉的地方统一填成片背景色
+                    const QString cropPadColor = bgColor;
                     cropFilter = QStringLiteral("crop=%1:%2:%3:%4,pad=%5:%6:%3:%4:color=%7,")
                                      .arg(kw).arg(kh).arg(kx).arg(ky).arg(pw).arg(ph).arg(cropPadColor);
                 }
@@ -941,9 +911,8 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
         lastVideo = next;
     }
 
-    // 第二遍：音频。视频片段用自己的音轨（裁剪、变速）；没有音轨的片段用静音补齐，
-    // 这样所有片段才能拼成一条完整的音轨。静音源统一追加在片段输入之后。
-    // 混音滤镜是否支持 normalize 选项：支持时指定 normalize=0，不按路数压低各路音量
+    // 第二遍：音频。所有轨道行为完全一致：每个片段按自己的 start 延后播放，
+    // 与一条与成片等长的静音底混合；不再区分主轨道 concat 与上层轨道 amix。
     bool amixNormalize = false;
     {
         QProcess p;
@@ -951,16 +920,31 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
                           QStringLiteral("filter=amix") });
         amixNormalize = p.waitForFinished(5000) && p.readAllStandardOutput().contains("normalize");
     }
-    // 上层轨道片段的声音：裁剪、变速、音量、淡入淡出与主轨道片段相同，再按起点延后，
-    // 与已有的声音混合。主轨道没有声音时，先补一段与成片等长的静音作为底。
-    auto mixOverlayAudio = [&](const QVariantMap& c, int i, double start) {
-        const double speed = std::max(0.25, c.value("speed", 1.0).toDouble());
-        const double disp = std::max(0.05, (c.value("tout", 0.0).toDouble()
-                                            - c.value("tin", 0.0).toDouble()) / speed);
+    // 统一追加一条成片等长的静音底，保证没有音频时也能正常混音
+    const int silInput = static_cast<int>(args.count(QStringLiteral("-i")));
+    args << QStringLiteral("-f") << QStringLiteral("lavfi")
+         << QStringLiteral("-t") << timeArg(m_exportTotal)
+         << QStringLiteral("-i")
+         << QStringLiteral("anullsrc=channel_layout=stereo:sample_rate=44100");
+    QString baseAudio = QStringLiteral("[%1:a]aformat=sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[asil]")
+                            .arg(silInput);
+    filters << baseAudio;
+    QString audioBase = QStringLiteral("[asil]");
+    int mixCount = 0;
+    for (int i = 0; i < order.size(); ++i) {
+        const QVariantMap c = clips.at(order.at(i)).toMap();
+        const bool isVideo = c.value("isVideo").toBool();
+        if (isVideo && !c.value("hasAudio").toBool()) continue;
+        if (c.value("volume", 1.0).toDouble() <= 0.001) continue;
+        double disp = isVideo
+            ? std::max(0.05, (c.value("tout", 0.0).toDouble() - c.value("tin", 0.0).toDouble())
+                       / std::max(0.25, c.value("speed", 1.0).toDouble()))
+            : std::max(0.05, c.value("tout", 3.0).toDouble());
         const double volume = c.value("volume", 1.0).toDouble();
         const double fadeIn  = std::min(c.value("fadeIn", 0.0).toDouble(), disp / 2.0);
         const double fadeOut = std::min(c.value("fadeOut", 0.0).toDouble(), disp / 2.0);
-        QString af = atempoFilter(speed) + QLatin1Char(',');
+        QString af;
+        if (isVideo) af = atempoFilter(std::max(0.25, c.value("speed", 1.0).toDouble())) + QLatin1Char(',');
         if (std::abs(volume - 1.0) > 0.001)
             af += QStringLiteral("volume=%1,").arg(std::max(0.0, volume), 0, 'f', 3);
         if (fadeIn > 0.01)
@@ -969,77 +953,20 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
             af += QStringLiteral("afade=t=out:st=%1:d=%2,")
                       .arg(std::max(0.0, disp - fadeOut), 0, 'f', 3).arg(fadeOut, 0, 'f', 3);
         af += QStringLiteral("aformat=sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS,");
-        // 左右两个声道都延后同样的时间（写成「毫秒|毫秒」，各版本的视频工具都支持）
+        const double start = starts.value(order.at(i), 0.0);
         const int ms = static_cast<int>(start * 1000.0);
-        af += QStringLiteral("adelay=%1|%1").arg(ms);
-        const QString tag = QStringLiteral("aov%1").arg(i);
-        filters << QStringLiteral("[%1:a]%2[%3]").arg(i).arg(af).arg(tag);
-
-        QString base = QStringLiteral("[aout]");
-        if (!anyAudio) {
-            // 主轨道没有声音：补一段与成片等长的静音作为底
-            const int sil = static_cast<int>(args.count(QStringLiteral("-i")));
-            args << QStringLiteral("-f") << QStringLiteral("lavfi")
-                 << QStringLiteral("-t") << timeArg(m_exportTotal)
-                 << QStringLiteral("-i")
-                 << QStringLiteral("anullsrc=channel_layout=stereo:sample_rate=44100");
-            base = QStringLiteral("[asil]");
-            filters << QStringLiteral("[%1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-                                      "asetpts=PTS-STARTPTS[asil]").arg(sil);
-        }
-        audioOut = QStringLiteral("[amix%1]").arg(i);
-        filters << QStringLiteral("%1[%2]amix=inputs=2:duration=first%3%4")
-                       .arg(base).arg(tag)
+        if (ms > 0) af += QStringLiteral("adelay=%1|%1").arg(ms);
+        while (af.endsWith(QLatin1Char(','))) af.chop(1);
+        const QString tag = QStringLiteral("[aov%1]").arg(i);
+        filters << QStringLiteral("[%1:a]%2%3").arg(i).arg(af).arg(tag);
+        const QString out = QStringLiteral("[amix%1]").arg(mixCount++);
+        filters << QStringLiteral("%1%2amix=inputs=2:duration=first%3%4")
+                       .arg(audioBase).arg(tag)
                        .arg(amixNormalize ? QStringLiteral(":normalize=0") : QString())
-                       .arg(audioOut);
-    };
-
-    // 静音源是动态追加的输入：序号按当前已有的输入个数起算。
-    // 垫底画布等额外输入也会占用输入序号，不能按片段个数静态推算，否则会撞号
-    int silentInput = static_cast<int>(args.count(QStringLiteral("-i")));
-    for (int i = 0; i < order.size(); ++i) {
-        const QVariantMap c = clips.at(order.at(i)).toMap();
-        const bool isVideo = c.value("isVideo").toBool();
-        if (isVideo && !c.value("hasAudio").toBool()) continue;   // 视频本身没有声音：不补静音
-        // 音量为 0 表示静音：不参与音轨
-        if (c.value("volume", 1.0).toDouble() <= 0.001) continue;
-        if (c.value("track", 0).toInt() != 0) {
-            // 主轨道之外：只有视频片段有声音；它的声音延后到起点后与已有声音混合
-            if (isVideo) mixOverlayAudio(c, i, starts.value(order.at(i), 0.0));
-            continue;
-        }
-        anyAudio = true;
-        double disp = c.value("tout", 3.0).toDouble();
-        if (isVideo) disp = (disp - c.value("tin", 0.0).toDouble())
-                           / std::max(0.25, c.value("speed", 1.0).toDouble());
-        disp = std::max(0.05, disp);
-
-        QString af;
-        int aIn = i;
-        if (isVideo) {
-            af = atempoFilter(std::max(0.25, c.value("speed", 1.0).toDouble())) + QLatin1Char(',');
-        } else {
-            aIn = silentInput++;
-            args << QStringLiteral("-f") << QStringLiteral("lavfi")
-                 << QStringLiteral("-t") << timeArg(disp)
-                 << QStringLiteral("-i")
-                 << QStringLiteral("anullsrc=channel_layout=stereo:sample_rate=44100");
-        }
-        // 音量与淡入淡出（与画面同步）
-        const double volume = c.value("volume", 1.0).toDouble();
-        if (std::abs(volume - 1.0) > 0.001)
-            af += QStringLiteral("volume=%1,").arg(std::max(0.0, volume), 0, 'f', 3);
-        const double fadeIn  = std::min(c.value("fadeIn", 0.0).toDouble(), disp / 2.0);
-        const double fadeOut = std::min(c.value("fadeOut", 0.0).toDouble(), disp / 2.0);
-        if (fadeIn > 0.01)
-            af += QStringLiteral("afade=t=in:st=0:d=%1,").arg(fadeIn, 0, 'f', 3);
-        if (fadeOut > 0.01)
-            af += QStringLiteral("afade=t=out:st=%1:d=%2,")
-                      .arg(std::max(0.0, disp - fadeOut), 0, 'f', 3).arg(fadeOut, 0, 'f', 3);
-        filters << QStringLiteral("[%1:a]%2aformat=sample_rates=44100:channel_layouts=stereo,"
-                                   "asetpts=PTS-STARTPTS[a%1]").arg(aIn).arg(af);
-        concatA << QStringLiteral("[a%1]").arg(aIn);
+                       .arg(out);
+        audioBase = out;
     }
+    audioOut = mixCount > 0 ? audioBase : QStringLiteral("[asil]");
 
     // 画面没有 concat：所有片段（含主轨道）都按时间窗叠加到垫底画布上（见「叠加」部分）
     QString graph = filters.join(QLatin1Char(';'));
@@ -1101,13 +1028,6 @@ void MediaEditBridge::exportTimeline(const QVariantList& clips, const QVariantMa
     }
     if (overlayIndex > 0)
         graph += QLatin1Char(';') + filters.mid(textFilterStart).join(QLatin1Char(';'));
-
-    if (anyAudio) {
-        graph += QLatin1Char(';') + concatA.join(QString())
-               + QStringLiteral("concat=n=%1:v=0:a=1[aout]").arg(concatA.size());
-        // 与上层轨道的声音混合后，主轨道的声音已经成为混音的一路输入，最终输出是混音的结果
-        if (audioOut.isEmpty()) audioOut = QStringLiteral("[aout]");
-    }
 
     args << QStringLiteral("-filter_complex") << graph
          << QStringLiteral("-map") << lastVideo;
