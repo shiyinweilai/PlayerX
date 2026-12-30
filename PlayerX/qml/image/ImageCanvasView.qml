@@ -74,6 +74,108 @@ Item {
     }
     // 取消视频图层选中（点到画布空白处时调用）
     function clearVideoSelection() { selectedVideo = -1 }
+
+    // ── 宫格排布：把画布上的图片与视频一起按等大的格子排好 ──
+    // 行 × 列：如 "1x2"、"2x2"、"3x3"。按「从左到右、从上到下」依次放入格子，
+    // 每个素材在格子里等比放大到刚好放下（不超出格子），整体居中。可撤销。
+    // 图片写入画布图层的几何；视频换算成片段的 scale / posX / posY（与拖动、缩放同一套参数）
+    readonly property var gridPresets: [
+        { key: "1x2", label: "1×2" }, { key: "2x2", label: "2×2" }, { key: "2x3", label: "2×3" },
+        { key: "3x3", label: "3×3" }, { key: "1x3", label: "1×3" }, { key: "3x2", label: "3×2" }
+    ]
+    // 素材按「加入的先后」排列：图片按图层顺序，视频按时间线上的顺序；视频排在图片之后
+    function _gridItems() {
+        const items = []
+        for (let i = 0; i < layerCount; ++i) {
+            const g = ImageCanvas.layerAt(i)
+            if (!g || !Object.keys(g).length || g.visible === false) continue
+            const sw = Number(g.srcW) > 0 ? Number(g.srcW) : Number(g.contentW)
+            const sh = Number(g.srcH) > 0 ? Number(g.srcH) : Number(g.contentH)
+            items.push({ kind: "image", index: i, srcW: Math.max(1, sw), srcH: Math.max(1, sh) })
+        }
+        for (let k = 0; k < videoLayerRepeater.count; ++k) {
+            const it = videoLayerRepeater.itemAt(k)
+            if (!it || !it.clip) continue
+            items.push({ kind: "video", index: it.clipIndex, srcW: it.srcW, srcH: it.srcH })
+        }
+        return items
+    }
+    // 执行宫格排布。rows × cols；gap 为格子间距（画布像素）
+    function applyGrid(rows, cols, gap) {
+        const items = _gridItems()
+        if (items.length === 0) return
+        const n = items.length
+        // 素材多于格子时自动增加行，保证每个素材都有位置
+        if (n > rows * cols) rows = Math.ceil(n / cols)
+        gap = gap === undefined ? 8 : gap
+        // 每个格子的尺寸：把画布（留出边距与间距）按行列等分。
+        // 每个素材在自己的格子里独立等比放到最大、居中（不共用比例：
+        // 共用比例会被最难放下的那个素材压小，让其它素材远小于格子）
+        const margin = 0.96
+        const cellW = (width * margin - (cols - 1) * gap) / cols
+        const cellH = (height * margin - (rows - 1) * gap) / rows
+        const totalW = cols * cellW + (cols - 1) * gap, totalH = rows * cellH + (rows - 1) * gap
+        const originX = (width - totalW) / 2, originY = (height - totalH) / 2
+        // 视频：等比适配到画布后的尺寸（与 ImageCanvasVideoLayer 的 fitW / fitH 用同一个公式）
+        const availW = Math.max(1, width - 24), availH = Math.max(1, height - 24)
+        const layers = []
+        for (let i = 0; i < layerCount; ++i) layers.push(ImageCanvas.layerAt(i))
+        const edits = []   // 视频的修改（批量写回，整体算一步撤销）
+        for (let i = 0; i < n; ++i) {
+            const it = items[i]
+            const c = i % cols, r = Math.floor(i / cols)
+            // 素材在自己的格子里等比放到最大并居中
+            const k = Math.min(cellW / it.srcW, cellH / it.srcH)
+            const w = it.srcW * k, h = it.srcH * k
+            const x = originX + c * (cellW + gap) + (cellW - w) / 2
+            const y = originY + r * (cellH + gap) + (cellH - h) / 2
+            if (it.kind === "image") {
+                const g = Object.assign({}, layers[it.index])
+                g.x = x; g.y = y; g.w = w; g.h = h
+                g.contentW = w; g.contentH = h; g.contentOX = 0; g.contentOY = 0
+                layers[it.index] = g
+            } else {
+                // scale = 目标尺寸 / 适配画布后的尺寸；posX / posY = 画面中心相对画布中心的偏移比例
+                const fw = it.srcW * Math.min(availW / it.srcW, availH / it.srcH)
+                const fh = it.srcH * Math.min(availW / it.srcW, availH / it.srcH)
+                const scale = Math.min(w / fw, h / fh)
+                edits.push({ index: it.index, patch: {
+                    scale: scale,
+                    posX: (x + w / 2 - width / 2) / width,
+                    posY: (y + h / 2 - height / 2) / height } })
+            }
+        }
+        _beginStep("宫格排布")
+        ImageCanvas.layers = layers
+        if (editor) {
+            const before = editor._snap()
+            for (let e = 0; e < edits.length; ++e) editor._setClip(edits[e].index, edits[e].patch)
+            editor._commit(before)
+        }
+        _endStep()
+        clearGuides()
+    }
+    // 当前选中的是视频图层时返回它的片段序号，否则 -1
+    function _selectedVideoClip() {
+        if (selectedVideo < 0 || !editor) return -1
+        return videoClips.indexOf(selectedVideo) >= 0 ? selectedVideo : -1
+    }
+    // 对齐视频到画布：alignment 为 left|hcenter|right|top|vcenter|bottom
+    function _alignVideo(clipIndex, alignment) {
+        const it = videoLayerRepeater.itemAt(videoClips.indexOf(clipIndex))
+        if (!it || !it.clip || !editor) return
+        const before = editor._snap()
+        // 画面中心 = 画布中心 + posX × 画布宽（见 ImageCanvasVideoLayer 的 x 绑定），据此反推
+        const patch = {}
+        if (alignment === "left")       patch.posX = -(width - it.width) / 2 / width
+        else if (alignment === "right") patch.posX = (width - it.width) / 2 / width
+        else if (alignment === "hcenter") patch.posX = 0
+        else if (alignment === "top")    patch.posY = -(height - it.height) / 2 / height
+        else if (alignment === "bottom") patch.posY = (height - it.height) / 2 / height
+        else if (alignment === "vcenter") patch.posY = 0
+        editor._setClip(clipIndex, patch)
+        editor._commit(before)
+    }
     // 画布坐标 (x, y) 处最上面的视频图层；没有时返回 null。
     // 注意返回的是图层对象（不是序号），调用处用 !== null 判断
     function _videoAtPoint(x, y) {
@@ -1355,16 +1457,20 @@ Item {
     // 弹出面板的锚点：画布视图自己没有按钮了，触发按钮在时间线工具栏
     // （ImageEditorTimeline 的 tlToolbar）上。editor（ImageEditorView 的 id）
     // 通过 timelinePanel alias 暴露按钮引用，把面板左上角贴到按钮正下方。
-    function _menuAnchor(btn, menuWidth) {
+    function _menuAnchor(btn, menuWidth, menuHeight) {
         if (!btn) return { x: 8, y: 8 }
         const p = canvasView.mapFromItem(btn, 0, btn.height + 6)
         // 右缘越界时向左收回
         let x = p.x
         if (x + menuWidth > canvasView.width - 8) x = Math.max(8, canvasView.width - menuWidth - 8)
-        return { x: x, y: Math.max(8, p.y) }
+        // 下方放不下时整体上移，保证整个面板在画布内
+        let y = Math.max(8, p.y)
+        if (menuHeight !== undefined && y + menuHeight > canvasView.height - 8)
+            y = Math.max(8, canvasView.height - menuHeight - 8)
+        return { x: x, y: y }
     }
     function _layoutMenuAnchor() {
-        return _menuAnchor(editor && editor.timelinePanel ? editor.timelinePanel.btnLayout : null, 220)
+        return _menuAnchor(editor && editor.timelinePanel ? editor.timelinePanel.btnLayout : null, 220, 330)
     }
     function _fillMenuAnchor() {
         return _menuAnchor(editor && editor.timelinePanel ? editor.timelinePanel.btnFill : null, 200)
@@ -1405,12 +1511,60 @@ Item {
                     ]
                     delegate: AlignCell {
                         required property var modelData
-                        enabled: canvasView.selected >= 0
+                        // 选中图片或视频都可以对齐
+                        enabled: canvasView.selected >= 0 || canvasView._selectedVideoClip() >= 0
                         icon: modelData.g; caption: modelData.t
                         onClicked: {
+                            const vc = canvasView._selectedVideoClip()
+                            if (vc >= 0) { canvasView._alignVideo(vc, modelData.a); return }
+                            if (canvasView.selected < 0) return
                             canvasView._beginStep("对齐")
                             ImageCanvas.alignLayer(canvasView.selected, modelData.a, "canvas")
                             canvasView._endStep()
+                        }
+                    }
+                }
+            }
+            // 宫格排布：把画布上的图片和视频一起按等大的格子排好，快速组合
+            Text { Layout.leftMargin: 2; Layout.topMargin: 2
+                text: "宫格排布"; color: "#8a8f98"; font.pixelSize: 10 }
+            GridLayout {
+                Layout.alignment: Qt.AlignHCenter
+                columns: 3; columnSpacing: 4; rowSpacing: 4
+                Repeater {
+                    model: canvasView.gridPresets
+                    delegate: Rectangle {
+                        id: gridCell
+                        required property var modelData
+                        readonly property int rows: Number(modelData.key.split("x")[0])
+                        readonly property int cols: Number(modelData.key.split("x")[1])
+                        Layout.preferredWidth: 60; Layout.preferredHeight: 44
+                        radius: 4
+                        color: gridMa.containsMouse ? "#2a2e36" : "transparent"
+                        border.color: gridMa.containsMouse ? "#5b8def" : "#3a3a44"
+                        // 宫格示意图：按行列画小方块
+                        Grid {
+                            anchors.centerIn: parent
+                            columns: gridCell.cols
+                            spacing: 2
+                            Repeater {
+                                model: gridCell.rows * gridCell.cols
+                                Rectangle { width: gridCell.cols > 2 ? 10 : 14; height: gridCell.rows > 2 ? 8 : 12
+                                    radius: 1; color: "#8a8f98" }
+                            }
+                        }
+                        Text {
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 2
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: gridCell.modelData.label; color: "#c8c8d2"; font.pixelSize: 10
+                        }
+                        MouseArea {
+                            id: gridMa; anchors.fill: parent; hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                canvasView.applyGrid(gridCell.rows, gridCell.cols, 8)
+                                canvasView._layoutMenuOpen = false
+                            }
                         }
                     }
                 }
@@ -1471,6 +1625,13 @@ Item {
                     onClicked: {
                         canvasView._beginStep("重置布局")
                         initialize()
+                        // 视频图层恢复默认：居中、原始缩放
+                        if (canvasView.editor) {
+                            const eb = canvasView.editor._snap()
+                            for (let k = 0; k < canvasView.videoClips.length; ++k)
+                                canvasView.editor._setClip(canvasView.videoClips[k], { posX: 0, posY: 0, scale: 1 })
+                            canvasView.editor._commit(eb)
+                        }
                         canvasView._endStep()
                         canvasView._layoutMenuOpen = false
                     } }

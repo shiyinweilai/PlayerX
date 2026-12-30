@@ -46,8 +46,11 @@ Item {
     // 拖动中加上显示偏移（拖动时只改这个值，松手才写回片段参数）
     x: (canvas.width - width) / 2 + (clip ? Number(clip.posX) || 0 : 0) * canvas.width + dragDx
     y: (canvas.height - height) / 2 + (clip ? Number(clip.posY) || 0 : 0) * canvas.height + dragDy
-    // 多个视频图层依次略微错开，避免完全重叠看不出有几个
-    transform: Translate { x: layer.ordinal * 24; y: layer.ordinal * 24 }
+    // 多个视频图层从未被摆放时（位置、缩放都是默认值）依次略微错开，避免完全重叠看不出有几个；
+    // 一旦拖动、缩放或宫格排布过，就以片段参数为准，不再错开（否则显示位置会与排布结果差一截）
+    readonly property bool untouched: !clip || ((Number(clip.posX) || 0) === 0 && (Number(clip.posY) || 0) === 0
+                                                && Math.abs((Number(clip.scale) || 1) - 1) < 1e-6)
+    transform: Translate { x: layer.untouched ? layer.ordinal * 24 : 0; y: layer.untouched ? layer.ordinal * 24 : 0 }
 
     // 当前时刻的画面（按播放位置取帧，取到后刷新）
     property var frame: undefined
