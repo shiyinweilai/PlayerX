@@ -560,8 +560,11 @@ ApplicationWindow {
         id: compareExportPanel
         panelVisible: root.compareExportPanelVisible && root.currentTab === "play"
                      && Engine.fileCount > 0
-        slideAvailable: root.compareSliderActive && Engine.fileCount === 2
-        refsAvailable: root.hasRefImages
+        slideAvailable: root._compareExportSlide
+        refsAvailable: root._compareExportWithRefs
+        windowDesc: root._compareExportWindowDesc
+        autoSlide: root._compareExportSlide
+        autoWithRefs: root._compareExportWithRefs
         canExport: CompareExport.ffmpegAvailable() && !CompareExport.exporting
                    && Engine.fileCount > 0
         exporting: CompareExport.exporting
@@ -1723,10 +1726,25 @@ ApplicationWindow {
     // ─── 导出对比视频配置（菜单「导出对比视频 ▶」使用）───────────────────
     // 与画面靠拢一样放在 Main 上，供 AppMenuBar 通过 root.xxx 读写；
     // 配置在 session 内保持，切组不重置。
-    // 默认「含参考图（整个播放窗口）」：主观评测里参考图常常需要一起给别人看。
-    // 没有参考图时 doCompareExport 会自动回退到高保真，不会产出空参考列。
-    property string compareExportMode: "with_refs" // hq | lossless | slide | with_refs
+    // 导出质量档：hq（高保真 mp4）| lossless（完整还原）。
+    // 是否含参考图、是否滑动导出完全按当前播放窗口状态自动判断，不再让用户手动区分。
+    property string compareExportMode: "hq"
     property real   compareSlideSpeed: 5.0       // 滑动单程耗时（秒）
+
+    // 当前窗口实际导出内容（窗口是什么样就导出什么样）：
+    //   · 处于滑动对比（2 路）→ 滑动导出；
+    //   · 参考图侧栏未折叠且有可用参考图 → 整个播放窗口（含参考图）；
+    //   · 其余 → 普通并排画面。
+    readonly property bool _compareExportSlide: compareSliderActive && Engine.fileCount === 2
+    readonly property bool _compareExportWithRefs: !_compareExportSlide
+                                                   && root.refSidebarVisible
+                                                   && _currentRefImages().length > 0
+    readonly property string _compareExportWindowDesc: {
+        if (Engine.fileCount <= 0) return "请先加载对比视频"
+        if (_compareExportSlide) return "当前窗口：滑动对比（2 路）→ 导出滑动视频"
+        if (_compareExportWithRefs) return "当前窗口：参考图侧栏展开 → 导出整个播放窗口（含参考图）"
+        return "当前窗口：普通并排 → 导出并排画面（不含参考图）"
+    }
 
     property bool composeExportPanelVisible: false
     property bool compareExportPanelVisible: false
@@ -1789,17 +1807,17 @@ ApplicationWindow {
         default: cols = 1; break                // Single
         }
         var rows = Math.max(1, Math.ceil(paths.length / Math.max(1, cols)))
-        var m = compareExportPanel ? compareExportPanel.exportMode : "with_refs"
-        var speed = compareExportPanel ? compareExportPanel.slideSpeed : 5.0
-        // 滑动导出只在 2 路滑动对比激活时有效，否则退回高保真
-        if (m === "slide" && !(compareSliderActive && Engine.fileCount === 2)) m = "hq"
-        // 含参考图档必须有实际显示的参考图，否则退回高保真
-        var refs = (m === "with_refs") ? _currentRefImages() : []
-        if (m === "with_refs" && refs.length === 0) m = "hq"
-        compareExportMode = m
+        var m = compareExportPanel ? compareExportPanel.exportMode : compareExportMode
+        var speed = compareExportPanel ? compareExportPanel.slideSpeed : compareSlideSpeed
+        // 窗口是什么样就导出什么样：内部直接判断当前是否折叠参考图、是否滑动对比
+        var slide = _compareExportSlide
+        var refs = _compareExportWithRefs ? _currentRefImages() : []
+        // 含参考图时底层强制走高保真（静帧缩放无法逐像素无损）
+        var lossless = (m === "lossless") && !slide && refs.length === 0
+        compareExportMode = lossless ? "lossless" : "hq"
         compareSlideSpeed = speed
         CompareExport.startExport(paths, rows, cols, Engine.duration,
-                                  m === "lossless", m === "slide", speed,
+                                  lossless, slide, speed,
                                   refs)
     }
     // 显示器校准系数：所有手机模式下的渲染尺寸 = phoneFixedWidth × phoneDisplayScale。

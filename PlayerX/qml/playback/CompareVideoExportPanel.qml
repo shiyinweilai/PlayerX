@@ -29,6 +29,10 @@ ExportPanelFrame {
     property string exportPath: ""
     property real exportProgress: 0.0
     property bool exporting: false
+    // 当前窗口自动判断结果（由 Main.qml 传入）：窗口是什么样就导出什么样
+    property string windowDesc: ""
+    property bool autoSlide: false
+    property bool autoWithRefs: false
 
     // 预览区按当前播放对比布局实时显示各路当前帧（复用主画面的 VideoFrameProvider，不另起解码）
     readonly property int _previewCols: {
@@ -52,6 +56,7 @@ ExportPanelFrame {
             color: "#101012"; border.color: "#27272d"; border.width: 1
             clip: true
             GridLayout {
+                visible: !panel.autoSlide
                 anchors.fill: parent; anchors.margins: 3
                 columns: panel._previewCols; rows: panel._previewRows
                 rowSpacing: 2; columnSpacing: 2
@@ -70,6 +75,36 @@ ExportPanelFrame {
                     }
                 }
             }
+            // 滑动对比窗口：左半第 1 路、右半第 2 路、中间白线，直观表示导出滑动视频
+            Item {
+                visible: panel.autoSlide
+                anchors.fill: parent; anchors.margins: 3
+                Item {
+                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                    width: parent.width / 2
+                    clip: true
+                    VideoFrameProvider {
+                        width: parent.parent.width; height: parent.height
+                        engine: Engine; playerIndex: 0
+                        smooth: false; antialiasing: false
+                    }
+                }
+                Item {
+                    anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                    width: parent.width / 2
+                    clip: true
+                    VideoFrameProvider {
+                        x: -parent.width; width: parent.parent.width; height: parent.height
+                        engine: Engine; playerIndex: 1
+                        smooth: false; antialiasing: false
+                    }
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 2; height: parent.height
+                    color: "#ffffff"
+                }
+            }
             Text {
                 anchors.centerIn: parent
                 visible: Engine.fileCount === 0
@@ -77,24 +112,26 @@ ExportPanelFrame {
             }
         },
 
-        // ── 导出方式（互斥单选，2×2 一屏可见）──
-        Text { text: "导出方式"; color: "#9a9fa8"; font.pixelSize: 11; Layout.fillWidth: true
+        Text {
+            Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
+            text: panel.windowDesc; color: "#c8cbd0"; font.pixelSize: 11; wrapMode: Text.Wrap
+        },
+
+        // ── 导出质量（仅高保真 / 完整还原；窗口内容与滑动由内部自动判断）──
+        Text { text: "导出质量"; color: "#9a9fa8"; font.pixelSize: 11; Layout.fillWidth: true
                Layout.leftMargin: 16; Layout.rightMargin: 16 },
         GridLayout {
             Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
             columns: 2; rowSpacing: 6; columnSpacing: 6
             Repeater {
-                model: [
-                    { key: "with_refs", label: "整个播放窗口", need: "refs" },
-                    { key: "hq",        label: "高保真 mp4",   need: "" },
-                    { key: "lossless",  label: "完整还原（无损）", need: "" },
-                    { key: "slide",     label: "滑动导出",     need: "slide" }
-                ]
+                model: (!panel.autoSlide && !panel.autoWithRefs)
+                       ? [{ key: "hq", label: "高保真 mp4" },
+                          { key: "lossless", label: "完整还原（无损）" }]
+                       : [{ key: "hq", label: "高保真 mp4" }]
                 delegate: Rectangle {
                     required property var modelData
-                    readonly property bool ok: modelData.need === ""
-                        || (modelData.need === "refs" && panel.refsAvailable)
-                        || (modelData.need === "slide" && panel.slideAvailable)
+                    readonly property bool ok: !panel.autoSlide && !panel.autoWithRefs
+                        || (modelData.key === "hq")
                     readonly property bool active: panel.exportMode === modelData.key
                     Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 4
                     color: active ? "#f3f3f5" : (modeMa.containsMouse && ok ? "#26262c" : "#1e1e22")
@@ -109,10 +146,11 @@ ExportPanelFrame {
             }
         },
 
-        // ── 滑动单程耗时（跟随方式自动禁用，不再藏在三级子菜单）──
-        Text { text: "滑动单程耗时"; color: "#9a9fa8"; font.pixelSize: 11; Layout.fillWidth: true
+        // ── 滑动单程耗时（仅在滑动对比窗口启用）──
+        Text { visible: panel.slideAvailable; text: "滑动单程耗时"; color: "#9a9fa8"; font.pixelSize: 11; Layout.fillWidth: true
                Layout.leftMargin: 16; Layout.rightMargin: 16 },
         RowLayout {
+            visible: panel.slideAvailable
             Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16; spacing: 6
             Repeater {
                 model: [5.0, 8.0, 4.0, 2.0, 1.0]
