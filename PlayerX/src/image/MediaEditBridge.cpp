@@ -222,27 +222,76 @@ QVariantMap MediaEditBridge::probe(const QString& path)
     if (!doc.isObject()) { out["error"] = "无法识别的文件"; return out; }
 
     const QJsonObject root = doc.object();
-    double duration = root.value("format").toObject().value("duration").toString().toDouble();
+    const QJsonObject fmt = root.value("format").toObject();
+    double duration = fmt.value("duration").toString().toDouble();
     const QJsonArray streams = root.value("streams").toArray();
+    QVariantList vList, aList;
+    auto pickStr = [](const QJsonObject& o, const char* key) -> QString {
+        const QJsonValue v = o.value(QString::fromUtf8(key));
+        if (v.isUndefined() || v.isNull()) return QString();
+        const QString s = v.toVariant().toString().trimmed();
+        return (s.isEmpty() || s == QLatin1String("N/A")) ? QString() : s;
+    };
     for (const QJsonValue& v : streams) {
         const QJsonObject s = v.toObject();
         const QString type = s.value("codec_type").toString();
         if (type == QStringLiteral("video")) {
             // 封面图等内嵌图片也是视频流，跳过
             if (s.value("disposition").toObject().value("attached_pic").toInt() == 1) continue;
+            QVariantMap vm;
+            vm["index"] = s.value("index").toInt(-1);
+            vm["codec"] = pickStr(s, "codec_name");
+            vm["codecLong"] = pickStr(s, "codec_long_name");
+            vm["profile"] = pickStr(s, "profile");
+            vm["pixFmt"] = pickStr(s, "pix_fmt");
+            vm["width"] = s.value("width").toInt();
+            vm["height"] = s.value("height").toInt();
+            vm["level"] = s.value("level").toInt();
+            vm["bitRate"] = s.value("bit_rate").toString().toLongLong();
+            vm["duration"] = s.value("duration").toString().toDouble();
+            vm["nbFrames"] = s.value("nb_frames").toString().toLongLong();
+            const double fps = parseRate(s.value("avg_frame_rate").toString());
+            vm["fps"] = fps > 0 ? fps : parseRate(s.value("r_frame_rate").toString());
+            vm["colorRange"] = pickStr(s, "color_range");
+            vm["colorSpace"] = pickStr(s, "color_space");
+            vm["colorTransfer"] = pickStr(s, "color_transfer");
+            vm["colorPrimaries"] = pickStr(s, "color_primaries");
+            vm["fieldOrder"] = pickStr(s, "field_order");
+            vm["sampleAspectRatio"] = pickStr(s, "sample_aspect_ratio");
+            vm["displayAspectRatio"] = pickStr(s, "display_aspect_ratio");
+            vList.append(vm);
             if (out.value("width").toInt() <= 0) {
-                out["width"] = s.value("width").toInt();
-                out["height"] = s.value("height").toInt();
-                const double fps = parseRate(s.value("avg_frame_rate").toString());
-                out["fps"] = fps > 0 ? fps : parseRate(s.value("r_frame_rate").toString());
+                out["width"] = vm["width"];
+                out["height"] = vm["height"];
+                out["fps"] = vm["fps"];
             }
-            if (duration <= 0.0)
-                duration = s.value("duration").toString().toDouble();
+            if (duration <= 0.0) duration = vm["duration"].toDouble();
         } else if (type == QStringLiteral("audio")) {
             out["hasAudio"] = true;
+            QVariantMap am;
+            am["index"] = s.value("index").toInt(-1);
+            am["codec"] = pickStr(s, "codec_name");
+            am["codecLong"] = pickStr(s, "codec_long_name");
+            am["profile"] = pickStr(s, "profile");
+            am["sampleRate"] = s.value("sample_rate").toString().toInt();
+            am["channels"] = s.value("channels").toInt();
+            am["channelLayout"] = pickStr(s, "channel_layout");
+            am["sampleFmt"] = pickStr(s, "sample_fmt");
+            am["bitRate"] = s.value("bit_rate").toString().toLongLong();
+            am["duration"] = s.value("duration").toString().toDouble();
+            am["nbFrames"] = s.value("nb_frames").toString().toLongLong();
+            am["language"] = pickStr(s, "tags").isEmpty() ? QString()
+                             : s.value("tags").toObject().value("language").toString().trimmed();
+            aList.append(am);
         }
     }
     out["duration"] = duration;
+    out["formatName"] = pickStr(fmt, "format_name");
+    out["formatLong"] = pickStr(fmt, "format_long_name");
+    out["bitRate"] = fmt.value("bit_rate").toString().toLongLong();
+    out["size"] = fmt.value("size").toString().toLongLong();
+    out["videoStreams"] = vList;
+    out["audioStreams"] = aList;
     // 图片只要能读出尺寸即视为可用；视频必须有时长
     out["ok"] = out["isVideo"].toBool() ? duration > 0.0
                                         : out["width"].toInt() > 0;

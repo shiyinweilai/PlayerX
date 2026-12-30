@@ -1198,8 +1198,31 @@ Item {
             }
     }
 
+    // 「媒体信息」显示哪个文件：时间线预览里优先跟随播放位置处的片段（图片或视频），
+    // 否则取当前选中的片段；没有片段时沿用当前通道对应的素材/空。
+    readonly property string infoMediaPath: {
+        if (clips.length > 0) {
+            const i = clipIndexAt(playhead)
+            if (i >= 0 && clips[i]) return clips[i].path || ""
+            if (selection.length === 1 && clips[selection[0]]) return clips[selection[0]].path || ""
+        }
+        if (analysisView && ImageBridge.slotCount > 0) {
+            const k = Ed.clamp(infoSlot, 0, ImageBridge.slotCount - 1)
+            return ImageBridge.filePath(k) || ""
+        }
+        if (host && host.pendingFiles.length > 0 && host._selectedCount() === 1) {
+            return host.pendingFiles[host._selectedIndex()] || ""
+        }
+        return ""
+    }
+    readonly property bool infoMediaIsVideo: {
+        const p = infoMediaPath
+        if (!p) return false
+        for (let i = 0; i < clips.length; ++i)
+            if (clips[i].path === p && clips[i].isVideo !== undefined) return !!clips[i].isVideo
+        return media.isVideoFile(p)
+    }
     // 「图片信息」显示哪一张：空间视图里是当前通道；时间线预览里是播放位置处的图片片段。
-    // 播放位置在视频片段上或空处时，沿用当前通道（显示上一次看的那张）。
     readonly property int infoSlot: {
         const n = ImageBridge.slotCount
         if (n === 0) return 0
@@ -1213,45 +1236,22 @@ Item {
         }
         return Ed.clamp(s, 0, n - 1)
     }
-    // 显示右侧面板的「图片信息」页。
-    // 指定了片段（或当前正好选中一个片段）时，把播放位置移到这个片段上，
-    // 让预览画面和「图片信息」显示的是同一张图片。
-    function showImageInfo(clipIndex) {
+    // 显示右侧面板的「媒体信息」页：图片和视频都支持。
+    function showMediaInfo(clipIndex) {
         inspectorTab = "info"
         inspectorHidden = false
         let i = clipIndex !== undefined ? clipIndex : (selection.length === 1 ? selection[0] : -1)
-        if (analysisView || i < 0 || i >= clips.length || clips[i].isVideo) return
+        if (analysisView || i < 0 || i >= clips.length) return
         pause()
         playhead = clipStart(i)
-        if (host) {
+        selection = [i]
+        selectedText = -1
+        if (!clips[i].isVideo && host) {
             for (let k = 0; k < ImageBridge.slotCount; ++k)
                 if (ImageBridge.filePath(k) === clips[i].path) { host.currentSlot = k; break }
         }
     }
     function toggleInspector() { inspectorHidden = !inspectorHidden }
-    // 「图片信息」切换到上一张 / 下一张：空间视图里切换当前通道；时间线预览里跳到对应片段
-    function stepInfoChannel(delta) {
-        const n = ImageBridge.slotCount
-        if (n === 0) return
-        if (analysisView) {
-            if (host) host.currentSlot = Ed.clamp(infoSlot + delta, 0, n - 1)
-            return
-        }
-        const cur = infoSlot
-        for (let step = 1; step <= n; ++step) {
-            const k = ((cur + delta * step) % n + n) % n
-            const path = ImageBridge.filePath(k)
-            for (let i = 0; i < clips.length; ++i) {
-                if (clips[i].isVideo || clips[i].path !== path) continue
-                pause()
-                playhead = clipStart(i)
-                selection = [i]
-                selectedText = -1
-                if (host) host.currentSlot = k
-                return
-            }
-        }
-    }
     // 进入空间视图时自动切到「图片信息」，回到时间线预览时切回「属性」
     onAnalysisViewChanged: inspectorTab = analysisView ? "info" : "props"
 

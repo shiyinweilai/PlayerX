@@ -168,15 +168,15 @@ Item {
             }
             ImageEdButton {
                 objectName: "inspTabInfo"
-                text: "图片信息"; flat: false; size: 26
+                text: "媒体信息"; flat: false; size: 26
                 checked: ed.inspectorTab === "info"
                 onClicked: ed.inspectorTab = "info"
             }
         }
-        // 图片信息页：当前是第几张，可切换到上一张 / 下一张
+        // 媒体信息页：仅图片通道时显示上一张 / 下一张切换
         Row {
             objectName: "inspChannelRow"
-            visible: ed.inspectorTab === "info" && ImageBridge.slotCount > 0
+            visible: ed.inspectorTab === "info" && !ed.infoMediaIsVideo && ImageBridge.slotCount > 0
             anchors.right: collapseBtn.left; anchors.rightMargin: 2
             anchors.verticalCenter: parent.verticalCenter; spacing: 2
             ImageEdButton {
@@ -203,25 +203,32 @@ Item {
         // 收起面板的入口已合并到系统标题栏的四宫格按钮（导出左侧），这里不再重复放一个
     }
 
-    // ── 图片信息页：原来的右侧「图片信息」卡片整体放在这里 ──
-    // 显示空间视图里的当前通道，或时间线预览里播放位置处的图片
+    // ── 媒体信息页：视频显示 ffprobe 常用流信息，图片显示原有图片信息卡片 ──
     Item {
         id: infoHost
         objectName: "inspInfoHost"
         anchors.top: inspHeader.bottom; anchors.bottom: parent.bottom
         anchors.left: parent.left; anchors.right: parent.right
         visible: ed.inspectorTab === "info"
+
+        MediaInfoCard {
+            objectName: "inspMediaInfoCard"
+            anchors.fill: parent
+            visible: ed.infoMediaPath.length > 0 && ed.infoMediaIsVideo
+            mediaPath: ed.infoMediaPath
+        }
         ImageInfoCard {
             objectName: "inspInfoCard"
             embedded: true
+            anchors.fill: parent
             slot: ed.infoSlot
-            visible: ImageBridge.slotCount > 0
+            visible: ed.infoMediaPath.length > 0 && !ed.infoMediaIsVideo && ImageBridge.slotCount > 0
         }
         Text {
-            visible: ImageBridge.slotCount === 0
+            visible: ed.infoMediaPath.length === 0
             anchors.centerIn: parent
             width: Math.min(parent.width - 40, 300)
-            text: "时间线上还没有图片\n把图片加入时间线后，这里显示它的文件信息、色彩信息和像素统计"
+            text: "时间线上还没有媒体\n把图片或视频加入时间线后，这里显示媒体信息"
             color: Ed.cDim; font.pixelSize: 12
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
         }
@@ -386,12 +393,12 @@ Item {
                     text: insp.c ? (insp.c.isVideo ? "视频" : "图片") + " · " + insp.c.width + " × " + insp.c.height
                                  + (insp.c.isVideo && insp.c.hasAudio ? " · 有声音" : "") : ""
                     color: Ed.cDim2; font.pixelSize: 10 }
-                // 图片片段：可以直接查看它的详细信息（文件信息、色彩、像素统计）
+                // 图片/视频片段：查看媒体信息（视频显示 ffprobe 常用流信息，图片显示色彩与像素统计）
                 ImageEdButton {
-                    visible: insp.c !== null && !insp.c.isVideo
+                    visible: insp.c !== null
                     Layout.topMargin: 6
-                    icon: "info"; text: "查看图片信息"; flat: false; size: 26
-                    onClicked: ed.showImageInfo()
+                    icon: "info"; text: "查看媒体信息"; flat: false; size: 26
+                    onClicked: ed.showMediaInfo()
                 }
 
                 // 多选时只有整体操作（分割）；复制、删除统一走片段右键菜单
