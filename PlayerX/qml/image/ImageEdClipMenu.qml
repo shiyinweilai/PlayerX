@@ -80,8 +80,8 @@ Menu {
         // 两层此刻在画面上有重叠才看得到先后变化
         const ov1 = editor.overlaysAt(editor.playhead)
         const base1 = editor.clipIndexAt(editor.playhead)
-        if (ov1.indexOf(i) < 0 && base1 !== i && editor.host)
-            editor.host.showNotice("已调整图层顺序；两层时间重叠时才能看到先后效果")
+        if (ov1.indexOf(i) < 0 && base1 !== i)
+            editor.showNotice("已调整图层顺序；两层时间重叠时才能看到先后效果")
     }
     // 各项的可用性：有两个以上片段就能调顺序（不需要时间重叠）
     readonly property bool canLayer: stack.length >= 2

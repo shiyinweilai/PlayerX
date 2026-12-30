@@ -649,6 +649,116 @@ Item {
         for (let i = 0; i < selection.length; ++i) _setClip(selection[i], patch)
         _commit(before)
     }
+
+    // ── 拼图：保持素材各自比例、边界紧贴，并自适应画面比例 ──
+    // 先把素材按「统一行高、同一行高度一致、宽度按各自比例、相邻边界紧贴」排好，
+    // 算出拼合内容的实际宽高比，再把画布比例自适应成这个比例（分辨率取偶数），
+    // 最后按比例缩放所有素材，使拼好的内容正好贴合画面，不留大片黑边。
+    // 行列只决定每行最多放几个、最多几行；不因素材数量强行改写。
+    // 所有片段同时显示：起点都对齐到 0，最长的素材留在主轨道（决定成片时长），
+    // 其余依次放到主轨道上方的各层。可撤销。
+    // 顺序：有选中片段时只排选中的（按时间线先后），否则排全部
+    function applyCollage(rows, cols) {
+        if (!editing || clips.length === 0) return
+        const picked = selection.length > 0 ? selection.slice().sort(function(a, b) { return a - b }) : []
+        const order = []
+        for (let i = 0; i < clips.length; ++i)
+            if (picked.length === 0 || picked.indexOf(i) >= 0) order.push(i)
+        const n = order.length
+        if (n === 0) return
+        if (n > 7) { showNotice("拼图最多支持 7 个素材，请先删除多余的片段"); return }
+        // 每行最多放 cols 个；行数按素材数量，最多不超过所选行数之外太多
+        rows = Math.max(1, Math.ceil(n / cols))
+        // 成片时长 = 主轨道的长度，上层轨道的片段只能显示在主轨道的时间范围内。
+        // 把最长的素材排在最前面（留在主轨道），成片时长以它为准
+        let longestIdx = 0
+        for (let k = 1; k < n; ++k)
+            if (displayDur(clips[order[k]]) > displayDur(clips[order[longestIdx]])) longestIdx = k
+        if (longestIdx > 0) {
+            const first = order[0]
+            order[0] = order[longestIdx]
+            order[longestIdx] = first
+        }
+        // 每个素材在画面方向上的宽高比（旋转 90° / 270° 时宽高互换）
+        const ratio = []
+        for (let k = 0; k < n; ++k) {
+            const c = clips[order[k]]
+            let sw = c.width > 0 ? c.width : 1280, sh = c.height > 0 ? c.height : 720
+            const rot = ((Math.round(c.rotation || 0) % 360) + 360) % 360
+            if (rot === 90 || rot === 270) { const t = sw; sw = sh; sh = t }
+            ratio.push(sw / Math.max(1, sh))
+        }
+        // 每行素材数
+        const rowCounts = []
+        for (let k = 0; k < n; k += cols) rowCounts.push(Math.min(cols, n - k))
+        // 以统一行高 h 排：每行总宽 = h × 该行素材宽高比之和；拼合内容高度 = h × 行数
+        // → 拼合内容的宽高比 = maxRowSum / rowCounts.length，与具体 h 无关
+        let maxRowSum = 0
+        for (let r = 0; r < rowCounts.length; ++r) {
+            let sum = 0
+            for (let c = 0; c < rowCounts[r]; ++c) sum += ratio[r * cols + c]
+            maxRowSum = Math.max(maxRowSum, sum)
+        }
+        const contentRatio = maxRowSum / rowCounts.length
+        // 自适应画布比例：取最大边不超过 2560、短边不超过 1920 的偶数分辨率，
+        // 使画面比例 = 拼合内容比例（允许导出视频要求的偶数宽高）
+        let CW, CH
+        if (contentRatio >= 1) {
+            CW = Math.round(2560 / 2) * 2
+            CH = Math.round(CW / contentRatio / 2) * 2
+        } else {
+            CH = Math.round(2560 / 2) * 2
+            CW = Math.round(CH * contentRatio / 2) * 2
+        }
+        // 控制短边不要过大（≤1920），按比例同步缩小
+        const shortSide = Math.min(CW, CH), longSide = Math.max(CW, CH)
+        if (shortSide > 1920) {
+            const k = 1920 / shortSide
+            CW = Math.round(CW * k / 2) * 2
+            CH = Math.round(CH * k / 2) * 2
+        }
+        const W = Math.max(2, CW), H = Math.max(2, CH)
+        // 画布尺寸变化后，预览与导出同步按自适应比例走
+        exportSize = W + "x" + H
+        // 拼合内容正好贴合画布：统一行高 = 画布高 / 行数；最宽一行宽度 = 画布宽
+        const rowH = H / rowCounts.length
+        let top = 0
+        const rowTop = []
+        for (let r = 0; r < rowCounts.length; ++r) { rowTop.push(top); top += rowH }
+        const longest = displayDur(clips[order[0]])
+        const before = _snap()
+        for (let k = 0; k < n; ++k) {
+            const i = order[k]
+            const c = clips[i]
+            const r = Math.floor(k / cols), inRow = k - r * cols
+            // 这一行各素材的宽度与横向起点（同行素材左右紧贴，整体横向居中）
+            let rowW = 0
+            for (let q = 0; q < rowCounts[r]; ++q) rowW += rowH * ratio[r * cols + q]
+            let left = (W - rowW) / 2
+            for (let q = 0; q < inRow; ++q) left += rowH * ratio[r * cols + q]
+            const w = rowH * ratio[k], h = rowH
+            const cx = left + w / 2 - W / 2, cy = rowTop[r] + h / 2 - H / 2
+            // 素材等比适配到画布的尺寸；按目标尺寸反推 scale
+            const fitW = Math.min(W, H * ratio[k]), fitH = fitW / ratio[k]
+            const scale = h / fitH
+            const patch = { scale: scale, posX: cx / W, posY: cy / H,
+                            cropL: 0, cropT: 0, cropR: 0, cropB: 0,
+                            start: 0, track: k === 0 ? 0 : k }
+            // 每个片段都显示到成片结束：图片直接改显示时长；视频最多到源文件结尾
+            if (displayDur(c) < longest) {
+                if (c.isVideo) {
+                    const speed = c.speed || 1
+                    const maxOut = Math.min(c.srcDuration || Infinity, c.tin + longest * speed)
+                    if (maxOut > c.tout) patch.tout = maxOut
+                } else patch.tout = longest
+            }
+            _setClip(i, patch)
+        }
+        _commit(before)
+        pause()
+        playhead = 0
+        showNotice("已自适应 " + W + "×" + H + " 拼好，可直接导出")
+    }
     function splitAtPlayhead() {
         if (!editing) return
         // 先看选中的片段里有没有包含播放位置的；都没有时（或没有选中）分割播放位置所在的片段
@@ -1063,8 +1173,9 @@ Item {
         _nextSeq = Math.max(maxSeq + 1, d.nextSeq || 1)
         fps = d.fps === 24 || d.fps === 60 ? d.fps : 30
         draftName = d.draftName || ""
-        exportSize = ["auto", "1280x720", "1920x1080", "1080x1920", "720x720", "1440x1080", "1920x818",
-                      "1920x960", "1920x1038", "1080x1440", "1080x2340", "1080x1080", "1080x2160"].indexOf(d.exportSize) >= 0 ? d.exportSize : "auto"
+        // 拼图自适应比例会写出任意偶数分辨率（如 2440x461），不再局限于预设列表
+        exportSize = (String(d.exportSize || "") === "auto" || /^[1-9]\d*[02468]x[1-9]\d*[02468]$/.test(String(d.exportSize || "")))
+                     ? String(d.exportSize) : "auto"
         exportBg = d.exportBg === "white" ? "white" : "black"
         imageDuration = d.imageDuration > 0 ? d.imageDuration : 3
         // 时间线缩放属于查看方式，不从草稿恢复：始终用默认值（pxPerSec 的初始值），

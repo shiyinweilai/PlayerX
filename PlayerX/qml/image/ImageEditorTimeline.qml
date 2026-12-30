@@ -22,6 +22,7 @@
 // 右侧时间线缩放组隐藏——两个视图只有时间与空间的差异，按钮也合用一套。
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 import PlayerX.ImageTools 1.0
 import "ImageEd.js" as Ed
 
@@ -145,6 +146,11 @@ Item {
         { t: "1:1", v: "1080x1080", r: 1.0 },
         { t: "1:2", v: "1080x2160", r: 0.5 }
     ]
+    // 拼图宫格选项：rows 为行数、cols 为列数，label 为显示文字（行 × 列）
+    readonly property var collageOptions: [
+        { rows: 1, cols: 2, label: "1×2" }, { rows: 1, cols: 3, label: "1×3" }, { rows: 1, cols: 4, label: "1×4" },
+        { rows: 2, cols: 2, label: "2×2" }, { rows: 2, cols: 3, label: "2×3" }, { rows: 3, cols: 3, label: "3×3" }
+    ]
     // 面板坐标（相对工作区）是否落在时间线内
     function containsEd(x, y) {
         const p = ed.mapFromItem(tl, 0, 0)
@@ -250,6 +256,16 @@ Item {
                     tip: "画布比例（决定导出画面的宽高比）"
                     checked: ratioMenu.opened
                     onClicked: ratioMenu.opened ? ratioMenu.close() : ratioMenu.open()
+                }
+                // 拼图：把时间线上的素材按宫格紧贴排满画面（按当前比例），可直接导出
+                ImageEdButton {
+                    id: btnCollage
+                    objectName: "btnCollage"
+                    icon: "grid"; text: "拼图"
+                    tip: "把时间线上的素材按宫格排满画面（按当前画布比例）"
+                    checked: collageMenu.opened
+                    enabled: ed.editing && ed.clips.length > 0
+                    onClicked: collageMenu.opened ? collageMenu.close() : collageMenu.open()
                 }
                 Item { width: 6; height: 1 }
                 ImageEdButton { icon: "split"; text: "分割"; tip: "在播放位置处把片段切成两段（Ctrl+B）"
@@ -698,6 +714,65 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: { ed.exportSize = row.modelData.v; ratioMenu.close() }
+                    }
+                }
+            }
+        }
+    }
+
+    // 拼图宫格菜单：从工具栏「拼图」按钮下方弹出，点外面或 Esc 关闭
+    Popup {
+        id: collageMenu
+        objectName: "tlCollageMenu"
+        x: Ed.clamp(btnCollage.mapToItem(tl, 0, 0).x - 6, 0, Math.max(0, tl.width - width))
+        y: btnCollage.mapToItem(tl, 0, 0).y + btnCollage.height + 6
+        padding: 10
+        modal: false; dim: false
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 110 } }
+        exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }
+        background: Rectangle { color: "#e8202027"; border.color: "#3a3a44"; border.width: 1; radius: 6 }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Text { Layout.leftMargin: 2
+                text: "按宫格摆放素材 · 当前比例 " + (ed.exportSize === "auto" ? "跟随素材" : ed.exportSize)
+                color: "#8a8f98"; font.pixelSize: 10 }
+            GridLayout {
+                Layout.alignment: Qt.AlignHCenter
+                columns: 3; columnSpacing: 4; rowSpacing: 4
+                Repeater {
+                    model: tl.collageOptions
+                    delegate: Rectangle {
+                        id: collageCell
+                        required property var modelData
+                        readonly property int rows: modelData.rows
+                        readonly property int cols: modelData.cols
+                        Layout.preferredWidth: 72; Layout.preferredHeight: 48
+                        radius: 4
+                        color: collageMa.containsMouse ? "#2a2e36" : "transparent"
+                        border.color: collageMa.containsMouse ? "#5b8def" : "#3a3a44"
+                        Grid {
+                            anchors.centerIn: parent; anchors.verticalCenterOffset: -4
+                            columns: collageCell.cols; spacing: 2
+                            Repeater {
+                                model: collageCell.rows * collageCell.cols
+                                // 小方块按行列数自适应，整组始终约 50 × 26
+                                Rectangle {
+                                    width: (52 - (collageCell.cols - 1) * 2) / collageCell.cols
+                                    height: (26 - (collageCell.rows - 1) * 2) / collageCell.rows
+                                    radius: 1; color: "#c8c8d2" }
+                            }
+                        }
+                        Text {
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 2
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: collageCell.modelData.label; color: "#c8c8d2"; font.pixelSize: 10
+                        }
+                        MouseArea {
+                            id: collageMa; anchors.fill: parent; hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { ed.applyCollage(collageCell.rows, collageCell.cols); collageMenu.close() }
+                        }
                     }
                 }
             }

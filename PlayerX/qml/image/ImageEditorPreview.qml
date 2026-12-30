@@ -351,40 +351,13 @@ Item {
             color: ed.analysisView ? Ed.cText : Ed.cDim
             font.pixelSize: 12
             elide: Text.ElideMiddle
-            width: Math.max(60, parent.width - 250)
+            width: Math.max(60, parent.width - 120)
         }
         Row {
             anchors.right: parent.right; anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter; spacing: 6
-            // 预览方式切换
-            Rectangle {
-                width: 150; height: 24; radius: 4; color: Ed.cPanel2
-                border.color: Ed.cLine2
-                Rectangle {
-                    width: 73; height: 20; radius: 3
-                    anchors.verticalCenter: parent.verticalCenter
-                    x: ed.analysisView ? 75 : 2
-                    color: ed.analysisView ? Ed.cCard : Ed.cActive
-                    Behavior on x { NumberAnimation { duration: 120 } }
-                }
-                Text {
-                    width: 73; height: parent.height
-                    x: 2; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                    text: "时间线"; font.pixelSize: 11
-                    color: !ed.analysisView ? "#ffffff" : Ed.cDim
-                }
-                Text {
-                    width: 73; height: parent.height
-                    x: 75; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                    text: "空间视图"; font.pixelSize: 11
-                    color: ed.analysisView ? "#111114" : Ed.cDim
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: (m) => ed.analysisView = m.x > 75
-                }
-            }
+            // 「空间视图」的入口已隐藏：拼图改由时间线工具栏的「拼图」按钮完成，
+            // 剪辑页只保留时间线预览（空间视图的代码保留，需要时可恢复入口）
             // 右侧面板被收起时，在这里重新展开
             ImageEdButton {
                 objectName: "btnShowInspector"
