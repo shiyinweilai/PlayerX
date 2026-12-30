@@ -69,9 +69,8 @@ Dialog {
     }
 
     background: Rectangle {
-        color: "#1e1e22"
-        border.color: dlg._phase === "error" ? "#8a4a4a"
-                    : dlg._phase === "success" ? "#3a7a4d" : "#3a3a44"
+        color: "#17171a"
+        border.color: "#3a3a42"
         border.width: 1
         radius: 8
         Rectangle {
@@ -89,17 +88,14 @@ Dialog {
             width: 26; height: 26; radius: 13
             anchors.left: parent.left; anchors.leftMargin: 18
             anchors.verticalCenter: parent.verticalCenter
-            color: dlg._phase === "success" ? "#2a6b45"
-                 : dlg._phase === "error"   ? "#7a3030" : "#2a4a78"
-            border.color: dlg._phase === "success" ? "#4fbf83"
-                        : dlg._phase === "error"   ? "#cf7070" : "#5a9de0"
+            color: "#1e1e22"
+            border.color: "#3a3a42"
             border.width: 1
             Text {
                 anchors.centerIn: parent
                 text: dlg._phase === "success" ? "✓"
                     : dlg._phase === "error"   ? "✕" : "↻"
-                color: dlg._phase === "success" ? "#d8ffe8"
-                     : dlg._phase === "error"   ? "#ffdcdc" : "#d8e8ff"
+                color: "#f3f3f5"
                 font.pixelSize: 15; font.bold: true
             }
             BusyIndicator {
@@ -115,14 +111,13 @@ Dialog {
             text: dlg._phase === "success" ? qsTr("导出完成")
                 : dlg._phase === "error"   ? qsTr("导出失败")
                 : qsTr("正在导出对比视频")
-            color: dlg._phase === "success" ? "#7ce495"
-                 : dlg._phase === "error"   ? "#f08a8a" : "#8fc4f7"
+            color: "#f3f3f5"
             font.pixelSize: 17; font.bold: true
         }
         Rectangle {
             anchors.left: parent.left; anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: 1; color: "#2a2a32"
+            height: 1; color: "#27272d"
         }
     }
 
@@ -155,7 +150,7 @@ Dialog {
                         width: exportProgress.visualPosition * parent.width
                         height: parent.height
                         radius: 4
-                        color: "#4fc3f7"
+                        color: "#f3f3f5"
                         Behavior on width { NumberAnimation { duration: 180 } }
                     }
                 }
@@ -171,7 +166,7 @@ Dialog {
                 Item { Layout.fillWidth: true }
                 Text {
                     text: qsTr("进度 %1%").arg(Math.round(CompareExport.progress * 100))
-                    color: "#8ad4ff"; font.pixelSize: 12
+                    color: "#f3f3f5"; font.pixelSize: 12
                 }
             }
         }
@@ -188,7 +183,7 @@ Dialog {
             Layout.fillWidth: true
             visible: dlg._phase === "success"
             text: dlg._filePath
-            color: "#8ad4ff"; font.pixelSize: 12
+            color: "#f3f3f5"; font.pixelSize: 12
             font.family: "Menlo, Monaco, Courier New, monospace"
             wrapMode: Text.WrapAnywhere; lineHeight: 1.3
         }
@@ -204,7 +199,7 @@ Dialog {
             Layout.fillWidth: true
             visible: dlg._phase === "error"
             text: dlg._errorText
-            color: "#f0a0a0"; font.pixelSize: 12
+            color: "#f3f3f5"; font.pixelSize: 12
             wrapMode: Text.WrapAnywhere; lineHeight: 1.3
         }
     }
@@ -214,7 +209,7 @@ Dialog {
         Rectangle {
             anchors.left: parent.left; anchors.right: parent.right
             anchors.top: parent.top
-            height: 1; color: "#2a2a32"
+            height: 1; color: "#27272d"
         }
         RowLayout {
             anchors.fill: parent
@@ -239,7 +234,7 @@ Dialog {
                 implicitWidth: 144; implicitHeight: 30
                 visible: dlg._phase === "success"
                 text: qsTr("打开所在文件夹")
-                textColor: "#4fc3f7"
+                textColor: "#f3f3f5"
                 onClicked: {
                     if (dlg._filePath.length > 0)
                         Fs.revealInFileManager(dlg._filePath)

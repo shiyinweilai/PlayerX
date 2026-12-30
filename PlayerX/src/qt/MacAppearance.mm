@@ -29,8 +29,10 @@ static void* g_tbCtx = nullptr;
 static void (*g_tbExportFn)(void*) = nullptr;
 static void (*g_tbPanelFn)(void*) = nullptr;
 static void (*g_tbImmersiveFn)(void*) = nullptr;
-// 剪辑界面是否显示（导出按钮随之显示 / 隐藏）
+// 导出按钮是否显示（图片剪辑 / 播放对比界面显示）
 static BOOL g_editorShown = NO;
+// 当前是否处于播放对比导出上下文（播放对比只显示「导出」，不显示两个剪辑图标）
+static BOOL g_compareExportOnly = NO;
 // 导出是否可用（时间线上有片段）；不可用时按钮变淡且不响应点击
 static BOOL g_exportEnabled = YES;
 static const CGFloat kTbBtnH = 22.0;
@@ -204,18 +206,23 @@ void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
 // shown：是否在剪辑界面；exportEnabled：时间线上是否有片段；
 // panelCollapsed：右侧属性面板是否收起；immersive：是否沉浸模式
 void updateTitleBarEditorButtons(bool shown, bool exportEnabled,
-                                 bool panelCollapsed, bool immersive) {
+                                 bool panelCollapsed, bool immersive, bool compareExportOnly) {
     BOOL sh = shown ? YES : NO;
     BOOL en = exportEnabled ? YES : NO;
     BOOL pc = panelCollapsed ? YES : NO;
     BOOL im = immersive ? YES : NO;
+    BOOL co = compareExportOnly ? YES : NO;
     if (sh == g_editorShown && en == g_exportEnabled
-            && pc == g_panelCollapsed && im == g_immersive) return;
+            && pc == g_panelCollapsed && im == g_immersive
+            && co == g_compareExportOnly) return;
     g_editorShown = sh;
     g_exportEnabled = en;
     g_panelCollapsed = pc;
     g_immersive = im;
+    g_compareExportOnly = co;
     g_exportContainer.hidden = !sh;
+    g_panelBtn.hidden = co;
+    g_immersiveBtn.hidden = co;
     [g_exportBtn setNeedsDisplay:YES];
     [g_panelBtn setNeedsDisplay:YES];
     [g_immersiveBtn setNeedsDisplay:YES];

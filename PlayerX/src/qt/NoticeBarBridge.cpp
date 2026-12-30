@@ -6,7 +6,7 @@
 void setTitleBarNoticeVisible(bool visible);
 // 由 MacAppearance.mm 提供：同步剪辑界面「导出」按钮的显示与可用状态。
 void updateTitleBarEditorButtons(bool shown, bool exportEnabled,
-                                 bool panelCollapsed, bool immersive);
+                                 bool panelCollapsed, bool immersive, bool compareExportOnly);
 #endif
 
 void NoticeBarBridge::setVisible(bool v) {
@@ -19,11 +19,11 @@ void NoticeBarBridge::setVisible(bool v) {
 }
 
 void NoticeBarBridge::setEditorButtons(bool shown, bool exportEnabled,
-                                       bool panelCollapsed, bool immersive) {
+                                       bool panelCollapsed, bool immersive, bool compareExportOnly) {
 #if defined(Q_OS_MACOS)
-    updateTitleBarEditorButtons(shown, exportEnabled, panelCollapsed, immersive);
+    updateTitleBarEditorButtons(shown, exportEnabled, panelCollapsed, immersive, compareExportOnly);
 #else
-    // Windows / Linux：系统标题栏没有这些原生按钮，剪辑页顶栏自己显示，空操作。
-    (void)shown; (void)exportEnabled; (void)panelCollapsed; (void)immersive;
+    // Windows / Linux：系统标题栏没有这些原生按钮，由自绘标题栏实现。
+    (void)shown; (void)exportEnabled; (void)panelCollapsed; (void)immersive; (void)compareExportOnly;
 #endif
 }

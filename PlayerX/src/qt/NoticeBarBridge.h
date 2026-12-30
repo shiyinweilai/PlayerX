@@ -21,5 +21,6 @@ public:
     // macOS：转发给原生标题栏按钮。其它平台没有这个原生按钮，空操作
     //（剪辑页顶栏自己显示返回 / 导出按钮）。
     Q_INVOKABLE void setEditorButtons(bool shown, bool exportEnabled,
-                                      bool panelCollapsed = false, bool immersive = false);
+                                      bool panelCollapsed = false, bool immersive = false,
+                                      bool compareExportOnly = false);
 };

@@ -104,12 +104,16 @@ MenuBar {
                 z: 10
                 spacing: 4
 
+                Row {
+                    visible: appMenuBar.root && appMenuBar.root._editorShown
+                    spacing: 4
+                    height: parent.height
+
                 // ─── 剪辑模块右侧栏图标按钮（与 macOS 原生标题栏同款同序）──
                 // 左到右：面板开关（方框+竖线）、沉浸切换（四角括号）、导出（白底最右）
-                // 只在剪辑页显示；其他模块完全不受影响
+                // 只在剪辑页显示；播放对比只显示导出按钮，其他模块完全不受影响
                 Item {
-                    visible: appMenuBar.root && appMenuBar.root._editorShown
-                    width: visible ? 26 : 0; height: parent.height
+                    width: 26; height: parent.height
                     Rectangle {
                         anchors.centerIn: parent
                         width: 14; height: 14; radius: 2.2
@@ -129,8 +133,7 @@ MenuBar {
                     }
                 }
                 Item {
-                    visible: appMenuBar.root && appMenuBar.root._editorShown
-                    width: visible ? 26 : 0; height: parent.height
+                    width: 26; height: parent.height
                     readonly property bool im: appMenuBar.root && appMenuBar.root._editorImmersive
                     Rectangle {
                         visible: !parent.im
@@ -168,14 +171,16 @@ MenuBar {
                     }
                 }
 
+                }
+
                 // ─── 导出按钮（三个剪辑按钮中最右，紧邻窗口控制键）──
             // 只在剪辑页显示；与 macOS 系统标题栏的导出按钮、剪辑页的导出入口共用
             // editorView.requestExport()。时间线上没有片段时置灰不可点。
             // 点击不再向下传递，避免触发外层标题栏的拖动 / 双击最大化。
             Rectangle {
                 id: capExportBtn
-                visible: appMenuBar.root && appMenuBar.root._editorShown
-                readonly property bool exportEnabled: appMenuBar.root ? appMenuBar.root._editorExportEnabled : false
+                visible: appMenuBar.root && appMenuBar.root._titleBarExportShown
+                readonly property bool exportEnabled: appMenuBar.root ? appMenuBar.root._titleBarExportEnabled : false
                 width: 46; height: 22
                 anchors.verticalCenter: parent.verticalCenter
                 radius: 4
@@ -187,8 +192,7 @@ MenuBar {
                     enabled: capExportBtn.exportEnabled
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        if (appMenuBar.root && appMenuBar.root._editorExportEnabled)
-                            appMenuBar.root.imageViewComp.editorView.requestExport()
+                        if (appMenuBar.root) appMenuBar.root._onTitleBarEditorExport()
                     }
                 }
                 Text {

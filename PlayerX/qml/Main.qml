@@ -146,29 +146,33 @@ ApplicationWindow {
     }
 
     // 标题栏公告（macOS 原生 overlay）显隐：仅播放对比 tab 可见。
-    // 非 mac 平台 NoticeBar 为空操作桥，调用无副作用。
-    // 同时同步标题栏「导出」按钮：只在图片剪辑界面显示，
-    // 是否可用跟随时间线上有没有片段。
+    // 同时同步标题栏右上角「导出」按钮：媒体剪辑、播放对比两个界面都显示，
+    // 其余界面不显示。两模块共用同一个白底导出胶囊，点击按当前模块分流。
     readonly property bool _editorShown: root.currentTab === "image"
-    readonly property bool _editorExportEnabled: _editorShown && imageViewComp.editorView.editing
-                                                  && imageViewComp.editorView.clips.length > 0
+    readonly property bool _compareExportShown: root.currentTab === "play"
+    readonly property bool _titleBarExportShown: _editorShown || _compareExportShown
+    readonly property bool _titleBarExportEnabled: _editorShown
+        ? (imageViewComp.editorView.editing && imageViewComp.editorView.clips.length > 0)
+        : (_compareExportShown && Engine.fileCount > 0)
     // 剪辑页右侧属性面板 / 沉浸模式状态：同步到标题栏图标按钮
     readonly property bool _editorPanelCollapsed: _editorShown && imageViewComp.editorView.inspectorHidden
     readonly property bool _editorImmersive: _editorShown && imageViewComp.editorView.immersive
-    on_EditorShownChanged: root.syncNoticeBar()
-    on_EditorExportEnabledChanged: root.syncNoticeBar()
+    on_TitleBarExportShownChanged: root.syncNoticeBar()
+    on_TitleBarExportEnabledChanged: root.syncNoticeBar()
     on_EditorPanelCollapsedChanged: root.syncNoticeBar()
     on_EditorImmersiveChanged: root.syncNoticeBar()
     function syncNoticeBar() {
         if (typeof NoticeBar === "undefined" || !NoticeBar) return
         NoticeBar.setVisible(root.currentTab === "play")
-        NoticeBar.setEditorButtons(root._editorShown, root._editorExportEnabled,
-                                   root._editorPanelCollapsed, root._editorImmersive)
+        NoticeBar.setEditorButtons(root._titleBarExportShown, root._titleBarExportEnabled,
+                                   root._editorPanelCollapsed, root._editorImmersive,
+                                   root._compareExportShown)
     }
 
-    // macOS 标题栏「导出」按钮：触发图片剪辑界面的导出（与 Windows 自绘标题栏的导出按钮同一个入口）
+    // 标题栏「导出」按钮：按当前模块分流，媒体剪辑走导出弹窗，播放对比走原导出设置弹窗
     function _onTitleBarEditorExport() {
-        if (!root._editorExportEnabled) return
+        if (!root._titleBarExportEnabled) return
+        if (root._compareExportShown) { root.openCompareExportPanel(); return }
         imageViewComp.editorView.requestExport()
     }
     // 标题栏「展开/收起面板」按钮：切换剪辑页右侧属性面板（原预览区标题栏按钮的功能）

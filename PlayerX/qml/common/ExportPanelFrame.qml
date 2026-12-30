@@ -46,8 +46,8 @@ Dialog {
     }
 
     background: Rectangle {
-        color: "#1e1e22"
-        border.color: "#3a3a44"
+        color: "#17171a"
+        border.color: "#3a3a42"
         border.width: 1
         radius: 8
         Rectangle {
@@ -70,15 +70,15 @@ Dialog {
             width: 26; height: 24; radius: 4
             anchors.right: parent.right; anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
-            color: closeMa.containsMouse ? "#3a3a3d" : "#252528"
-            border.color: "#3a3a44"; border.width: 1
+            color: closeMa.containsMouse ? "#26262c" : "#1e1e22"
+            border.color: "#3a3a42"; border.width: 1
             Text { anchors.centerIn: parent; text: "×"; color: "#cccccc"; font.pixelSize: 15 }
             MouseArea { id: closeMa; anchors.fill: parent; hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor; onClicked: frame.closeRequested() }
         }
         Rectangle {
             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-            height: 1; color: "#33ffffff"
+            height: 1; color: "#27272d"
         }
     }
 
