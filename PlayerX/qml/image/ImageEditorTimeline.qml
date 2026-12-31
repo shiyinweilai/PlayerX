@@ -97,6 +97,8 @@ Item {
     // 正在拖动排序的片段 { index, t, target, snapT, track }。track 为它拖动后所在的轨道：
     // 0 = 主轨道（按 target 插到其它片段之间），不为 0 = 主轨道之外的第几层（起点为 t）
     property var moving: null
+    // 片段拖动中、指针停在边缘自动滚动时，用它按新的滚动位置重算落点（拖动结束置空）
+    property var clipDragRefresh: null
     // 从素材库拖入时的落点：insertT 为落点时间（秒），dropLane 为片段将放在的轨道
     //（dropNone = 不在时间线上，0 = 主轨道，大于 0 / 小于 0 = 上方 / 下方第几层）
     property real insertT: -1
@@ -663,8 +665,9 @@ Item {
         onTriggered: {
             if (dir === 0) { stop(); return }
             flick.contentX = Ed.clamp(flick.contentX + dir * 14, 0, flick.contentWidth - flick.width)
-            // 指针不动、内容在滚动：选区要跟着刷新
-            trackMa.updateMarquee(trackMa.lastX + flick.contentX, trackMa.lastY)
+            // 指针不动、内容在滚动：拖动中的片段 / 选区要跟着刷新
+            if (tl.clipDragRefresh) tl.clipDragRefresh()
+            else trackMa.updateMarquee(trackMa.lastX + flick.contentX, trackMa.lastY)
         }
     }
     // 画布比例菜单：从工具栏「比例」按钮下方弹出，点外面或 Esc 关闭
@@ -851,6 +854,7 @@ Item {
             }
         }
     }
+    function flickContentX() { return flick.contentX }
     function snapDrop(x) {
         return ed.snapTime(Math.max(0, (x - tl.originX + flick.contentX) / ed.pxPerSec))
     }
@@ -1011,15 +1015,12 @@ Item {
             readonly property bool isMoving: tl.moving !== null && tl.moving.index === clipItem.index
             // 所在轨道：拖动时用拖动后所在的轨道，平时用片段自己的轨道（0 = 主轨道）
             readonly property int track: clipItem.isMoving ? (tl.moving.track || 0) : (clipItem.c.track || 0)
-            // 拖动中：若移动片段撞到别的片段，实时把被撞片段右推，显示"一个坑一个对象"的让位效果
-            readonly property real previewShift: {
-                if (!clipItem.isMoving) return 0
-                const mv = tl.moving
-                const patches = ed.collisionShiftOf(mv.index, mv.track, mv.t)
-                return patches[clipItem.index] || 0
-            }
             readonly property bool onLane: track !== 0
-            x: tl.originX + (clipItem.isMoving ? tl.moving.t : ed.displayStart(clipItem.index) + clipItem.previewShift) * ed.pxPerSec
+            // 拖动插入时被迫右推的同轨片段：实时预览它们将移动到的位置
+            readonly property var pushedStart: (tl.moving !== null && tl.moving.shifts !== undefined && !clipItem.isMoving)
+                                               ? tl.moving.shifts[clipItem.index] : undefined
+            x: tl.originX + (clipItem.isMoving ? tl.moving.t
+                             : (clipItem.pushedStart !== undefined ? clipItem.pushedStart : ed.displayStart(clipItem.index))) * ed.pxPerSec
             y: onLane ? tl.laneY(track) : tl.trackY
             width: Math.max(5, ed.displayDur(clipItem.c) * ed.pxPerSec)
             height: onLane ? tl.laneClipH : tl.trackH
@@ -1146,22 +1147,36 @@ Item {
                         before = ed._snap()
                         ed.pause()
                     }
-                    // 所有轨道行为完全一致：起点 = 按下时起点 + 鼠标水平位移，
-                    // 磁吸统一走 _dragPos；纵向只决定落在哪一行（轨道），不改变移动规则。
-                    // 若目标轨道已有片段，就让撞到的片段向右让位，而不是把移动片弹走。
-                    let lane = tl.dropLaneAt(p.y + flick.y)
+                    bodyMa._lastVx = p.x - flick.contentX
+                    bodyMa._lastPy = p.y
+                    bodyMa._updateMoving(p.x, p.y)
+                    tl.clipDragRefresh = bodyMa._refresh
+                    edgeAutoScroll.onDrag(bodyMa._lastVx)
+                }
+                // 所有轨道行为一致：起点 = 按下时起点 + 鼠标水平位移，磁吸与落点规则统一走 ed._dragPos；
+                // 纵向只决定落在哪一行（轨道）。其他片段不动，落在片段上时吸到插入点，放不下才右推刚好够的距离。
+                property real _lastVx: 0
+                property real _lastPy: 0
+                function _updateMoving(px, py) {
+                    let lane = tl.dropLaneAt(py + flick.y)
                     if (lane === tl.dropNone) lane = trackOf(clipItem.c)
-                    const start = pressStart + dx / ed.pxPerSec
-                    const pos = ed._dragPos(clipItem.index, start)
+                    const start = pressStart + (px - pressX) / ed.pxPerSec
+                    const pos = ed._dragPos(clipItem.index, start, lane)
                     tl.moving = { index: clipItem.index, t: pos.t, target: pos.target,
-                                  snapT: pos.snapT, track: lane }
+                                  snapT: pos.snapT, track: lane, shifts: pos.shifts }
+                }
+                // 指针停在边缘、时间线自动滚动时，按新的滚动位置重算落点
+                function _refresh() {
+                    if (!pressed || !moved) return
+                    bodyMa._updateMoving(bodyMa._lastVx + flick.contentX, bodyMa._lastPy)
                 }
                 onReleased: {
                     if (moved && tl.moving !== null) {
                         const mv = tl.moving
                         tl.moving = null
                         // 所有轨道统一：写回起点与落点行，播放位置跟随片段新起点
-                        const at = ed.dropClip(mv.index, mv.track, mv.t, before)
+                        edgeAutoScroll.stop(); tl.clipDragRefresh = null
+                        const at = ed.dropClip(mv.index, mv.track, mv.t, before, mv.shifts)
                         ed.focusClip(at)
                     } else if (plainClick) {
                         // 单击（没有拖动）：暂停播放，播放位置对齐到片段的左端，预览同步切换到它
@@ -1169,7 +1184,7 @@ Item {
                     }
                     before = null
                 }
-                onCanceled: { tl.moving = null; before = null }
+                onCanceled: { tl.moving = null; before = null; edgeAutoScroll.stop(); tl.clipDragRefresh = null }
             }
             // 左端：裁剪开头（图片为缩短时长，右端位置不变）。只在片段选中时显示和响应
             Rectangle {
@@ -1191,16 +1206,17 @@ Item {
                         const b = before.clips[clipItem.index]
                         const dt = (trimLMa.mapToItem(content, m.x, 0).x - anchorX) / ed.pxPerSec
                         const c = ed.clips[clipItem.index]
-                        const onLane = ed.isOverlay(b)
+                        // 所有轨道一致：左端裁剪时右端位置不变，起点随之移动；
+                        // 向左延长时最多延长到同轨道前一个片段的结束处，不会盖住别的片段
+                        const bs = b.start || 0
+                        const prevEnd = ed.prevEndOf(clipItem.index, bs)
                         if (c.isVideo) {
-                            const tin = Ed.clamp(b.tin + dt * (c.speed || 1), 0, c.tout - 0.05)
-                            // 上层轨道上的片段：左端后移多少，起点就跟着后移多少（右端位置不变），起点不早于 0
-                            const moved = onLane ? Math.min((tin - b.tin) / (c.speed || 1), b.start || 0) : 0
-                            ed._setClip(clipItem.index, { tin: tin, start: (b.start || 0) + moved })
+                            const sp = c.speed || 1
+                            const tin = Ed.clamp(b.tin + dt * sp, Math.max(0, b.tin + (prevEnd - bs) * sp), c.tout - 0.05)
+                            ed._setClip(clipItem.index, { tin: tin, start: bs + (tin - b.tin) / sp })
                         } else {
-                            const tout = Ed.clamp(b.tout - dt, 0.2, 600)
-                            const moved = onLane ? Math.min(b.tout - tout, b.start || 0) : 0
-                            ed._setClip(clipItem.index, { tout: tout, start: (b.start || 0) + moved })
+                            const tout = Ed.clamp(b.tout - dt, 0.2, Math.min(600, b.tout + bs - prevEnd))
+                            ed._setClip(clipItem.index, { tout: tout, start: bs + (b.tout - tout) })
                         }
                     }
                     onReleased: { if (before) { ed._commit(before); before = null } }
@@ -1226,8 +1242,11 @@ Item {
                         const dt = (trimRMa.mapToItem(content, m.x, 0).x - anchorX) / ed.pxPerSec
                         const c = ed.clips[clipItem.index]
                         const b = before.clips[clipItem.index]
-                        // 上层轨道上的片段最多延长到成片末尾
-                        const cap = ed.isOverlay(b) ? Math.max(0.2, ed.totalDuration() - (b.start || 0)) : Infinity
+                        // 上层轨道上的片段最多延长到成片末尾；所有轨道向右延长时最多到同轨道下一个片段的起点
+                        const bs = b.start || 0
+                        const nextCap = ed.nextStartOf(clipItem.index, bs + ed.displayDur(b)) - bs
+                        const cap = Math.min(ed.isOverlay(b) ? Math.max(0.2, ed.totalDuration() - bs) : Infinity,
+                                             Math.max(0.2, nextCap))
                         if (b.isVideo)
                             ed._setClip(clipItem.index, { tout: Ed.clamp(b.tout + dt * (b.speed || 1), b.tin + 0.05, Math.min(b.srcDuration || Infinity, b.tin + cap * (b.speed || 1))) })
                         else
