@@ -584,8 +584,8 @@ Item {
         if (push === undefined) {
             const dur = displayDur(c)
             const sn = snapPlacementStart(clips, index, t, s, dur)
-            const cur0 = clipStart(index)
-            const plan = planPlacement(clips, index, t, sn, dur, sn < cur0 ? -1 : (sn > cur0 ? 1 : 0))
+            const dir = t !== trackOf(c) ? 0 : (sn < clipStart(index) - 0.0005 ? -1 : (sn > clipStart(index) + 0.0005 ? 1 : 0))
+            const plan = planPlacement(clips, index, t, sn, dur, dir)
             s = plan.start
             push = plan.shifts
         }
@@ -1117,11 +1117,14 @@ Item {
     }
     // 拖动已有片段时的落点计算（时间线预览与松手提交共用，返回被拖片段起点和被推走的片段）
     function _dragPos(index, tRaw, targetTrack) {
-        const track = targetTrack !== undefined ? targetTrack : trackOf(clips[index])
+        const curTrack = trackOf(clips[index])
+        const track = targetTrack !== undefined ? targetTrack : curTrack
         const dur = displayDur(clips[index])
         const snapped = snapPlacementStart(clips, index, track, tRaw, dur)
-        const cur = clipStart(index)
-        const dir = snapped < cur - 0.0005 ? -1 : (snapped > cur + 0.0005 ? 1 : 0)
+        // 跨轨道拖动时原起点在另一条轨道上，方向没有意义：按落点中心判定插入点；
+        // 同轨道拖动保留方向前沿判定（向左看左边缘、向右看右边缘）
+        const dir = track !== curTrack ? 0
+                  : (snapped < clipStart(index) - 0.0005 ? -1 : (snapped > clipStart(index) + 0.0005 ? 1 : 0))
         const plan = planPlacement(clips, index, track, snapped, dur, dir)
         return { index: index, t: plan.start, target: index,
                  snapT: Math.abs(snapped - Math.max(0, tRaw)) > 0.0005 ? snapped : -1,
