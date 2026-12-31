@@ -257,6 +257,19 @@ Item {
                     checked: ratioMenu.opened
                     onClicked: ratioMenu.opened ? ratioMenu.close() : ratioMenu.open()
                 }
+                // 编辑：与右键菜单「编辑」一致，对当前选中片段（无选中时取播放位置处片段）做裁剪 / 旋转 / 翻转
+                ImageEdButton {
+                    id: btnEdit
+                    objectName: "btnEdit"
+                    icon: "edit"; text: "编辑"
+                    tip: "编辑所选片段（裁剪 / 旋转 / 翻转）"
+                    enabled: ed.editing && ed.clips.length > 0
+                    onClicked: {
+                        let idx = ed.selection.length > 0 ? ed.selection[0] : ed.clipIndexAt(ed.playhead)
+                        if (idx < 0) idx = 0
+                        ed.openClipEditor(idx)
+                    }
+                }
                 // 拼图：把时间线上的素材按宫格紧贴排满画面（按当前比例），可直接导出
                 ImageEdButton {
                     id: btnCollage
@@ -998,8 +1011,15 @@ Item {
             readonly property bool isMoving: tl.moving !== null && tl.moving.index === clipItem.index
             // 所在轨道：拖动时用拖动后所在的轨道，平时用片段自己的轨道（0 = 主轨道）
             readonly property int track: clipItem.isMoving ? (tl.moving.track || 0) : (clipItem.c.track || 0)
+            // 拖动中：若移动片段撞到别的片段，实时把被撞片段右推，显示"一个坑一个对象"的让位效果
+            readonly property real previewShift: {
+                if (!clipItem.isMoving) return 0
+                const mv = tl.moving
+                const patches = ed.collisionShiftOf(mv.index, mv.track, mv.t)
+                return patches[clipItem.index] || 0
+            }
             readonly property bool onLane: track !== 0
-            x: tl.originX + (clipItem.isMoving ? tl.moving.t : ed.displayStart(clipItem.index)) * ed.pxPerSec
+            x: tl.originX + (clipItem.isMoving ? tl.moving.t : ed.displayStart(clipItem.index) + clipItem.previewShift) * ed.pxPerSec
             y: onLane ? tl.laneY(track) : tl.trackY
             width: Math.max(5, ed.displayDur(clipItem.c) * ed.pxPerSec)
             height: onLane ? tl.laneClipH : tl.trackH
@@ -1128,6 +1148,7 @@ Item {
                     }
                     // 所有轨道行为完全一致：起点 = 按下时起点 + 鼠标水平位移，
                     // 磁吸统一走 _dragPos；纵向只决定落在哪一行（轨道），不改变移动规则。
+                    // 若目标轨道已有片段，就让撞到的片段向右让位，而不是把移动片弹走。
                     let lane = tl.dropLaneAt(p.y + flick.y)
                     if (lane === tl.dropNone) lane = trackOf(clipItem.c)
                     const start = pressStart + dx / ed.pxPerSec

@@ -208,6 +208,9 @@ Item {
         return t
     }
     // 片段在时间线上的起点：所有轨道都使用片段自己的 start
+    function clipStartOf(c) {
+        return c ? (c.start || 0) : 0
+    }
     function clipStart(index) {
         const c = clips[index]
         return c ? (c.start || 0) : 0
@@ -445,13 +448,41 @@ Item {
         const list = clips.slice()
         const sel = []
         let at = atTime >= 0 ? Math.max(0, atTime) : totalDuration()
+        let curTrack = track === undefined ? 0 : (track || 0)
         for (let i = 0; i < made.length; ++i) {
             const c = made[i]
-            c.start = snapTime(Math.max(0, at))
-            c.track = track === undefined ? 0 : (track || 0)
+            const dur = displayDur(c)
+            let st = curTrack === 0 ? snapTime(Math.max(0, at)) : snapOverlayStart(at, dur, -1)
+            // 与目标轨道已有片段冲突时，不新建轨道，而是把冲突片段依次右推（一个坑一个对象）
+            const shifts = {}
+            const ordered = []
+            for (let k = 0; k < list.length; ++k) {
+                if (trackOf(list[k]) !== curTrack) continue
+                const s = clipStartOf(list[k]), e = s + displayDur(list[k])
+                if (st < e - 0.0005 && s < st + dur - 0.0005)
+                    ordered.push({ idx: k, s: s, e: e })
+            }
+            ordered.sort(function(x, y) { return x.s - y.s })
+            let cursor = st + dur
+            for (let k = 0; k < ordered.length; ++k) {
+                const o = ordered[k]
+                if (o.s < cursor - 0.0005) {
+                    const ns = cursor
+                    shifts[o.idx] = ns
+                    cursor = ns + (o.e - o.s)
+                } else {
+                    cursor = o.e
+                }
+            }
+            for (const key in shifts) {
+                const idx = Number(key)
+                list[idx] = Object.assign({}, list[idx], { start: shifts[key] })
+            }
+            c.start = st
+            c.track = curTrack
             list.push(c)
             sel.push(list.length - 1)
-            at = c.start + displayDur(c)
+            at = c.start + dur
         }
         clips = list
         selection = sel
@@ -480,6 +511,52 @@ Item {
             if (start < s + displayDur(clips[i]) - 0.0005 && s < start + dur - 0.0005) return true
         }
         return false
+    }
+    function laneHasAnyClip(track) {
+        for (let i = 0; i < clips.length; ++i)
+            if (trackOf(clips[i]) === track) return true
+        return false
+    }
+    function freeEmptyTrack(track) {
+        const side = track > 0 ? 1 : -1
+        const max = timelinePanel.maxLanes
+        const startK = track === 0 ? 1 : Math.abs(track)
+        for (let k = startK; k <= max; ++k) {
+            const cand = side * k
+            if (!laneHasAnyClip(cand)) return cand
+        }
+        return side * max
+    }
+    function freeEmptyTrackIn(list, track) {
+        const side = track > 0 ? 1 : -1
+        const max = timelinePanel.maxLanes
+        const startK = track === 0 ? 1 : Math.abs(track)
+        for (let k = startK; k <= max; ++k) {
+            const cand = side * k
+            let used = false
+            for (let i = 0; i < list.length; ++i)
+                if (trackOf(list[i]) === cand) { used = true; break }
+            if (!used) return cand
+        }
+        return side * max
+    }
+    // 与 laneOccupied 相同，但检查指定列表（addClips 尚未写回 clips 时用）
+    function laneOccupiedIn(list, track, start, dur, exclude) {
+        for (let i = 0; i < list.length; ++i) {
+            if (i === exclude || trackOf(list[i]) !== track) continue
+            const s = clipStartOf(list[i], i)
+            if (start < s + displayDur(list[i]) - 0.0005 && s < start + dur - 0.0005) return true
+        }
+        return false
+    }
+    function freeTrackIn(list, track, start, dur, exclude) {
+        const side = track > 0 ? 1 : -1
+        const max = timelinePanel.maxLanes
+        for (let k = Math.max(1, Math.abs(track)); k <= max; ++k) {
+            const cand = side * k
+            if (!laneOccupiedIn(list, cand, start, dur, exclude)) return cand
+        }
+        return side * max
     }
     // 把一个片段放到第 track 层（大于 0 在主轨道上方，小于 0 在下方）时实际应放的层：
     // 这一层在该时间段内没有其它片段就用这一层；已经有的话改放同一侧更靠外的一层
@@ -513,16 +590,44 @@ Item {
         }
         return Math.max(0, out)
     }
-    // 把片段放到指定的轨道上：track 为 0 表示放回主轨道（按时间 start 插到主轨道的片段之间），
-    // 不为 0 表示主轨道之外的第几层（大于 0 在上方，小于 0 在下方）、起点为 start（秒），
-    // 该层这个位置已有片段时改放到新的一层。返回片段移动后的序号
+    // 计算"一个坑一个对象"的让位：移动 index 到 track/rawT（严格按指针落点，不把移动片弹走），
+    // 同轨道上所有与它重叠的片段，以及被推后撞到的后续片段，都依次向右推到不重叠。
+    // 返回 { [clipIndex]: newStart }，供拖动实时预览和释放提交共用。
+    function collisionShiftOf(index, track, rawT) {
+        const out = {}
+        const movingDur = displayDur(clips[index])
+        const movingStart = Math.max(0, rawT)
+        const ordered = []
+        for (let j = 0; j < clips.length; ++j) {
+            if (j === index || trackOf(clips[j]) !== track) continue
+            ordered.push({ idx: j, s: clipStart(j), e: clipStart(j) + displayDur(clips[j]) })
+        }
+        ordered.sort(function(a, b) { return a.s - b.s })
+        let cursor = movingStart + movingDur
+        for (let k = 0; k < ordered.length; ++k) {
+            const o = ordered[k]
+            if (o.s < cursor - 0.0005) {
+                const ns = cursor
+                if (Math.abs(ns - o.s) >= 0.0005) out[o.idx] = ns
+                cursor = ns + (o.e - o.s)
+            } else {
+                cursor = o.e
+            }
+        }
+        return out
+    }
+    // 把片段放到指定的轨道上：拖动片段按指针落点插入，被撞的同轨道片段向右让位。
     function dropClip(index, track, start, before) {
         const c = clips[index]
         if (!c) return index
-        const s = snapOverlayStart(start, displayDur(c), index)
+        const s = Math.max(0, start)
         const t = track === undefined ? trackOf(c) : (track || 0)
-        if (t === trackOf(c) && Math.abs(s - (c.start || 0)) < 0.0005) { _afterChange(); return index }
+        const shifts = collisionShiftOf(index, t, s)
+        let changed = (t !== trackOf(c)) || Math.abs(s - (c.start || 0)) >= 0.0005
+        for (const k in shifts) if (Math.abs(shifts[k] - (clips[k].start || 0)) >= 0.0005) changed = true
+        if (!changed) { _afterChange(); return index }
         _setClip(index, { start: s, track: t })
+        for (const k in shifts) _setClip(Number(k), { start: shifts[k] })
         _commit(before)
         return index
     }
@@ -923,12 +1028,14 @@ Item {
         if (!tl.containsEd(x, y)) { tl.insertT = -1; tl.dropLane = tl.dropNone; return }
         const p = ed.mapFromItem(tl, 0, 0)
         let lane = tl.dropLaneAt(y - p.y)
+        // 不把落点映射到"尚未存在的中间层"：只有最上面/最下面的空白才新建层，
+        // 已存在的中间层则按指针位置精确命中（避免拖到空旷处总跳到新建层）。
+        if (lane > ed.laneCount) lane = Math.min(tl.maxLanes, ed.laneCount + 1)
+        if (lane < -ed.belowCount) lane = -Math.min(tl.maxLanes, ed.belowCount + 1)
         let t = tl.snapDrop(x - p.x)
-        if (lane !== tl.dropNone && lane !== 0) {
-            // 放到主轨道之外的轨道：起点吸附、不超出成片范围；这个位置上已经有片段时改放到新的一层。
-            // 时间线按同样的结果显示落点提示，松手后素材就加在提示的位置上
-            t = snapOverlayStart(t, dur, -1)
-            lane = freeTrack(lane, t, dur, -1)
+        if (lane !== tl.dropNone) {
+            // 目标轨道直接按指针落点，冲突时由 addClips 把同轨道被撞片段向右让位
+            t = lane === 0 ? snapTime(Math.max(0, t)) : snapOverlayStart(t, dur, -1)
         }
         tl.dropLane = lane
         tl.insertT = lane === tl.dropNone ? -1 : t
@@ -972,6 +1079,51 @@ Item {
             if (snapT >= 0) t = snapT
         }
         return { index: index, t: t, target: index, snapT: snapT, track: trackOf(clips[index]) }
+    }
+    // 已有片段拖动时的同轨道避让：保持目标轨道不变，按指针时间落点，
+    // 若与同轨道其它片段重叠，就把候选起点推到"最近的不重叠位置"：
+    // 优先紧邻被撞片段的右边缘（让原片段/目标片段向右让位），若左侧刚好有足够空隙也可左贴。
+    // 这样拖动已有片段不会叠到别人身上，也不会被固定推到最上/最下新层。
+    function resolveDragCollision(index, track, rawT) {
+        const dur = displayDur(clips[index])
+        let t = Math.max(0, rawT)
+        const blocks = []
+        for (let j = 0; j < clips.length; ++j) {
+            if (j === index || trackOf(clips[j]) !== track) continue
+            const s = clipStart(j), e = s + displayDur(clips[j])
+            if (t < e - 0.0005 && s < t + dur - 0.0005)
+                blocks.push({ s: s, e: e })
+        }
+        if (blocks.length === 0) return t
+        blocks.sort(function(a, b) { return a.s - b.s })
+        // 右侧让位：从所有被撞片段的最远右边缘开始，继续向右找第一个空档
+        let right = 0
+        for (let k = 0; k < blocks.length; ++k) right = Math.max(right, blocks[k].e)
+        let cand = right
+        let guard = 0
+        while (guard++ < clips.length + 2) {
+            let hit = false
+            for (let j = 0; j < clips.length; ++j) {
+                if (j === index || trackOf(clips[j]) !== track) continue
+                const s = clipStart(j), e = s + displayDur(clips[j])
+                if (cand < e - 0.0005 && s < cand + dur - 0.0005) {
+                    if (e > cand) { cand = e; hit = true; break }
+                }
+            }
+            if (!hit) break
+        }
+        // 左侧能完整放下且离指针更近时，优先左贴，减少跳动
+        const left = blocks[0].s - dur
+        if (left >= 0 && Math.abs(left - t) < Math.abs(cand - t)) {
+            let hitL = false
+            for (let j = 0; j < clips.length; ++j) {
+                if (j === index || trackOf(clips[j]) !== track) continue
+                const s = clipStart(j), e = s + displayDur(clips[j])
+                if (left < e - 0.0005 && s < left + dur - 0.0005) { hitL = true; break }
+            }
+            if (!hitL) return left
+        }
+        return cand
     }
     // 任意轨道片段自由修改起点（允许留空隙），所有轨道共用
     function moveClipStart(index, start, before) {

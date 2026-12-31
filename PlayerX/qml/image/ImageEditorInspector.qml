@@ -177,7 +177,7 @@ Item {
         Row {
             objectName: "inspChannelRow"
             visible: ed.inspectorTab === "info" && !ed.infoMediaIsVideo && ImageBridge.slotCount > 0
-            anchors.right: collapseBtn.left; anchors.rightMargin: 2
+            anchors.right: parent.right; anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter; spacing: 2
             ImageEdButton {
                 objectName: "inspChanPrev"

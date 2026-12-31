@@ -255,6 +255,27 @@ Canvas {
             ctx.beginPath(); ctx.moveTo(5.2, 2.4); ctx.lineTo(5.2, 10.8); ctx.lineTo(13.6, 10.8)
             ctx.moveTo(2.4, 5.2); ctx.lineTo(10.8, 5.2); ctx.lineTo(10.8, 13.6)
             ctx.stroke(); break
+        // 编辑：斜放铅笔（片段裁剪 / 旋转 / 翻转）
+        case "edit":
+            ctx.save()
+            ctx.translate(8, 8)
+            ctx.rotate(Math.PI / 4)
+            ctx.beginPath()
+            ctx.moveTo(-4.4, 2.0)
+            ctx.lineTo(1.8, -4.2)
+            ctx.lineTo(4.2, -1.8)
+            ctx.lineTo(-2.0, 4.4)
+            ctx.closePath()
+            ctx.moveTo(-4.4, 2.0)
+            ctx.lineTo(-5.6, 5.6)
+            ctx.lineTo(-2.0, 4.4)
+            ctx.stroke()
+            ctx.beginPath()
+            ctx.moveTo(0.4, -3.2)
+            ctx.lineTo(2.8, -0.8)
+            ctx.stroke()
+            ctx.restore()
+            break
         case "info":
             ctx.arc(8, 8, 5.6, 0, P * 2, false); ctx.stroke()
             ctx.beginPath(); ctx.arc(8, 5.2, 0.85, 0, P * 2, false); ctx.fill()
