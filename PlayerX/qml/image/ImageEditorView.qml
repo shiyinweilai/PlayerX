@@ -1043,18 +1043,30 @@ Item {
             if (raw < others[k].e - eps && others[k].s < raw + dur - eps) { overlap = true; break }
         let S = raw
         if (overlap) {
-            // 与别的片段重叠：吸到最近的「插入点」（所有片段的边界）。
-            // 判定用拖动方向的前沿——向左拖看左边缘、向右拖看右边缘，没有方向（素材库拖入）看中心，
-            // 这样拖到最前 / 两片段之间 / 最后都能精确命中。
-            const edge = dir < 0 ? raw : (dir > 0 ? raw + dur : raw + dur / 2)
-            const bounds = [0]
-            for (let k = 0; k < others.length; ++k) bounds.push(others[k].s, others[k].e)
-            let best = Infinity
-            for (let k = 0; k < bounds.length; ++k) {
-                const d = Math.abs(bounds[k] - edge)
-                if (d < best - eps) { best = d; S = bounds[k] }
+            // 与别的片段重叠：按「重叠最深的那一片段」定插入点——判定点落在它的前半段就吸到它的
+            // 前边界（片段停靠在它左边，它和后面的都不动），落在后半段就吸到它的后边界（插入到它
+            // 和下一个之间，仅把它后面的顺延）。素材库拖入同理。这样向右轻碰一组片段时只会停靠，
+            // 不会把整组推远。
+            // 判定点：向左拖用左边缘（这样才能插到最前面——落点最小为 0 时中心永远到不了
+            // 首片段的前半段）；向右拖或没有方向（素材库拖入）用落点中心。
+            const judge = dir < 0 ? raw : raw + dur / 2
+            let hit = -1, deepest = -1
+            for (let k = 0; k < others.length; ++k) {
+                const o = others[k]
+                if (judge >= o.s - eps && judge < o.e - eps) { hit = k; break }
             }
-            // 向右拖时前沿是右边缘：边界在右边缘附近 → 片段紧挨着放在该边界之后的插入点
+            if (hit < 0) {
+                // 判定点没落在任何片段里（片段比落点还宽等）：取重叠最深（重叠量最大）的片段
+                for (let k = 0; k < others.length; ++k) {
+                    const o = others[k]
+                    const ov = Math.min(raw + dur, o.e) - Math.max(raw, o.s)
+                    if (ov > deepest + eps) { deepest = ov; hit = k }
+                }
+            }
+            const o = others[hit]
+            let prevEnd = 0
+            for (let k = 0; k < hit; ++k) prevEnd = Math.max(prevEnd, others[k].e)
+            S = judge < (o.s + o.e) / 2 ? Math.max(prevEnd, o.s - dur) : o.e
         } else {
             // 不重叠：保持在落点；别的片段完全不动
             S = raw
