@@ -1320,15 +1320,15 @@ Item {
         if (!editing || clips.length === 0) return
         pause()
         exportDialogOpen = false
-        const i = clipIndexAt(playhead)
-        const overlays = overlaysAt(playhead)
-        if (i < 0 && overlays.length === 0) return
+        const layers = overlaysAt(playhead)
+        if (layers.length === 0) return
+        const top = layers[layers.length - 1]
         const W = _exportDims.w, H = _exportDims.h
         frameRender.width = W
         frameRender.height = H
         frameExportBusy = true
         frameExportWatchdog.restart()
-        frameRender.setup(i >= 0 ? clips[i] : null, playhead, overlays, function(ok, path) {
+        frameRender.setup(clips[top], playhead, layers, function(ok, path) {
             frameExportWatchdog.stop()
             frameExportBusy = false
             frameExportFinished(ok, path, ok ? Ed.baseName(path) : "画面导出失败，请重试",
