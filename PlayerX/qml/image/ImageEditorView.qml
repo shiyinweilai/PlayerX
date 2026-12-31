@@ -98,7 +98,7 @@ Item {
     property bool immersive: false         // 隐藏两侧面板与时间线，让预览区占满
     property real libWidth: 300
     property real inspWidth: 320
-    property real timelineHeight: 252
+    property real timelineHeight: 160
     // 右侧面板被手动收起（面板上的收起按钮；预览区标题栏上有重新展开的按钮）
     property bool inspectorHidden: false
     // 右侧面板当前显示的一页：props = 属性（草稿参数 / 素材 / 片段 / 文字），info = 图片信息
@@ -1261,7 +1261,7 @@ Item {
         playhead = Math.max(0, Math.min(d.playhead || 0, totalDuration()))
         libWidth = Ed.clamp(d.libWidth || 300, 230, 520)
         inspWidth = Ed.clamp(d.inspWidth || 320, 280, 480)
-        timelineHeight = Ed.clamp(d.timelineHeight || 252, 150, 460)
+        timelineHeight = Ed.clamp(d.timelineHeight || 160, 150, 460)
         timelinePanel.fitHeight()
         snap = d.snap !== false
         loop = d.loop === true

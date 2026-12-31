@@ -538,6 +538,149 @@ Item {
         }
     }
 
+    // ── 素材框选（橡皮筋多选）──
+    // 在网格 / 列表的空白处按住左键拖动：画一个选择框，框到的素材实时全选；
+    // 在素材上按下时事件放行给素材本身（单击选中 / 拖动到时间线 / 双击加入）。
+    // 点击空白处清除选择。与时间线的框选、访达等文件管理器的习惯一致。
+    function _bandPaths(isGrid, x, y, w, h) {
+        const paths = lib.shownPaths()
+        const out = []
+        const vx = w >= 0 ? x : x + w, vw = Math.abs(w)
+        const vy = h >= 0 ? y : y + h, vh = Math.abs(h)
+        for (let i = 0; i < paths.length; ++i) {
+            let ix, iy, iw, ih
+            if (isGrid) {
+                iw = grid.cellWidth; ih = grid.cellHeight
+                ix = (i % grid.columns) * iw
+                iy = Math.floor(i / grid.columns) * ih - grid.contentY
+            } else {
+                iw = list.width; ih = 46
+                ix = 0
+                iy = i * ih - list.contentY
+            }
+            if (vx < ix + iw && ix < vx + vw && vy < iy + ih && iy < vy + vh) out.push(paths[i])
+        }
+        return out
+    }
+    function _setSelectedPaths(paths) {
+        if (!ed.host) return
+        const m = {}
+        for (let i = 0; i < paths.length; ++i) m[paths[i]] = true
+        ed.selection = []
+        ed.host._selectedFiles = m
+        ed.host._anchorIndex = -1
+        ed.host._selectAllChecked = ed.host._isAllSelected()
+    }
+    // 框选到上下边缘时让列表自动滚动，滚动后按新位置刷新框选
+    Timer {
+        id: bandScroll
+        interval: 16; repeat: true
+        property var view: null
+        property var ma: null
+        property real dir: 0
+        onTriggered: {
+            if (!view || !ma || dir === 0) { stop(); return }
+            view.contentY = Ed.clamp(view.contentY + dir * 12, 0, Math.max(0, view.contentHeight - view.height))
+            ma.applyBand(ma.curX, ma.curY)
+        }
+    }
+    MouseArea {
+        id: gridBandMa
+        anchors.fill: grid
+        enabled: grid.visible
+        acceptedButtons: Qt.LeftButton
+        hoverEnabled: false
+        property bool banding: false
+        property real ax: 0
+        property real ayC: 0
+        property real curX: 0
+        property real curY: 0
+        Rectangle {
+            id: gridBand
+            visible: false
+            color: "#33ffffff"; border.color: "#ffffff"; border.width: 1; z: 90
+        }
+        // 素材上按下：放行给素材（单击选中 / 拖动到时间线 / 双击加入）
+        onPressed: (m) => {
+            if (grid.indexAt(m.x, m.y + grid.contentY) >= 0) { m.accepted = false; return }
+            banding = true
+            ax = m.x; ayC = m.y + grid.contentY
+            curX = m.x; curY = m.y
+            gridBand.visible = true
+            gridBand.x = m.x; gridBand.y = m.y; gridBand.width = 0; gridBand.height = 0
+            lib._setSelectedPaths([])
+        }
+        onPositionChanged: (m) => {
+            if (!banding) return
+            curX = m.x; curY = m.y
+            applyBand(m.x, m.y)
+            const d = m.y < 20 ? -Math.min(1, (20 - m.y) / 20) : m.y > height - 20 ? Math.min(1, (m.y - (height - 20)) / 20) : 0
+            bandScroll.view = grid; bandScroll.ma = gridBandMa; bandScroll.dir = d
+            if (d !== 0 && !bandScroll.running) bandScroll.restart()
+            else if (d === 0 && bandScroll.running) bandScroll.stop()
+        }
+        function applyBand(px, py) {
+            const bx = Math.min(ax, px), bw = Math.abs(px - ax)
+            const by = ayC - grid.contentY
+            const byv = Math.min(by, py), bh = Math.abs(py - by)
+            gridBand.x = bx; gridBand.y = byv; gridBand.width = bw; gridBand.height = bh
+            lib._setSelectedPaths(lib._bandPaths(true, bx, byv, bw, bh))
+        }
+        onReleased: {
+            bandScroll.stop()
+            if (banding && gridBand.width < 4 && gridBand.height < 4 && ed.host) ed.host._clearSelection()
+            banding = false; gridBand.visible = false
+        }
+        onCanceled: { bandScroll.stop(); banding = false; gridBand.visible = false }
+    }
+    MouseArea {
+        id: listBandMa
+        anchors.fill: list
+        enabled: list.visible
+        acceptedButtons: Qt.LeftButton
+        hoverEnabled: false
+        property bool banding: false
+        property real ax: 0
+        property real ayC: 0
+        property real curX: 0
+        property real curY: 0
+        Rectangle {
+            id: listBand
+            visible: false
+            color: "#33ffffff"; border.color: "#ffffff"; border.width: 1; z: 90
+        }
+        onPressed: (m) => {
+            if (list.indexAt(m.x, m.y + list.contentY) >= 0) { m.accepted = false; return }
+            banding = true
+            ax = m.x; ayC = m.y + list.contentY
+            curX = m.x; curY = m.y
+            listBand.visible = true
+            listBand.x = 0; listBand.y = m.y; listBand.width = list.width; listBand.height = 0
+            lib._setSelectedPaths([])
+        }
+        onPositionChanged: (m) => {
+            if (!banding) return
+            curX = m.x; curY = m.y
+            applyBand(m.x, m.y)
+            const d = m.y < 20 ? -Math.min(1, (20 - m.y) / 20) : m.y > height - 20 ? Math.min(1, (m.y - (height - 20)) / 20) : 0
+            bandScroll.view = list; bandScroll.ma = listBandMa; bandScroll.dir = d
+            if (d !== 0 && !bandScroll.running) bandScroll.restart()
+            else if (d === 0 && bandScroll.running) bandScroll.stop()
+        }
+        function applyBand(px, py) {
+            const by = ayC - list.contentY
+            const byv = Math.min(by, py), bh = Math.abs(py - by)
+            listBand.y = byv; listBand.height = bh
+            lib._setSelectedPaths(lib._bandPaths(false, 0, byv, list.width, bh))
+        }
+        onReleased: {
+            bandScroll.stop()
+            if (banding && listBand.height < 4 && ed.host) ed.host._clearSelection()
+            banding = false; listBand.visible = false
+        }
+        onCanceled: { bandScroll.stop(); banding = false; listBand.visible = false }
+    }
+
     // 纵向滚动指示
     Rectangle {
         visible: lib.railTab === "media" && !lib.listMode && grid.contentHeight > grid.height + 2

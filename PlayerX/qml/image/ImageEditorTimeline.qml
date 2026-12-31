@@ -65,10 +65,10 @@ Item {
     function laneY(k) { return k > 0 ? rulerH + topGap + (lanes - k) * laneH : belowY + (-k - 1) * laneH }
     readonly property real laneClipH: laneH - laneGap
     // 面板高度跟随轨道数调整：放不下所有轨道时加高，轨道变少后收缩，
-    // 避免下方大片空黑；即使只有主轨道，也保持能显示三行轨道（预留拖放画中画的空间）
+    // 避免下方大片空黑；即使只有主轨道，也保持能显示约两行轨道（预留拖放画中画的空间）
     function fitHeight() {
-        const rows = Math.max(lanes + 1 + belowLanes, 3)
-        const need = flick.y + rulerH + topGap + rows * (trackH + laneGap) + textTrackH + 10 + 36 + 8
+        const rows = Math.max(lanes + 1 + belowLanes, 1)
+        const need = flick.y + rulerH + topGap + rows * (trackH + laneGap) + textTrackH + 10 + 20 + 6
         const limit = Math.min(460, Math.max(150, ed.height - 330))
         ed.timelineHeight = Ed.clamp(need, 150, limit)
     }
