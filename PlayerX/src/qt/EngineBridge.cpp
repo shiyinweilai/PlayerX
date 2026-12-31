@@ -127,6 +127,17 @@ bool EngineBridge::audioAvailable() const {
 // 文件管理
 // ════════════════════════════════════════════════════════════════════════
 
+// 静态图片扩展名（与 FsUtils::kImageExts / VideoFrameProvider 对齐）。
+// 图片在播放对比中作为独立通道时，用 RBVideoPlayer 仅承载路径元数据，
+// 不启动解复用/解码线程；渲染由 VideoFrameProvider 直接 QImage 高质量缩放。
+static bool isStaticImagePath(const QString& path) {
+    static const QStringList kImageExts = {
+        "png", "jpg", "jpeg", "bmp", "webp", "tiff", "tif",
+        "gif", "svg", "heic", "heif", "avif"
+    };
+    return kImageExts.contains(QFileInfo(path).suffix().toLower());
+}
+
 bool EngineBridge::openFiles(const QList<QUrl>& urls) {
     fprintf(stderr, "[EB-OPEN] entry: urls.size=%d\n", (int)urls.size());
     std::vector<std::string> files;

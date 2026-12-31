@@ -565,6 +565,17 @@ ApplicationWindow {
         windowDesc: root._compareExportWindowDesc
         autoSlide: root._compareExportSlide
         autoWithRefs: root._compareExportWithRefs
+        allImages: root._compareAllImages
+        collagePaths: {
+            var out = []
+            if (!root._compareAllImages) return out
+            for (var i = 0; i < Engine.fileCount; ++i) {
+                var p = String(Engine.filePathAt(i) || "")
+                if (p.length > 0) out.push(p)
+            }
+            return out
+        }
+        settingsVisible: root._compareExportShown
         canExport: CompareExport.ffmpegAvailable() && !CompareExport.exporting
                    && Engine.fileCount > 0
         exporting: CompareExport.exporting
@@ -572,7 +583,6 @@ ApplicationWindow {
         onCloseRequested: root.compareExportPanelVisible = false
         onExportRequested: root.doCompareExport()
         // 面板内改参数同步回 root（root 是 session 内记忆的默认档）
-        onExportModeChanged: root.compareExportMode = exportMode
         onSlideSpeedChanged: root.compareSlideSpeed = slideSpeed
     }
 
@@ -1723,24 +1733,29 @@ ApplicationWindow {
     // 语义是「按本 cell 在网格中的列位置，向整个网格的水平中心偏移」，
     // 所有通道联动，单路 / 单行 1×N 同样适用。session 内生效，切组不重置。
     property real gatherStrength: 0
-    // ─── 导出对比视频配置（菜单「导出对比视频 ▶」使用）───────────────────
-    // 与画面靠拢一样放在 Main 上，供 AppMenuBar 通过 root.xxx 读写；
-    // 配置在 session 内保持，切组不重置。
-    // 导出质量档：hq（高保真 mp4）| lossless（完整还原）。
-    // 是否含参考图、是否滑动导出完全按当前播放窗口状态自动判断，不再让用户手动区分。
-    property string compareExportMode: "hq"
-    property real   compareSlideSpeed: 5.0       // 滑动单程耗时（秒）
-
-    // 当前窗口实际导出内容（窗口是什么样就导出什么样）：
-    //   · 处于滑动对比（2 路）→ 滑动导出；
+    // ─── 导出对比视频配置 ────────────────────────────────────────────────
+    // 导出完全按当前播放窗口状态自适应，不再让用户选高保真 / 完整还原：
+    //   · 全为静态图片通道 → 按当前网格拼成图片（拼图导出），不走视频编码；
+    //   · 处于滑动对比（2 路）→ 导出滑动视频；
     //   · 参考图侧栏未折叠且有可用参考图 → 整个播放窗口（含参考图）；
     //   · 其余 → 普通并排画面。
+    property real   compareSlideSpeed: 5.0       // 滑动单程耗时（秒）
+
     readonly property bool _compareExportSlide: compareSliderActive && Engine.fileCount === 2
     readonly property bool _compareExportWithRefs: !_compareExportSlide
                                                    && root.refSidebarVisible
                                                    && _currentRefImages().length > 0
+    readonly property bool _compareAllImages: {
+        if (Engine.fileCount <= 0) return false
+        for (var i = 0; i < Engine.fileCount; ++i) {
+            var p = String(Engine.filePathAt(i) || "")
+            if (!p || !Fs.isImageFile(p)) return false
+        }
+        return true
+    }
     readonly property string _compareExportWindowDesc: {
-        if (Engine.fileCount <= 0) return "请先加载对比视频"
+        if (Engine.fileCount <= 0) return "请先加载对比视频或图片"
+        if (_compareAllImages) return "当前窗口：" + Engine.fileCount + " 张图片 → 导出拼图"
         if (_compareExportSlide) return "当前窗口：滑动对比（2 路）→ 导出滑动视频"
         if (_compareExportWithRefs) return "当前窗口：参考图侧栏展开 → 导出整个播放窗口（含参考图）"
         return "当前窗口：普通并排 → 导出并排画面（不含参考图）"
@@ -1761,7 +1776,6 @@ ApplicationWindow {
         Qt.callLater(function() {
             root.currentTab = "play"
             composeExportPanelVisible = false
-            compareExportPanel.exportMode = compareExportMode
             compareExportPanel.slideSpeed = compareSlideSpeed
             compareExportPanelVisible = true
         })
@@ -1807,18 +1821,34 @@ ApplicationWindow {
         default: cols = 1; break                // Single
         }
         var rows = Math.max(1, Math.ceil(paths.length / Math.max(1, cols)))
-        var m = compareExportPanel ? compareExportPanel.exportMode : compareExportMode
         var speed = compareExportPanel ? compareExportPanel.slideSpeed : compareSlideSpeed
-        // 窗口是什么样就导出什么样：内部直接判断当前是否折叠参考图、是否滑动对比
+        var quality = compareExportPanel ? compareExportPanel.exportMode : "hq"
+        // 窗口是什么样就导出什么样：内部直接判断图片/滑动/参考图折叠状态
         var slide = _compareExportSlide
         var refs = _compareExportWithRefs ? _currentRefImages() : []
-        // 含参考图时底层强制走高保真（静帧缩放无法逐像素无损）
-        var lossless = (m === "lossless") && !slide && refs.length === 0
-        compareExportMode = lossless ? "lossless" : "hq"
+        var allImages = _compareAllImages
+        var lossless = (quality === "lossless") && !slide && refs.length === 0 && !allImages
         compareSlideSpeed = speed
+        if (allImages) {
+            // 全为图片通道：直接拼成一张图片（保持各图原始比例，边界紧贴，不编码视频）
+            Qt.callLater(function() {
+                var imgs = []
+                for (var k = 0; k < paths.length; ++k) {
+                    var q = ImageBridge.thumbnail(paths[k], 8192)
+                    if (q) imgs.push(q)
+                }
+                var result = ImageCompose.compose(imgs, rows, cols, 0, "#0a0a0e", 0, true)
+                var out = ImageCompose.exportToDownloads(result, "png")
+                if (out.length > 0) {
+                    CompareExport.notifyExternalFinished(true, out)
+                } else {
+                    CompareExport.notifyExternalFinished(false, "图片拼图导出失败")
+                }
+            })
+            return
+        }
         CompareExport.startExport(paths, rows, cols, Engine.duration,
-                                  lossless, slide, speed,
-                                  refs)
+                                  lossless, slide, speed, refs)
     }
     // 显示器校准系数：所有手机模式下的渲染尺寸 = phoneFixedWidth × phoneDisplayScale。
     //   预设值（如 iPhone 17 Pro Max = 440×956）保留 CSS px 标准口径，不被污染；

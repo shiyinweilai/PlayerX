@@ -34,6 +34,10 @@ public:
     // 递归扫描 dir 下的图片文件（png/jpg/jpeg/bmp/webp/tiff/gif/svg/heic/heif/avif）。
     Q_INVOKABLE QStringList scanImageFolderPath(const QString& dirPath, bool recursive = true) const;
 
+    // 判断路径/URL 是否为受支持的图片文件（拖拽分流用）。
+    Q_INVOKABLE bool isImageFile(const QString& path) const;
+    Q_INVOKABLE bool isImageFileUrl(const QUrl& url) const;
+
     // 判断给定 URL/路径是否是文件夹。
     Q_INVOKABLE bool isDirectory(const QUrl& url) const;
     Q_INVOKABLE bool isDirectoryPath(const QString& path) const;

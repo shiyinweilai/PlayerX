@@ -37,7 +37,24 @@ MenuBar {
     // 【为什么用 menus 而不是 visible】MenuBar 忽略顶层 Menu 的 visible，
     // 仍会为它生成按钮（实测仍显示、仍可点开"个人信息…"）。
     // 唯有从 menus 列表移除才真正不生成。
-    menus: [fileMenu, playCompareMenu, yuvMenu, imageMenu, streamMenu, generalMenu, helpMenu]
+     menus: [fileMenu, playCompareMenu, yuvMenu, imageMenu, streamMenu, generalMenu, helpMenu]
+
+    // 供导出弹窗内的「设置」按钮调用：打开「播放对比」模块设置菜单。
+    // Windows 自绘 MenuBar 可直接 popup；macOS 原生 NSMenu 用 Qt 的 MenuBar 接口兜底。
+    function openPlayCompareSettings() {
+        if (inTitleBar && playCompareMenu) {
+            playCompareMenu.popup()
+        } else if (contentItem && contentItem.itemAt) {
+            // macOS 原生菜单栏：找到「播放对比」按钮并触发
+            for (var i = 0; i < contentItem.count; ++i) {
+                var it = contentItem.itemAt(i)
+                if (it && it.text === qsTr("播放对比")) {
+                    if (it.clicked) it.clicked()
+                    break
+                }
+            }
+        }
+    }
     // 显式 height（不用 implicitHeight）：实测 implicitHeight 赋值在某些
     // 场景下不生效（menuBar 高度变 0 → 子项居中错位/不可见），显式 height 最稳。
     height: inTitleBar ? 32 : 26

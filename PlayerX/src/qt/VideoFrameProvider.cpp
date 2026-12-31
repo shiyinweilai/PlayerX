@@ -15,6 +15,8 @@
 
 #include <QPainter>
 #include <QFileInfo>
+#include <QImage>
+#include <QDir>
 #include <QQuickWindow>
 #include <QPaintDevice>
 #include <QDateTime>
@@ -28,6 +30,16 @@ extern "C" {
 }
 
 namespace rbqt {
+
+// 静态图片通道白名单（与 FsUtils::kImageExts 对齐）。
+// 播放对比的图片作为独立通道时，不经过底层视频播放器，直接由 QImage 高质量缩放上屏。
+static bool isStaticImagePath(const QString& path) {
+    static const QStringList exts = {
+        "png", "jpg", "jpeg", "bmp", "webp", "tiff", "tif",
+        "gif", "svg", "heic", "heif", "avif"
+    };
+    return exts.contains(QFileInfo(path).suffix().toLower());
+}
 
 // 把 frame 的色彩空间/范围信息应用到 SwsContext。
 // 不调用此函数时 sws 默认按 BT.601 + limited range 解码 YUV，对：
@@ -381,20 +393,52 @@ void VideoFrameProvider::rbReleaseSwsContext() {
 void VideoFrameProvider::paint(QPainter* painter) {
     if (!painter) return;
 
-    // ⚠️ 关键修复：拿 shared_ptr 副本保活到本函数返回，避免中途 rbCloseAll 造成
-    // use-after-free。之前用裸指针，评分后立即“下一组”会销毁 player，崩溃。
+    // 静态图片通道：Engine 里对应路存的是图片路径（无 AVFrame），直接 QImage 高质量缩放。
     auto sp = rbActivePlayerShared();
     rb::RBVideoPlayer* p = sp.get();
-    // 诊断日志：paint 是主要可疑崩溃点（use-after-free）。节流 1Hz
-    // 打一次，捕捉崩溃前最后一刻的 player 指针 / idx 关联，便于与
-    // [RBE-CLOSEALL] destroy player[%zu]=%p 日志交叉定位。
+    QString imagePath;
+    if (m_engine && p) {
+        const QString pstr = QString::fromStdString(p->rbFilePath());
+        if (isStaticImagePath(pstr)) imagePath = pstr;
+    }
+    if (!imagePath.isEmpty()) {
+        if (m_imagePath != imagePath || m_staticImage.isNull()) {
+            m_imagePath = imagePath;
+            m_staticImage = QImage(imagePath);
+        }
+        if (m_staticImage.isNull()) return;
+        const QRectF dstRect = boundingRect();
+        if (dstRect.width() <= 0 || dstRect.height() <= 0) return;
+        const qreal dpr = (window() ? window()->devicePixelRatio()
+                                    : painter->device()->devicePixelRatioF());
+        const int areaW = std::max(1, int(std::round(dstRect.width()  * dpr)));
+        const int areaH = std::max(1, int(std::round(dstRect.height() * dpr)));
+        const double scale = std::min(double(areaW) / double(m_staticImage.width()),
+                                      double(areaH) / double(m_staticImage.height()));
+        const int dstW = std::max(1, int(std::round(m_staticImage.width()  * scale)));
+        const int dstH = std::max(1, int(std::round(m_staticImage.height() * scale)));
+        m_currentImage = m_staticImage.scaled(dstW, dstH, Qt::IgnoreAspectRatio,
+                                              Qt::SmoothTransformation);
+        const QRectF target(
+            dstRect.x() + double((areaW - dstW) / 2) / dpr,
+            dstRect.y() + double((areaH - dstH) / 2) / dpr,
+            double(dstW) / dpr, double(dstH) / dpr);
+        painter->setRenderHint(QPainter::SmoothPixmapTransform, false);
+        painter->setRenderHint(QPainter::Antialiasing, false);
+        painter->drawImage(target, m_currentImage);
+        return;
+    }
+
+    // ⚠️ 关键修复：拿 shared_ptr 副本保活到本函数返回，避免中途 rbCloseAll 造成
+    // use-after-free。之前用裸指针，评分后立即“下一组”会销毁 player，崩溃。
     {
         static thread_local double _lastPaintLog = 0.0;
         const double nowSec = double(QDateTime::currentMSecsSinceEpoch()) / 1000.0;
         if (nowSec - _lastPaintLog >= 1.0) {
             _lastPaintLog = nowSec;
-            fprintf(stderr, "[VFP-PAINT] idx=%d player=%p engine=%p\n",
-                    m_playerIndex, (void*)p, (void*)m_engine.data());
+            fprintf(stderr, "[VFP-PAINT] idx=%d player=%p engine=%p image=%s\n",
+                    m_playerIndex, (void*)p, (void*)m_engine.data(),
+                    imagePath.isEmpty() ? "" : qPrintable(imagePath));
         }
     }
     if (!p) return;

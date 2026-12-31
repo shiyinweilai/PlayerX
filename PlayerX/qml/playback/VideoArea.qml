@@ -41,6 +41,14 @@ Item {
         if (dot < 0) return false
         return videoExts.indexOf(s.substring(dot + 1)) >= 0
     }
+    function hasImageExt(p) {
+        var s = String(p).toLowerCase()
+        var dot = s.lastIndexOf(".")
+        if (dot < 0) return false
+        return ["png","jpg","jpeg","bmp","webp","tiff","tif","gif","svg","heic","heif","avif"]
+               .indexOf(s.substring(dot + 1)) >= 0
+    }
+    function isMediaFile(p) { return hasVideoExt(p) || hasImageExt(p) }
     // 顶部公告条（NoticeBar）引用：用于把视频网格顶部让出公告条高度。
     // 由 Main.qml 传入；未传入（null）时让位高度按 0 处理，不影响其它 tab。
     property Item noticeBarRef: null
@@ -593,21 +601,6 @@ Item {
             onDropped: function(drop) {
                 if (!drop.hasUrls) return
 
-                // 视频扩展名白名单（与 FileDialog.nameFilters / FsUtils.kVideoExts
-                // 保持一致，含裸码流：h264/hevc/vvc/av1 等，与码流分析链路对齐）
-                var exts = ["mp4","mov","m4v","mkv","avi","webm","flv","ts","wmv",
-                            "mpg","mpeg","m2ts","mts","vob","ogv","3gp","asf",
-                            "h264","hevc","h265","265","264","266","h266","vvc",
-                            "av1","ivf","obu","avc","m2v","mpv","m1v","y4m","yuv",
-                            "stream","bin"]
-                function hasVideoExt(p) {
-                    var s = String(p).toLowerCase()
-                    var dot = s.lastIndexOf(".")
-                    if (dot < 0) return false
-                    var ext = s.substring(dot + 1)
-                    return exts.indexOf(ext) >= 0
-                }
-
                 // ── 第一遍：把拖入项分流为「文件夹组」与「散文件组」──
                 // 文件夹判定方式：先用 Fs.scanVideoFolder 试扫，能扫出视频则认定为文件夹。
                 // 这样既覆盖目录拖拽，又不会把"含视频后缀但实际是文件"的项误判为文件夹。
@@ -624,11 +617,11 @@ Item {
                     if (scanned && scanned.length > 0) {
                         folderUrls.push(u)
                         console.log("[dropZone]  [", i, "] folder (", scanned.length, "videos):", s)
-                    } else if (hasVideoExt(s)) {
+                    } else if (videoArea.isMediaFile(s)) {
                         standaloneFiles.push(s)
-                        console.log("[dropZone]  [", i, "] standalone file:", s)
+                        console.log("[dropZone]  [", i, "] standalone media:", s)
                     } else {
-                        console.log("[dropZone]  [", i, "] skipped (not a video / not a folder with videos):", s)
+                        console.log("[dropZone]  [", i, "] skipped (not a media / not a folder with videos):", s)
                     }
                 }
                 console.log("[dropZone] summary: folderUrls=", folderUrls.length,
@@ -708,7 +701,7 @@ Item {
                 try { scanned = Fs.scanVideoFolder(u, true) } catch (e) { scanned = [] }
                 if (scanned && scanned.length > 0) {
                     folderUrls.push(u)
-                } else if (videoArea.hasVideoExt(s)) {
+                } else if (videoArea.isMediaFile(s)) {
                     standaloneFiles.push(s)
                 }
             }

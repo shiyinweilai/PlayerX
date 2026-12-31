@@ -4,6 +4,9 @@
 #include "../core/rb_audio_player.h"
 #include "../core/rb_frame_queue.h"
 #include <iostream>
+#include <QFileInfo>
+#include <QString>
+#include <QStringList>
 #include <chrono>
 #include <thread>
 
@@ -38,6 +41,25 @@ RBVideoPlayer::~RBVideoPlayer() {
 }
 
 bool RBVideoPlayer::rbOpen(const std::string& filePath) {
+    // 静态图片通道：不启动解复用/解码线程，只保留路径元数据；
+    // 实际画面由 VideoFrameProvider 直接 QImage 高质量缩放上屏。
+    {
+        const QString qpath = QString::fromStdString(filePath);
+        static const QStringList kImgExts = {
+            "png", "jpg", "jpeg", "bmp", "webp", "tiff", "tif",
+            "gif", "svg", "heic", "heif", "avif"
+        };
+        if (kImgExts.contains(QFileInfo(qpath).suffix().toLower())) {
+            rbClose();
+            m_filePath = filePath;
+            m_duration = 10.0;
+            m_currentTime.store(0.0);
+            m_seekPending.store(false);
+            m_useMasterClock.store(true);
+            m_state.store(RBPlayerState::Ready);
+            return QFileInfo(qpath).exists();
+        }
+    }
     // 注意：调用方（rbOpenFileForCell）已经先调用了 rbClose()，这里不再重复
     // 防御性再 flush 一次，确保帧队列绝对干净（无旧视频残帧）
     // 严重警告：rbClose 会调 rbAbort（永久封住 push/pop），这里必须先 rbReset 解除才能后续重新起动

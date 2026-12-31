@@ -136,6 +136,10 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
     const bool withRefs = !refs.isEmpty() && !slideMode;
     if (withRefs) lossless = false;
 
+    static const QStringList kImageExts = {
+        "png", "jpg", "jpeg", "bmp", "webp", "tiff", "tif",
+        "gif", "svg", "heic", "heif", "avif"
+    };
     const QString ffmpeg = findFfmpeg();
     if (ffmpeg.isEmpty()) {
         emit exportFinished(false, QStringLiteral("未找到 ffmpeg，无法导出"));
@@ -163,7 +167,7 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
                               QStringLiteral("-select_streams"), QStringLiteral("v:0"),
                               QStringLiteral("-show_entries"),
                               QStringLiteral("stream=width,height,pix_fmt,color_primaries,"
-                                            "color_transfer,color_space,color_range"),
+                                            "color_transfer,color_space,color_range,codec_name"),
                               QStringLiteral("-of"),
                               QStringLiteral("default=noprint_wrappers=1:nokey=0"), p });
             pp.waitForFinished(3000);
@@ -185,8 +189,9 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
                 if (probeCount == 0) commonPixFmt = pf;
                 else if (pf != commonPixFmt) allSamePixFmt = false;
             }
-            // 取第一路显式声明的色彩标记作为整份输出标记；未标记时按 HD 惯例用 bt709/tv
-            if (probeCount == 0) {
+            // 取第一路显式声明的色彩标记作为整份输出标记；静态图片按 sRGB/BT.709 处理，
+            // 不让 PNG 的 gbr .pm 之类标记污染 H.264 输出。
+            if (probeCount == 0 && !kImageExts.contains(QFileInfo(p).suffix().toLower())) {
                 colorPrimaries = kv.value(QStringLiteral("color_primaries"));
                 colorTransfer  = kv.value(QStringLiteral("color_transfer"));
                 colorSpace     = kv.value(QStringLiteral("color_space"));
@@ -196,13 +201,16 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
         }
         if (maxW > 0 && maxH > 0) { cellW = maxW; cellH = maxH; }
     }
-    if (colorPrimaries.isEmpty() || colorPrimaries == QStringLiteral("unknown"))
-        colorPrimaries = QStringLiteral("bt709");
-    if (colorTransfer.isEmpty() || colorTransfer == QStringLiteral("unknown"))
-        colorTransfer = QStringLiteral("bt709");
-    if (colorSpace.isEmpty() || colorSpace == QStringLiteral("unknown"))
-        colorSpace = QStringLiteral("bt709");
-    if (colorRange.isEmpty() || colorRange == QStringLiteral("unknown"))
+    auto validColor = [](const QString& v) -> bool {
+        return !v.isEmpty() && v != QStringLiteral("unknown")
+            && v != QStringLiteral("gbr") && v != QStringLiteral("smpte170m")
+            && v != QStringLiteral("smpte240m") && v != QStringLiteral("bt470bg");
+    };
+    if (!validColor(colorPrimaries)) colorPrimaries = QStringLiteral("bt709");
+    if (!validColor(colorTransfer))  colorTransfer  = QStringLiteral("bt709");
+    if (!validColor(colorSpace))     colorSpace     = QStringLiteral("bt709");
+    if (colorRange.isEmpty() || colorRange == QStringLiteral("unknown")
+        || colorRange == QStringLiteral("gbr"))
         colorRange = QStringLiteral("tv");
     // 编码尺寸要求偶数（yuv420p），向上取偶
     cellW += (cellW & 1);
@@ -214,14 +222,22 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
          // 让 ffmpeg 定时把 out_time_ms 写到 stdout，QML 侧据此显示真实进度条。
          // 不加 -nostats：progress 与 stats 是两套独立输出，互不干扰。
          << QStringLiteral("-progress") << QStringLiteral("pipe:1");
-    for (const QString& p : paths)
+    // 对比通道本身可能是图片：与参考图一样按 -loop 1 静帧输入，
+    // 保证持续整个导出时长，不会只出一帧。
+    for (const QString& p : paths) {
+        if (kImageExts.contains(QFileInfo(p).suffix().toLower()))
+            args << QStringLiteral("-loop") << QStringLiteral("1")
+                 << QStringLiteral("-framerate") << QStringLiteral("30");
         args << QStringLiteral("-i") << p;
+    }
     // 「含参考图」：参考图作为静帧输入接在所有视频之后（视频索引不变，
     // xstack 的 layout 只按 label 顺序摆位，与输入先后无关）。
     // -loop 1 让单张图片持续整个时长，避免只出现一帧。
     if (withRefs) {
         for (const QString& r : refs)
-            args << QStringLiteral("-loop") << QStringLiteral("1") << QStringLiteral("-i") << r;
+            args << QStringLiteral("-loop") << QStringLiteral("1")
+                 << QStringLiteral("-framerate") << QStringLiteral("30")
+                 << QStringLiteral("-i") << r;
     }
 
     // ── filtergraph：能不做转换就不做 ────────────────────────────────────
@@ -237,14 +253,20 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
     QStringList labels;
     // 「含参考图」时所有输入统一 scale/pad 到 cellW×cellH，保证 xstack 各输入
     // 尺寸/像素格式一致；否则（同尺寸同 pix_fmt 的常态）只做 setsar=1 不动像素。
-    const bool forceScale = withRefs;
+    // 含参考图、或对比通道混有静态图片时，统一 scale/pad 到 cellW×cellH，
+    // 保证 xstack / overlay 各输入尺寸与像素格式一致。
+    bool hasImageChannel = false;
+    for (const QString& p : paths)
+        if (kImageExts.contains(QFileInfo(p).suffix().toLower())) { hasImageChannel = true; break; }
+    const bool forceScale = withRefs || hasImageChannel;
     for (int i = 0; i < n; ++i) {
         const QString lab = QStringLiteral("v%1").arg(i);
         labels << QStringLiteral("[%1]").arg(lab);
         if (!forceScale && allSameSize && allSamePixFmt) {
             chains << QStringLiteral("[%1:v]setsar=1[%2]").arg(i).arg(lab);
         } else {
-            chains << QStringLiteral("[%1:v]scale=%2:%3:force_original_aspect_ratio=decrease,"
+            chains << QStringLiteral("[%1:v]format=yuv420p,"
+                                     "scale=%2:%3:force_original_aspect_ratio=decrease,"
                                      "pad=%2:%3:(ow-iw)/2:(oh-ih)/2:color=black,"
                                      "setsar=1[%4]")
                       .arg(i).arg(cellW).arg(cellH).arg(lab);
@@ -415,6 +437,10 @@ bool CompareExportBridge::startExport(const QStringList& paths, int rows, int co
     emit exportingChanged();
     proc->start(ffmpeg, args);
     return true;
+}
+
+void CompareExportBridge::notifyExternalFinished(bool ok, const QString& path) {
+    emit exportFinished(ok, path);
 }
 
 void CompareExportBridge::cancelExport() {

@@ -40,8 +40,10 @@ static const CGFloat kTbBtnH = 22.0;
 static const CGFloat kTbExportW = 46.0;
 // 图标按钮与「导出」之间、图标按钮相互之间的间距
 static const CGFloat kTbIconGap = 4.0;
-// 按钮右侧的留白（避开窗口右上角的圆弧区域）
+// 按钮组最左侧的留白
 static const CGFloat kTbBtnGap = 4.0;
+// 按钮组最右侧的留白（避开窗口右上角圆角，避免导出按钮贴边显得不协调）
+static const CGFloat kTbRightGap = 10.0;
 
 // 标题栏小按钮基类：继承 NSControl，同时【吞掉 mouseUp】。
 // macOS 的标题栏双击 zoom 是在 mouseUp 阶段检测 clickCount==2 触发的；
@@ -175,20 +177,18 @@ void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
     if (!nswin) return;
 
     CGFloat iconW = 26.0;
-    // 从左到右：面板开关、沉浸切换、导出（导出在最右侧，三个按钮间距一致）
-    g_panelBtn = [[PXPanelBtnView alloc] initWithFrame:NSMakeRect(0, 3, iconW, kTbBtnH)];
-    g_panelBtn.onClick = ^{
-        if (g_tbPanelFn) g_tbPanelFn(g_tbCtx);
-    };
-    g_immersiveBtn = [[PXImmersiveBtnView alloc] initWithFrame:NSMakeRect(iconW + kTbIconGap, 3, iconW, kTbBtnH)];
-    g_immersiveBtn.onClick = ^{
-        if (g_tbImmersiveFn) g_tbImmersiveFn(g_tbCtx);
-    };
-    g_exportBtn = [[PXExportBtnView alloc] initWithFrame:NSMakeRect(iconW + kTbIconGap + iconW + kTbIconGap, 3, kTbExportW, kTbBtnH)];
-    g_exportBtn.onClick = ^{
-        if (g_tbExportFn) g_tbExportFn(g_tbCtx);
-    };
-    CGFloat totalW = kTbBtnGap + iconW + kTbIconGap + iconW + kTbIconGap + kTbExportW;
+    // 从左到右：沉浸切换、面板开关、设置、导出（导出在最右侧，按钮间距一致）
+    CGFloat x = kTbBtnGap;
+    g_immersiveBtn = [[PXImmersiveBtnView alloc] initWithFrame:NSMakeRect(x, 3, iconW, kTbBtnH)];
+    g_immersiveBtn.onClick = ^{ if (g_tbImmersiveFn) g_tbImmersiveFn(g_tbCtx); };
+    x += iconW + kTbIconGap;
+    g_panelBtn = [[PXPanelBtnView alloc] initWithFrame:NSMakeRect(x, 3, iconW, kTbBtnH)];
+    g_panelBtn.onClick = ^{ if (g_tbPanelFn) g_tbPanelFn(g_tbCtx); };
+    x += iconW + kTbIconGap;
+    g_exportBtn = [[PXExportBtnView alloc] initWithFrame:NSMakeRect(x, 3, kTbExportW, kTbBtnH)];
+    g_exportBtn.onClick = ^{ if (g_tbExportFn) g_tbExportFn(g_tbCtx); };
+    // x 已包含左侧 kTbBtnGap，右侧只再补 kTbRightGap，避免重复计算
+    CGFloat totalW = x + kTbExportW + kTbRightGap;
     g_exportContainer = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, totalW, 28)];
     [g_exportContainer addSubview:g_exportBtn];
     [g_exportContainer addSubview:g_panelBtn];

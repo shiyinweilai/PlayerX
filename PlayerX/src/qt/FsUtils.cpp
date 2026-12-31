@@ -66,7 +66,7 @@ static const QStringList kImageExts = {
     "gif", "svg", "heic", "heif", "avif"
 };
 
-static bool isImageFile(const QFileInfo& fi) {
+static bool isImageFileInfo(const QFileInfo& fi) {
     if (!fi.isFile()) return false;
     const QString suf = fi.suffix().toLower();
     if (suf.isEmpty()) return false;
@@ -74,6 +74,10 @@ static bool isImageFile(const QFileInfo& fi) {
         if (suf == e) return true;
     }
     return false;
+}
+
+bool FsUtils::isImageFile(const QString& path) const {
+    return isImageFileInfo(QFileInfo(path));
 }
 
 // macOS 隐私（TCC）受保护的家目录子目录：递归扫描时直接跳过，避免触发
@@ -108,6 +112,10 @@ static QString urlToLocal(const QUrl& url) {
         if (u.isLocalFile()) return u.toLocalFile();
     }
     return s;
+}
+
+bool FsUtils::isImageFileUrl(const QUrl& url) const {
+    return isImageFile(urlToLocal(url));
 }
 
 QStringList FsUtils::scanVideoFolderPath(const QString& dirPath, bool recursive) const {
@@ -199,7 +207,7 @@ QStringList FsUtils::scanImageFolderPath(const QString& dirPath, bool recursive)
                 if (!recursive) continue;
                 if (isProtectedDir(fi)) continue;
                 stack << fi.absoluteFilePath();
-            } else if (isImageFile(fi)) {
+            } else if (isImageFileInfo(fi)) {
                 const QString abs = fi.absoluteFilePath();
                 if (seen.contains(abs)) continue;
                 seen.insert(abs);

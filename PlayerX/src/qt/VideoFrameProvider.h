@@ -114,6 +114,8 @@ private:
 
     // 渲染相关
     QImage                            m_currentImage;   // 已缩放到 dstW×dstH 的 RGBA
+    QString                           m_imagePath;      // 当前静态图片通道路径（空=视频通道）
+    QImage                            m_staticImage;    // 静态图片原图缓存
     SwsContext*                       m_swsCtx{nullptr};
     int                               m_swsSrcW{0};
     int                               m_swsSrcH{0};

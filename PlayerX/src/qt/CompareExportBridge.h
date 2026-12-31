@@ -57,6 +57,9 @@ public:
                                  bool slideMode = false, double slideSpeed = 2.0,
                                  const QStringList& refImages = {});
 
+    // 外部（如全图片拼图）直接落盘后，用同一条 exportFinished 通知结果弹窗。
+    Q_INVOKABLE void notifyExternalFinished(bool ok, const QString& path);
+
     // 取消进行中的导出（若用户点了返回/清空时调用，避免野进程）。
     Q_INVOKABLE void cancelExport();
 

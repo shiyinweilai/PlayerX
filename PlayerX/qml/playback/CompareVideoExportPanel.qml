@@ -12,6 +12,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import PlayerX 1.0
+import PlayerX.ImageTools 1.0
 import "../common"
 
 ExportPanelFrame {
@@ -19,6 +20,7 @@ ExportPanelFrame {
     panelTitle: "导出对比视频"
 
     signal exportRequested()
+    signal settingsRequested()
 
     property string exportMode: "with_refs"   // hq | lossless | slide | with_refs
     property real slideSpeed: 5.0
@@ -33,6 +35,38 @@ ExportPanelFrame {
     property string windowDesc: ""
     property bool autoSlide: false
     property bool autoWithRefs: false
+    // 全图片时直接显示实际拼图结果（与导出一致：紧贴、无间隔、无黑边）
+    property bool allImages: false
+    property var collagePaths: []
+    property bool settingsVisible: false
+    property bool advancedSettingsOpen: false
+
+    function _refreshCollagePreview() {
+        if (!panel.allImages || panel.collagePaths.length === 0) {
+            panel.collagePreviewImage = undefined
+            return
+        }
+        var imgs = []
+        for (var i = 0; i < panel.collagePaths.length; ++i) {
+            var q = ImageBridge.thumbnail(panel.collagePaths[i], 1800)
+            if (q) imgs.push(q)
+        }
+        if (imgs.length === 0) { panel.collagePreviewImage = undefined; return }
+        var cols = 1
+        switch (Engine.layoutMode) {
+        case 1: cols = Math.min(imgs.length, 9); break
+        case 2: cols = 2; break
+        case 3: cols = 3; break
+        case 4: cols = 3; break
+        default: cols = 1; break
+        }
+        var rows = Math.max(1, Math.ceil(imgs.length / cols))
+        // 与导出完全一致：gap=0, tight=true, 无编号
+        panel.collagePreviewImage = ImageCompose.compose(imgs, rows, cols, 0, "#0a0a0e", 0, true)
+    }
+    property var collagePreviewImage: undefined
+    onAllImagesChanged: panel._refreshCollagePreview()
+    onCollagePathsChanged: panel._refreshCollagePreview()
 
     // 预览区按当前播放对比布局实时显示各路当前帧（复用主画面的 VideoFrameProvider，不另起解码）
     readonly property int _previewCols: {
@@ -55,8 +89,16 @@ ExportPanelFrame {
             Layout.preferredHeight: 132; radius: 4
             color: "#101012"; border.color: "#27272d"; border.width: 1
             clip: true
+            ImageDisplayItem {
+                visible: panel.allImages
+                anchors.fill: parent; anchors.margins: 3
+                image: panel.allImages && panel.collagePreviewImage ? panel.collagePreviewImage : ImageBridge.image(0)
+                fillBox: true
+                smooth: false
+                antialiasing: false
+            }
             GridLayout {
-                visible: !panel.autoSlide
+                visible: !panel.allImages && !panel.autoSlide
                 anchors.fill: parent; anchors.margins: 3
                 columns: panel._previewCols; rows: panel._previewRows
                 rowSpacing: 2; columnSpacing: 2
@@ -77,7 +119,7 @@ ExportPanelFrame {
             }
             // 滑动对比窗口：左半第 1 路、右半第 2 路、中间白线，直观表示导出滑动视频
             Item {
-                visible: panel.autoSlide
+                visible: !panel.allImages && panel.autoSlide
                 anchors.fill: parent; anchors.margins: 3
                 Item {
                     anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
@@ -117,32 +159,42 @@ ExportPanelFrame {
             text: panel.windowDesc; color: "#c8cbd0"; font.pixelSize: 11; wrapMode: Text.Wrap
         },
 
-        // ── 导出质量（仅高保真 / 完整还原；窗口内容与滑动由内部自动判断）──
-        Text { text: "导出质量"; color: "#9a9fa8"; font.pixelSize: 11; Layout.fillWidth: true
-               Layout.leftMargin: 16; Layout.rightMargin: 16 },
-        GridLayout {
+        // ── 高级设置（由底部设置按钮展开；默认隐藏高保真/完整还原）──
+        ColumnLayout {
+            visible: panel.advancedSettingsOpen
             Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
-            columns: 2; rowSpacing: 6; columnSpacing: 6
-            Repeater {
-                model: (!panel.autoSlide && !panel.autoWithRefs)
-                       ? [{ key: "hq", label: "高保真 mp4" },
-                          { key: "lossless", label: "完整还原（无损）" }]
-                       : [{ key: "hq", label: "高保真 mp4" }]
-                delegate: Rectangle {
-                    required property var modelData
-                    readonly property bool ok: !panel.autoSlide && !panel.autoWithRefs
-                        || (modelData.key === "hq")
-                    readonly property bool active: panel.exportMode === modelData.key
-                    Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 4
-                    color: active ? "#f3f3f5" : (modeMa.containsMouse && ok ? "#26262c" : "#1e1e22")
-                    border.color: active ? "#f3f3f5" : "#3a3a42"; border.width: 1
-                    opacity: ok ? 1.0 : 0.45
-                    Text { anchors.centerIn: parent; text: modelData.label
-                        color: active ? "#111114" : "#f3f3f5"; font.pixelSize: 11; font.bold: active }
-                    MouseArea { id: modeMa; anchors.fill: parent; hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: { if (ok) panel.exportMode = modelData.key } }
+            spacing: 6
+            Text {
+                visible: !panel.allImages && !panel.autoSlide && !panel.autoWithRefs
+                text: "导出质量"; color: "#9a9fa8"; font.pixelSize: 11; Layout.fillWidth: true
+            }
+            GridLayout {
+                visible: !panel.allImages && !panel.autoSlide && !panel.autoWithRefs
+                Layout.fillWidth: true; columns: 2; rowSpacing: 6; columnSpacing: 6
+                Repeater {
+                    model: [{ key: "hq", label: "高保真 mp4" },
+                            { key: "lossless", label: "完整还原（无损）" }]
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool active: panel.exportMode === modelData.key
+                        Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 4
+                        color: active ? "#f3f3f5" : (qualityMa.containsMouse ? "#26262c" : "#1e1e22")
+                        border.color: active ? "#f3f3f5" : "#3a3a42"; border.width: 1
+                        Text { anchors.centerIn: parent; text: modelData.label
+                            color: active ? "#111114" : "#f3f3f5"; font.pixelSize: 11; font.bold: active }
+                        MouseArea { id: qualityMa; anchors.fill: parent; hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: panel.exportMode = modelData.key }
+                    }
                 }
+            }
+            Text {
+                visible: panel.allImages || panel.autoSlide || panel.autoWithRefs
+                Layout.fillWidth: true
+                text: panel.allImages ? "图片拼图按紧贴、无间隔导出，无额外参数"
+                      : (panel.autoSlide ? "滑动对比按当前窗口自动导出，仅可调上方滑动耗时"
+                                         : "含参考图按当前窗口自动导出，走高保真")
+                color: "#9a9fa8"; font.pixelSize: 11; wrapMode: Text.Wrap
             }
         },
 
@@ -198,6 +250,28 @@ ExportPanelFrame {
                     onClicked: Fs.revealInFileManager(panel.exportPath) }
             }
             Item { visible: panel.exportPath.length === 0; Layout.fillWidth: true }
+            Rectangle {
+                visible: panel.settingsVisible
+                Layout.preferredWidth: 28; Layout.preferredHeight: 28; radius: 4
+                color: setMa.containsMouse ? "#33333a" : "#1e1e22"
+                border.color: panel.advancedSettingsOpen ? "#f3f3f5" : "#3a3a42"; border.width: 1
+                Item {
+                    anchors.centerIn: parent
+                    width: 14; height: 14
+                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; y: 2; height: 1.4; color: "#e8e8ec" }
+                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; y: 6.3; height: 1.4; color: "#e8e8ec" }
+                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; y: 10.6; height: 1.4; color: "#e8e8ec" }
+                    Rectangle { x: 8; y: 0.4; width: 3.6; height: 3.6; radius: 1.8; color: "#e8e8ec" }
+                    Rectangle { x: 3.4; y: 4.7; width: 3.6; height: 3.6; radius: 1.8; color: "#e8e8ec" }
+                    Rectangle { x: 9; y: 9; width: 3.6; height: 3.6; radius: 1.8; color: "#e8e8ec" }
+                }
+                MouseArea { id: setMa; anchors.fill: parent; hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        panel.advancedSettingsOpen = !panel.advancedSettingsOpen
+                        panel.settingsRequested()
+                    } }
+            }
             Rectangle {
                 Layout.preferredWidth: 84; Layout.preferredHeight: 28; radius: 4
                 opacity: panel.canExport ? 1.0 : 0.45
