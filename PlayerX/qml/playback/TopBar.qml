@@ -22,6 +22,16 @@ ToolBar {
     property var ratingToast: null
     property var exportResultDialog: null
 
+    // 登录态/账号切换后主动探测一次服务器在线状态：底栏用户图标需要它着色，
+    // 不能等用户点开登录面板才探测。Rating.probeServerOnline 内部有 3s 超时与去抖。
+    Connections {
+        target: typeof Rating !== "undefined" ? Rating : null
+        function onCurrentUserChanged() {
+            if (typeof Rating !== "undefined" && String(Rating.currentUser || "").trim().length > 0)
+                Rating.probeServerOnline()
+        }
+    }
+
     // 监听独立导出桥接：开始 → 弹共用进度面板，成功 → 同面板切成功态，
     // 失败 → 同面板切失败态。普通导出 / 完整还原 / 滑动导出共用这一套。
     property string _exportResultText: ""
@@ -67,6 +77,8 @@ ToolBar {
             ratingToast: ratingToast
         })
         console.log("[TaskUpdate] TopBar 自身的 MainLogic.js 模块副本已初始化，铃铛应可正常工作")
+        if (typeof Rating !== "undefined" && String(Rating.currentUser || "").trim().length > 0)
+            Rating.probeServerOnline()
     }
 
     height: 44
@@ -130,6 +142,15 @@ ToolBar {
             anchors.bottom: parent.bottom
             height: 1
             color: "#000"
+        }
+        // 左侧栏右边界竖线延伸到底栏底部（与 LeftNavBar 的 #26262e 1px 对齐）
+        Rectangle {
+            visible: topBar.root && !topBar.root.immersive
+            x: 183
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: 1
+            color: "#26262e"
         }
     }
 
@@ -235,25 +256,21 @@ ToolBar {
         }
     }
 
-    RowLayout {
-        anchors.fill: parent
-        anchors.leftMargin: 8
-        anchors.rightMargin: 10
-        anchors.topMargin: 5
-        anchors.bottomMargin: 6
-        spacing: 6
-
-        // 打开 / 多组对比 入口已统一收纳到顶部系统菜单栏【文件】。
-        // 这里只保留一个 fillWidth 的 spacer，把后面的播放控制组推到工具栏右端。
+    // 左侧栏底部三枚图标：右对齐到左侧栏右边界（留 12px 内边距）
+        Row {
+            id: bottomLeftIcons
+            visible: topBar.root && !topBar.root.immersive
+            x: (topBar.root && !topBar.root.immersive) ? 184 - 8 - 78 : -1000
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+            z: 2
 
         // ── 任务更新常驻入口按钮（🔔）紧贴 📱 按钮左侧 ──────────
         Button {
             id: taskUpdateEntryBtn
             // 始终常驻显示
             visible: true
-            Layout.preferredWidth: 32
-            Layout.preferredHeight: 28
-            Layout.alignment: Qt.AlignVCenter
+            width: 22; height: 28
             hoverEnabled: true
 
             // 有待更新：切换面板；无待更新：主动抓取一次并打开卡片展示全部配置
@@ -290,20 +307,15 @@ ToolBar {
                 return cnt > 0 ? "远程有 " + cnt + " 个任务更新（点击查看）" : "点击检测远程任务更新"
             }
 
-            background: Rectangle {
-                color: taskUpdateEntryBtn.down ? "#4a4a55"
-                      : taskUpdateEntryBtn.hovered ? "#33333a" : "#202024"
-                border.color: "#33ffffff"
-                border.width: 1
-                radius: 5
-            }
+            background: Rectangle { color: "transparent" }
             contentItem: Item {
                 Text {
                     id: bellIcon
                     anchors.centerIn: parent
                     text: "🔔"
                     font.pixelSize: 14
-                    opacity: taskUpdateEntryBtn._checking ? 0.5 : 1.0
+                    opacity: taskUpdateEntryBtn._checking ? 0.5
+                           : (taskUpdateEntryBtn.hovered ? 0.85 : 1.0)
                     Behavior on opacity { NumberAnimation { duration: 200 } }
                     transformOrigin: Item.Center
 
@@ -353,9 +365,7 @@ ToolBar {
         Button {
             id: phoneAspectBtn
             text: "📱"
-            Layout.preferredWidth: 32
-            Layout.preferredHeight: 28
-            Layout.alignment: Qt.AlignVCenter
+            width: 22; height: 28
             hoverEnabled: true
             onClicked: phoneAspectPopup.openAt(phoneAspectBtn)
             ToolTip.visible: hovered
@@ -363,17 +373,11 @@ ToolBar {
             ToolTip.text: (root.phoneFixedActive || root.phoneAspectRatio > 0)
                           ? ("已锁定显示尺寸：" + root.phoneAspectLabel + "（点击切换/关闭）")
                           : "锁定视频显示尺寸（点击选择常见手机机型或自定义 W×H）"
-            background: Rectangle {
-                color: phoneAspectBtn.down ? "#4a4a55"
-                      : phoneAspectBtn.hovered ? "#33333a"
-                      : ((root.phoneFixedActive || root.phoneAspectRatio > 0) ? "#2a2a32" : "#202024")
-                border.color: (root.phoneFixedActive || root.phoneAspectRatio > 0) ? "#0fa085" : "#3a3a42"
-                border.width: 1
-                radius: 5
-            }
+            background: Rectangle { color: "transparent" }
             contentItem: Text {
                 text: phoneAspectBtn.text
-                color: (root.phoneFixedActive || root.phoneAspectRatio > 0) ? "#7fe5cc" : "#e8e8ec"
+                color: (root.phoneFixedActive || root.phoneAspectRatio > 0) ? "#7fe5cc"
+                     : phoneAspectBtn.hovered ? "#ffffff" : "#c8c8d0"
                 font.pixelSize: 14
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
@@ -815,7 +819,7 @@ ToolBar {
                                 anchors.rightMargin: 12
                                 text: model.label
                                 color: "#9aa0a6"
-                                font.pixelSize: 11
+                                font.pixelSize: 13
                                 font.bold: true
                                 elide: Text.ElideRight
                                 verticalAlignment: Text.AlignVCenter
@@ -936,9 +940,7 @@ ToolBar {
         Button {
             id: refToggleBtn
             text: "🖼"
-            Layout.preferredWidth: 32
-            Layout.preferredHeight: 28
-            Layout.alignment: Qt.AlignVCenter
+            width: 22; height: 28
             hoverEnabled: true
             onClicked: root.refSidebarVisible = !root.refSidebarVisible
             ToolTip.visible: hovered
@@ -948,25 +950,100 @@ ToolBar {
                           : (root.refHasCurrent
                              ? "显示参考图与提示词（当前文件夹已绑定）"
                              : "显示参考图侧边栏与提示词底栏")
-            background: Rectangle {
-                color: refToggleBtn.down ? "#4a4a55"
-                      : refToggleBtn.hovered ? "#33333a"
-                      : (root.refSidebarVisible ? "#2a2a32" : "#202024")
-                border.color: root.refSidebarVisible ? "#0fa085"
-                              : (root.refHasCurrent ? "#3d6c66" : "#3a3a42")
-                border.width: 1
-                radius: 5
-            }
+            background: Rectangle { color: "transparent" }
             contentItem: Text {
                 text: refToggleBtn.text
-                color: root.refSidebarVisible ? "#7fe5cc" : "#e8e8ec"
-                font.pixelSize: 14
+                color: root.refSidebarVisible ? "#7fe5cc"
+                     : refToggleBtn.hovered ? "#ffffff" : "#c8c8d0"
+                font.pixelSize: 13
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
         }
+        }
 
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 2
+        anchors.rightMargin: 10
+        anchors.topMargin: 5
+        anchors.bottomMargin: 6
+        spacing: 6
 
+        // 打开 / 多组对比 入口已统一收纳到顶部系统菜单栏【文件】。
+        // 这里只保留一个 fillWidth 的 spacer，把后面的播放控制组推到工具栏右端。
+
+        // ── 用户中心入口（参考图风格：左头像 + 在线名字 / 离线）──
+        Button {
+            id: accountEntryBtn
+            readonly property string userName: (typeof Rating !== "undefined")
+                                              ? String(Rating.currentUser || "").trim() : ""
+            readonly property bool loggedIn: userName.length > 0
+            readonly property bool highlight: root.loginDialogOpen
+            readonly property bool _hasRating: typeof Rating !== "undefined"
+            readonly property string serverStatus: (_hasRating && loggedIn)
+                                                  ? String(Rating.serverOnline) : "unset"
+            readonly property bool online: loggedIn && serverStatus === "online"
+            readonly property color statusColor: serverStatus === "online"  ? "#5ec269"
+                                               : serverStatus === "offline" ? "#e0566b"
+                                               : serverStatus === "probing" ? "#e8b93e"
+                                               : loggedIn ? "#e8e8ec" : "#8a8a96"
+            Layout.preferredWidth: 66
+            Layout.preferredHeight: 28
+            Layout.alignment: Qt.AlignVCenter
+            hoverEnabled: true
+            ToolTip.visible: hovered
+            ToolTip.delay: 400
+            ToolTip.text: loggedIn ? ("用户中心：" + userName + (online ? "（在线）" : "（离线）"))
+                                   : "登录 / 用户中心"
+            onClicked: root._toggleLoginDialog()
+            background: Rectangle {
+                color: accountEntryBtn.highlight ? "#2a2a32"
+                     : accountEntryBtn.hovered ? "#202024" : "transparent"
+                radius: 5
+            }
+            contentItem: Item {
+                Canvas {
+                    id: userAvatar
+                    width: 16; height: 16
+                    anchors.left: parent.left; anchors.leftMargin: 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    property color iconColor: accountEntryBtn.serverStatus === "online" ? "#5ec269"
+                                              : accountEntryBtn.serverStatus === "offline" ? "#e0566b"
+                                              : accountEntryBtn.loggedIn ? "#e8e8ec" : "#8a8a96"
+                    onIconColorChanged: requestPaint()
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.reset()
+                        ctx.lineWidth = 1.4
+                        ctx.strokeStyle = iconColor
+                        ctx.lineCap = "round"
+                        ctx.lineJoin = "round"
+                        ctx.beginPath(); ctx.arc(8, 5.2, 2.7, 0, Math.PI * 2); ctx.stroke()
+                        ctx.beginPath(); ctx.arc(8, 17, 6.2, Math.PI * 1.17, Math.PI * 1.83); ctx.stroke()
+                        if (accountEntryBtn.loggedIn && accountEntryBtn.serverStatus !== "online") {
+                            ctx.fillStyle = accountEntryBtn.statusColor
+                            ctx.beginPath(); ctx.arc(13.5, 12.5, 2.4, 0, Math.PI * 2); ctx.fill()
+                        }
+                    }
+                }
+                Text {
+                    anchors.left: userAvatar.right; anchors.leftMargin: 6
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: !accountEntryBtn.loggedIn ? "登录"
+                          : (accountEntryBtn.online ? accountEntryBtn.userName : "离线")
+                    color: accountEntryBtn.online ? "#e8e8ec"
+                         : accountEntryBtn.serverStatus === "offline" ? "#e0566b"
+                         : "#a8a8b2"
+                    font.pixelSize: 12
+                    font.weight: accountEntryBtn.online ? Font.Medium : Font.Normal
+                    elide: Text.ElideRight
+                }
+            }
+        }
+
+        // 左侧栏三个图标：以左侧栏右边界 x=184 右对齐，间距 10
         // ── "更新可用"胶囊按钮（紧邻参考图按钮右侧）──
         // 设计：原本浮在窗口右上角，会遮挡视频画面/控制条；改为常驻在底部
         //       工具栏左侧，与"参考图"切换按钮同行。仅在 Updater.updateAvailable
