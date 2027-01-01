@@ -121,25 +121,17 @@ Item {
     }
 
     // 激活选中的文件：
-    //   · 码流：始终只保留一个 slot。点任一码流先 closeAll 再打开该文件，
-    //     底部不会出现 1/2/3/4 多槽位，依次单击即依次切换画面。
-    //   · YUV：沿用多 slot 打开（最多 9 个）。
+    //   · 普通单击：只打开/切换到这一个（YUV / 码流一致，单 slot）。
+    //   · Ctrl/Shift 多选后点「开始分析」：YUV 一次打开全部选中文件（最多 9 个）；
+    //     码流仍只保留单 slot，避免出现 1/2/3/4。
     function openSelected() {
-        const sel = _selectedPaths()
+        const sel = _selectedPathsOfKind(ma.activeKind)
         if (sel.length === 0) return
-        const yuvs = [], streams = []
-        for (let i = 0; i < sel.length; ++i) {
-            if (kindOf(sel[i]) === "yuv") yuvs.push(sel[i])
-            else streams.push(sel[i])
-        }
-        if (yuvs.length > 0) {
-            ma.activeKind = "yuv"
-            YuvBridge.openFiles(yuvs.slice(0, 9))
-        }
-        if (streams.length > 0) {
-            ma.activeKind = "stream"
-            const p = streams[0]
-            // 只保留单 slot：先清掉旧的，再打开当前选中的第一个
+        if (ma.activeKind === "yuv") {
+            YuvBridge.closeAll()
+            YuvBridge.openFiles(sel.slice(0, 9))
+        } else {
+            const p = sel[0]
             StreamBridge.closeAll()
             const slot = StreamBridge.openFile(p)
             if (slot >= 0) {
@@ -147,6 +139,13 @@ Item {
                 else ma._pendingStreamSlot = slot
             }
         }
+    }
+    function visibleItems() {
+        const q = ma.query.trim().toLowerCase()
+        return ma.historyItems.filter(function(it) {
+            if (ma.activeKind && it.kind !== ma.activeKind) return false
+            return !q || ma.baseName(it.path).toLowerCase().indexOf(q) >= 0
+        })
     }
     function _selectedPaths() {
         const out = []
@@ -157,9 +156,64 @@ Item {
         }
         return out
     }
+    function _selectedPathsOfKind(kind) {
+        const out = []
+        const items = visibleItems()
+        for (let i = 0; i < items.length; ++i) {
+            const it = items[i]
+            if (it.kind === kind && _selectedFiles[it.path]) out.push(it.path)
+        }
+        return out
+    }
+    function isKindOpen(kind) {
+        if (kind === "yuv") return YuvBridge.slotCount > 0
+        return StreamBridge.slotCount > 0
+    }
+    function finishDrag(path, rootX, rootY) {
+        const inCenter = ma._dragInCenter
+        ma._manualDragging = false
+        ma._dragInCenter = false
+        ma._draggingPath = ""
+        if (inCenter) ma.addToOpen(path)
+    }
+    function addToOpen(path) {
+        const k = kindOf(path)
+        if (k === "yuv") {
+            const paths = []
+            for (let s = 0; s < YuvBridge.slotCount; ++s) {
+                const p = YuvBridge.filePath(s)
+                if (p && p.length > 0) paths.push(p)
+            }
+            if (paths.indexOf(path) >= 0) return
+            if (paths.length >= 9) return
+            paths.push(path)
+            YuvBridge.openFiles(paths)
+            ma.activeKind = "yuv"
+        } else {
+            for (let s = 0; s < StreamBridge.slotCount; ++s) {
+                if (StreamBridge.hasFile(s) && StreamBridge.filePath(s) === path) {
+                    ma.activeKind = "stream"
+                    if (streamHost.item) streamHost.item.currentSlot = s
+                    return
+                }
+            }
+            const slot = StreamBridge.openFile(path)
+            if (slot >= 0) {
+                ma.activeKind = "stream"
+                if (streamHost.item) streamHost.item.currentSlot = slot
+                else ma._pendingStreamSlot = slot
+            }
+        }
+    }
     property var _selectedFiles: ({})
     property int _anchorIndex: -1
     property int _pendingStreamSlot: -1
+    property string _draggingPath: ""
+    property string _suppressClickPath: ""
+    property bool _manualDragging: false
+    property bool _dragInCenter: false
+    property real _dragX: 0
+    property real _dragY: 0
 
     Component.onCompleted: refreshHistory()
     Timer {
@@ -233,12 +287,25 @@ Item {
             // 第二行：全部 / 项数 / 开始分析
             RowLayout {
                 Layout.fillWidth: true; Layout.preferredHeight: 28; spacing: 6
+                // 顶部 tab：YUV / 码流
                 Rectangle {
-                    Layout.preferredWidth: 54; Layout.preferredHeight: 24; radius: 4
-                    color: "#2a2a32"
-                    Text { anchors.centerIn: parent; text: "全部"; color: "#e8e8ec"; font.pixelSize: 11 }
+                    Layout.preferredWidth: 52; Layout.preferredHeight: 24; radius: 4
+                    color: ma.activeKind === "yuv" ? "#2a2a32" : "transparent"
+                    Text { anchors.centerIn: parent; text: "YUV"; color: ma.activeKind === "yuv" ? "#e8e8ec" : "#8a8a96"; font.pixelSize: 11; font.bold: ma.activeKind === "yuv" }
+                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 2; color: ma.activeKind === "yuv" ? "#3b8ef2" : "transparent" }
+                    MouseArea {
+                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                        onClicked: ma.activeKind = "yuv"
+                    }
                 }
-                Text { text: ma.historyItems.length + " 项"; color: "#6a6f76"; font.pixelSize: 11 }
+                Rectangle {
+                    Layout.preferredWidth: 52; Layout.preferredHeight: 24; radius: 4
+                    color: ma.activeKind === "stream" ? "#2a2a32" : "transparent"
+                    Text { anchors.centerIn: parent; text: "码流"; color: ma.activeKind === "stream" ? "#e8e8ec" : "#8a8a96"; font.pixelSize: 11; font.bold: ma.activeKind === "stream" }
+                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 2; color: ma.activeKind === "stream" ? "#3b8ef2" : "transparent" }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ma.activeKind = "stream" }
+                }
+                Text { text: ma.visibleItems().length + " 项"; color: "#6a6f76"; font.pixelSize: 11 }
                 Item { Layout.fillWidth: true }
                 Rectangle {
                     Layout.preferredWidth: 76; Layout.preferredHeight: 26; radius: 5
@@ -253,25 +320,26 @@ Item {
                 id: assetGrid
                 Layout.fillWidth: true; Layout.fillHeight: true
                 clip: true
-                model: {
-                    const q = ma.query.trim().toLowerCase()
-                    return q ? ma.historyItems.filter(it => ma.baseName(it.path).toLowerCase().indexOf(q) >= 0)
-                             : ma.historyItems
-                }
+                model: ma.visibleItems()
                 cellWidth: width / 2
                 cellHeight: cellWidth * 0.72 + 38
                 boundsBehavior: Flickable.StopAtBounds
                 delegate: Rectangle {
+                    id: assetCard
                     required property var modelData
                     required property int index
                     readonly property string p: String(modelData.path)
                     readonly property string kind: String(modelData.kind)
                     readonly property string thumb: String(ma._thumbCache[p] || "")
                     readonly property bool selected: !!ma._selectedFiles[p]
+                    property bool suppressClick: false
                     width: assetGrid.cellWidth - 8; height: assetGrid.cellHeight - 8
                     radius: 5; color: "#1e1e24"
                     border.width: selected ? 2 : 1
                     border.color: selected ? "#3a78c8" : "#2c2c34"
+
+                    // 拖拽代理放在整个工作区根层（见下方 globalDragProxy），
+                    // 避免被左侧栏 libraryPanel 的 clip 裁住。
 
                     Rectangle {
                         anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
@@ -302,12 +370,58 @@ Item {
                         Text { Layout.fillWidth: true; text: ma.baseName(p); color: "#e8e8ec"; font.pixelSize: 10; elide: Text.ElideRight }
                         Text { Layout.fillWidth: true; text: p; color: "#6a6f76"; font.pixelSize: 8; elide: Text.ElideMiddle }
                     }
+                    // 拖拽参考媒体剪辑 ImageEditorLibrary：preventStealing + 手动跟随根层拖影，
+                    // 避免 GridView 抢手势或 libraryPanel.clip 裁住拖影。
                     MouseArea {
+                        id: cardDragMa
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                        hoverEnabled: true
+                        preventStealing: true
+                        property bool dragging: false
+                        property real pressX: 0
+                        property real pressY: 0
+                        onPressed: (m) => {
+                            if (m.button === Qt.LeftButton) {
+                                const pt = cardDragMa.mapToItem(ma, m.x, m.y)
+                                pressX = pt.x; pressY = pt.y
+                                dragging = false
+                                ma._draggingPath = p
+                            }
+                        }
+                        onPositionChanged: (m) => {
+                            if (!(pressedButtons & Qt.LeftButton)) return
+                            const pt = cardDragMa.mapToItem(ma, m.x, m.y)
+                            if (!dragging) {
+                                if (Math.hypot(pt.x - pressX, pt.y - pressY) < 8) return
+                                dragging = true
+                                ma._manualDragging = true
+                                ma._suppressClickPath = p
+                            }
+                            ma._dragX = pt.x
+                            ma._dragY = pt.y
+                            const top = centerHost.mapToItem(ma, 0, 0)
+                            ma._dragInCenter = pt.x >= top.x && pt.x <= top.x + centerHost.width
+                                               && pt.y >= top.y && pt.y <= top.y + centerHost.height
+                        }
+                        onReleased: {
+                            if (dragging) ma.finishDrag(p, ma._dragX, ma._dragY)
+                            dragging = false
+                        }
+                        onCanceled: {
+                            ma._manualDragging = false
+                            ma._dragInCenter = false
+                            ma._draggingPath = ""
+                            dragging = false
+                        }
                         onClicked: (m) => {
+                            if (ma._suppressClickPath === p) {
+                                ma._suppressClickPath = ""
+                                return
+                            }
                             const ctrl = (m.modifiers & Qt.ControlModifier) !== 0
                             const shift = (m.modifiers & Qt.ShiftModifier) !== 0
                             let next = {}
+                            let shouldOpen = false
                             if (shift && ma._anchorIndex >= 0) {
                                 next = Object.assign({}, ma._selectedFiles)
                                 const lo = Math.min(ma._anchorIndex, index), hi = Math.max(ma._anchorIndex, index)
@@ -318,20 +432,15 @@ Item {
                                 if (next[p]) delete next[p]; else next[p] = true
                                 ma._anchorIndex = index
                             } else {
-                                next[p] = true
+                                next = { [p]: true }
                                 ma._anchorIndex = index
-                                // 单击码流：直接切换到这一个（始终单 slot）
-                                if (kind === "stream") {
-                                    ma.activeKind = "stream"
-                                    StreamBridge.closeAll()
-                                    const slot = StreamBridge.openFile(p)
-                                    if (slot >= 0) {
-                                        if (streamHost.item) streamHost.item.currentSlot = slot
-                                        else ma._pendingStreamSlot = slot
-                                    }
-                                }
+                                shouldOpen = true
                             }
                             ma._selectedFiles = next
+                            if (shouldOpen) {
+                                ma.activeKind = kind
+                                ma.openSelected()
+                            }
                         }
                         onDoubleClicked: {
                             ma._selectedFiles = ({ [p]: true })
@@ -340,6 +449,22 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    // ── 根层跟随拖影：与媒体剪辑一致，手动跟随鼠标，不受左栏 clip 或 GridView 抢手势影响 ──
+    Rectangle {
+        id: globalDragProxy
+        width: 120; height: 76; radius: 6
+        visible: ma._manualDragging
+        z: 1000
+        x: ma._dragX - width / 2
+        y: ma._dragY - height / 2
+        color: ma._dragInCenter ? "#cc2a5fc0" : "#cc2a3a55"
+        border.color: ma._dragInCenter ? "#9fc4ff" : "#6ba3f7"; border.width: ma._dragInCenter ? 2 : 1
+        Text {
+            anchors.centerIn: parent; text: ma.baseName(ma._draggingPath)
+            color: "#ffffff"; font.pixelSize: 11; elide: Text.ElideMiddle
         }
     }
 
@@ -381,11 +506,42 @@ Item {
         anchors.rightMargin: ma._rightOpen && !ma.fullscreenMode
             ? (ma.activeKind === "yuv" ? root.yuvSidebarUserWidth : root.streamSidebarUserWidth) : 0
 
+        // 手动拖拽进入中间预览区时显示提示；真正的新增打开由 finishDrag 判定
+        Rectangle {
+            anchors.fill: parent
+            visible: ma._manualDragging && ma._dragInCenter
+            z: 50
+            color: "#1a2a5fc0"
+            border.color: "#6ba3f7"; border.width: 2
+            Text { anchors.centerIn: parent; text: "松开以新增打开"; color: "#ffffff"; font.pixelSize: 16; font.bold: true }
+        }
+
         Loader {
             id: yuvHost; anchors.fill: parent
             active: ma.activeKind === "yuv" && YuvBridge.slotCount > 0
             source: "qrc:/yuv/YuvWindow.qml"
             onLoaded: { if (item && item.closeRequested) item.closeRequested.connect(function() { YuvBridge.closeAll() }) }
+        }
+        Binding {
+            target: yuvHost.item
+            property: "layoutMode"
+            value: ma.yuvView ? ma.yuvView.layoutMode : "auto"
+            when: yuvHost.item !== null
+            restoreMode: Binding.RestoreNone
+        }
+        Binding {
+            target: yuvHost.item
+            property: "gridColumns"
+            value: ma.yuvView ? ma.yuvView.gridColumns : 0
+            when: yuvHost.item !== null
+            restoreMode: Binding.RestoreNone
+        }
+        Binding {
+            target: yuvHost.item
+            property: "carouselIndex"
+            value: ma.yuvView ? ma.yuvView.carouselIndex : 0
+            when: yuvHost.item !== null
+            restoreMode: Binding.RestoreNone
         }
         Loader {
             id: streamHost; anchors.fill: parent
