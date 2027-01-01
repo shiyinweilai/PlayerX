@@ -72,7 +72,8 @@ void applyMacDarkAppearance();
 // 点击触发剪辑页的导出）。返回主界面的入口在剪辑页左侧栏的主页图标。
 void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
                                   void(*exportFn)(void*), void(*panelFn)(void*), void(*immersiveFn)(void*),
-                                  void(*libraryFn)(void*), void(*fullscreenFn)(void*));
+                                  void(*libraryFn)(void*), void(*fullscreenFn)(void*),
+                                  void(*mediaBackFn)(void*));
 // 登录菜单展开拦截：菜单栏「登录/评分人名」点击时在 menuWillOpen 阶段
 // 取消展开（永不出下拉）并回调此处，转而打开 QML 登录对话框。
 void installLoginMenuSuppressor(void* ctx, void(*fn)(void*));
@@ -111,6 +112,11 @@ static void onTitleBarLibraryToggleFromNative(void* ctx) {
 static void onTitleBarFullscreenToggleFromNative(void* ctx) {
     QMetaObject::invokeMethod(static_cast<QObject*>(ctx),
                               "_onTitleBarFullscreenToggle", Qt::QueuedConnection);
+}
+// 标题栏「返回主界面」按钮点击回调：转发到 _onTitleBarMediaBack()
+static void onTitleBarMediaBackFromNative(void* ctx) {
+    QMetaObject::invokeMethod(static_cast<QObject*>(ctx),
+                              "_onTitleBarMediaBack", Qt::QueuedConnection);
 }
 #endif
 
@@ -399,7 +405,8 @@ int main(int argc, char* argv[]) {
                                      &onTitleBarEditorPanelFromNative,
                                      &onTitleBarEditorImmersiveFromNative,
                                      &onTitleBarLibraryToggleFromNative,
-                                     &onTitleBarFullscreenToggleFromNative);
+                                     &onTitleBarFullscreenToggleFromNative,
+                                     &onTitleBarMediaBackFromNative);
         installLoginMenuSuppressor(rootObjs.first(), &openLoginDialogFromNative);
         // 标题栏公告文字（放在红绿灯右侧、标题位置，不占内容区；
         // 放不下时左右往复滚动）。内容即打分原则提示。

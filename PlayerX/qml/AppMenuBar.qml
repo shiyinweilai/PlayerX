@@ -122,9 +122,34 @@ MenuBar {
                 spacing: 4
 
                 Row {
-                    visible: appMenuBar.root && (appMenuBar.root._editorShown || appMenuBar.root._analysisExportShown)
+                    visible: appMenuBar.root && (appMenuBar.root._editorShown || appMenuBar.root._mediaShown)
                     spacing: 4
                     height: parent.height
+
+                // ─── 返回主界面（仅媒体分析，最左）──
+                Item {
+                    visible: appMenuBar.root && appMenuBar.root._titleBarMediaBackShown
+                    width: 26; height: parent.height
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 16; height: 16; color: backMa.containsMouse ? "#2a2e38" : "transparent"; radius: 3
+                        Canvas {
+                            anchors.centerIn: parent; width: 16; height: 16
+                            property color c: backMa.containsMouse ? "#e8e8ec" : "#c8c8d0"
+                            onCChanged: requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d"); ctx.reset()
+                                ctx.lineWidth = 1.4; ctx.strokeStyle = c; ctx.lineCap = "round"; ctx.lineJoin = "round"
+                                ctx.beginPath(); ctx.moveTo(1.2, 7.2); ctx.lineTo(8, 0.8); ctx.lineTo(14.8, 7.2); ctx.stroke()
+                                ctx.beginPath(); ctx.moveTo(3.0, 6.6); ctx.lineTo(3.0, 14.8); ctx.lineTo(13.0, 14.8); ctx.lineTo(13.0, 6.6); ctx.stroke()
+                            }
+                        }
+                        MouseArea {
+                            id: backMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: { if (appMenuBar.root) appMenuBar.root._onTitleBarMediaBack() }
+                        }
+                    }
+                }
 
                 // ─── 全屏按钮（媒体分析：同时收回所有侧栏；剪辑：切换沉浸）──
                 Item {

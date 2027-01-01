@@ -26,5 +26,6 @@ public:
     //（剪辑页顶栏自己显示返回 / 导出按钮）。
     Q_INVOKABLE void setEditorButtons(bool shown, bool exportEnabled,
                                       bool panelCollapsed = false, bool immersive = false,
-                                      int iconMode = 0, bool libraryCollapsed = false);
+                                      int iconMode = 0, bool libraryCollapsed = false,
+                                      bool mediaBackShown = false);
 };

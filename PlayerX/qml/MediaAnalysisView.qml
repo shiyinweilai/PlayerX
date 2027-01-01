@@ -468,41 +468,11 @@ Item {
         }
     }
 
-    // ── 顶部工具条：仅返回主界面；侧栏/全屏按钮统一在标题栏 ──
-    Rectangle {
-        id: topBar
-        anchors.left: libraryPanel.right; anchors.right: parent.right; anchors.top: parent.top
-        height: 36; color: "#141419"; border.color: "#26262e"; border.width: 1
-        RowLayout {
-            anchors.fill: parent; anchors.leftMargin: 10
-            Rectangle {
-                Layout.preferredWidth: 24; Layout.preferredHeight: 24; radius: 4
-                color: homeMa.containsMouse ? "#2a2e38" : "transparent"
-                Canvas {
-                    anchors.centerIn: parent; width: 16; height: 16
-                    property color c: homeMa.containsMouse ? "#e8e8ec" : "#9aa0a6"
-                    onCChanged: requestPaint()
-                    onPaint: {
-                        const ctx = getContext("2d"); ctx.reset()
-                        ctx.lineWidth = 1.4; ctx.strokeStyle = c; ctx.lineCap = "round"; ctx.lineJoin = "round"
-                        ctx.beginPath(); ctx.moveTo(2.2, 7.4); ctx.lineTo(8, 2.4); ctx.lineTo(13.8, 7.4); ctx.stroke()
-                        ctx.beginPath(); ctx.moveTo(4, 6.8); ctx.lineTo(4, 13.8); ctx.lineTo(12, 13.8); ctx.lineTo(12, 6.8); ctx.stroke()
-                    }
-                }
-                MouseArea {
-                    id: homeMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                    onClicked: root.currentTab = "home"
-                    ToolTip.visible: containsMouse; ToolTip.delay: 400; ToolTip.text: "返回主界面"
-                }
-            }
-        }
-    }
-
-    // ── 中间：实际渲染画面（仅开始后加载）──
+    // ── 中间：实际渲染画面（顶部不再占一行，返回主界面已移到标题栏右上角）──
     Item {
         id: centerHost
         anchors.left: libraryPanel.right; anchors.right: parent.right
-        anchors.top: topBar.bottom; anchors.bottom: parent.bottom
+        anchors.top: parent.top; anchors.bottom: parent.bottom
         anchors.rightMargin: ma._rightOpen && !ma.fullscreenMode
             ? (ma.activeKind === "yuv" ? root.yuvSidebarUserWidth : root.streamSidebarUserWidth) : 0
 

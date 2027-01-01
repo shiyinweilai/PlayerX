@@ -146,21 +146,22 @@ ApplicationWindow {
     readonly property bool _editorShown: root.currentTab === "image"
     readonly property bool _compareExportShown: root.currentTab === "play"
     // 媒体分析：渲染阶段（已加载文件）显示标题栏按钮
-    readonly property bool _analysisExportShown: root.currentTab === "media"
-                                                 && (YuvBridge.slotCount > 0 || StreamBridge.slotCount > 0)
-    readonly property bool _titleBarExportShown: _editorShown || _compareExportShown || _analysisExportShown
+    readonly property bool _mediaShown: root.currentTab === "media"
+    readonly property bool _analysisExportShown: _mediaShown
+    readonly property bool _titleBarExportShown: _editorShown || _compareExportShown || _mediaShown
     readonly property bool _titleBarExportEnabled: _editorShown
         ? (imageViewComp.editorView.editing && imageViewComp.editorView.clips.length > 0)
         : (_compareExportShown ? Engine.fileCount > 0 : true)
-    // 标题栏图标按钮模式：0=折叠+沉浸（剪辑）；1=仅导出（播放对比）；2=左侧栏+右侧栏+全屏（媒体分析）
-    readonly property int _titleBarIconMode: _editorShown ? 0 : (_analysisExportShown ? 2 : 1)
+    // 标题栏图标按钮模式：0=折叠+沉浸（剪辑）；1=仅导出（播放对比）；3=返回主界面+左侧栏+右侧栏+全屏（媒体分析）
+    readonly property int _titleBarIconMode: _editorShown ? 0 : (_mediaShown ? 3 : 1)
     // 剪辑页右侧属性面板 / 沉浸模式状态：同步到标题栏图标按钮
     // 媒体分析：右侧栏打开 = 按钮右侧填充；收起 = 不填充
     readonly property bool _editorPanelCollapsed: _editorShown
         ? imageViewComp.editorView.inspectorHidden
         : (_analysisExportShown ? !rightSidebarOpen : true)
-    readonly property bool _editorLibraryCollapsed: _analysisExportShown
+    readonly property bool _editorLibraryCollapsed: _mediaShown
         ? (mediaAnalysisView && mediaAnalysisView.libraryCollapsed) : false
+    readonly property bool _titleBarMediaBackShown: _mediaShown
     readonly property bool _editorImmersive: _editorShown && imageViewComp.editorView.immersive
     on_TitleBarExportShownChanged: root.syncNoticeBar()
     on_TitleBarExportEnabledChanged: root.syncNoticeBar()
@@ -168,12 +169,14 @@ ApplicationWindow {
     on_EditorPanelCollapsedChanged: root.syncNoticeBar()
     on_EditorLibraryCollapsedChanged: root.syncNoticeBar()
     on_EditorImmersiveChanged: root.syncNoticeBar()
+    on_TitleBarMediaBackShownChanged: root.syncNoticeBar()
     function syncNoticeBar() {
         if (typeof NoticeBar === "undefined" || !NoticeBar) return
         NoticeBar.setVisible(root.currentTab === "play")
         NoticeBar.setEditorButtons(root._titleBarExportShown, root._titleBarExportEnabled,
                                    root._editorPanelCollapsed, root._editorImmersive,
-                                   root._titleBarIconMode, root._editorLibraryCollapsed)
+                                   root._titleBarIconMode, root._editorLibraryCollapsed,
+                                   root._titleBarMediaBackShown)
     }
 
     // 标题栏「导出」按钮：按当前模块分流，媒体剪辑走导出弹窗，播放对比走原导出设置弹窗，
@@ -215,6 +218,10 @@ ApplicationWindow {
     function _onTitleBarEditorImmersive() {
         if (!root._editorShown) return
         imageViewComp.editorView.immersive = !imageViewComp.editorView.immersive
+    }
+    // 标题栏「返回主界面」按钮：媒体分析工作区
+    function _onTitleBarMediaBack() {
+        root.currentTab = "home"
     }
     // 标题栏「展开/收起左侧栏」按钮：媒体分析工作区左侧素材库
     function _onTitleBarLibraryToggle() {

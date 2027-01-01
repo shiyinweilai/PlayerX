@@ -31,12 +31,13 @@ static void (*g_tbPanelFn)(void*) = nullptr;
 static void (*g_tbImmersiveFn)(void*) = nullptr;
 static void (*g_tbLibraryFn)(void*) = nullptr;
 static void (*g_tbFullscreenFn)(void*) = nullptr;
+static void (*g_tbMediaBackFn)(void*) = nullptr;
 // 导出按钮是否显示（图片剪辑 / 播放对比 / YUV 分析界面显示）
 static BOOL g_editorShown = NO;
 // 标题栏图标按钮模式：
 //   0 = 剪辑：右侧栏折叠 + 沉浸/全屏 + 导出
 //   1 = 播放对比：仅导出
-//   2 = 媒体分析：左侧栏收起 + 右侧栏折叠 + 全屏 + 导出
+//   3 = 媒体分析：返回主界面 + 全屏 + 左侧栏 + 右侧栏 + 导出
 static int g_iconMode = 0;
 // 导出是否可用（时间线上有片段）；不可用时按钮变淡且不响应点击
 static BOOL g_exportEnabled = YES;
@@ -80,11 +81,39 @@ static BOOL g_libraryCollapsed = NO;
 static PXTitleBarButton* g_panelBtn = nil;
 static PXTitleBarButton* g_immersiveBtn = nil;
 static PXTitleBarButton* g_libraryBtn = nil;
+static PXTitleBarButton* g_mediaBackBtn = nil;
 
 @class PXExportBtnView;
 static PXExportBtnView* g_exportBtn = nil;
 static NSView* g_exportContainer = nil;
 static NSTitlebarAccessoryViewController* g_exportAcc = nil;
+
+// 「返回主界面」图标按钮：房子（媒体分析右上角），绘制尺寸严格 16×16
+// 注意：AppKit 的 NSView 坐标系原点在左下，y 向上；屋顶要在上方，
+// 因此屋顶 y 值应大于屋身底部 y 值（与 QML Canvas 的 y 向下写法相反）。
+@interface PXMediaBackBtnView : PXTitleBarButton @end
+@implementation PXMediaBackBtnView
+- (void)drawRect:(NSRect)dirtyRect {
+    NSColor* fg = [NSColor labelColor];
+    NSRect b = self.bounds;
+    CGFloat iconS = 16.0;
+    CGFloat x0 = (b.size.width - iconS) / 2.0;
+    CGFloat y0 = (b.size.height - iconS) / 2.0;
+    [fg setStroke];
+    NSBezierPath* p = [NSBezierPath bezierPath];
+    // 屋顶：左(1.2, 8.8) → 顶(8, 15.2) → 右(14.8, 8.8)
+    [p moveToPoint:NSMakePoint(x0 + 1.2, y0 + 8.8)];
+    [p lineToPoint:NSMakePoint(x0 + 8.0, y0 + 15.2)];
+    [p lineToPoint:NSMakePoint(x0 + 14.8, y0 + 8.8)];
+    // 屋身：上边在 y=9.4，底部在 y=1.2（AppKit y 向上）
+    [p moveToPoint:NSMakePoint(x0 + 3.0, y0 + 9.4)];
+    [p lineToPoint:NSMakePoint(x0 + 3.0, y0 + 1.2)];
+    [p lineToPoint:NSMakePoint(x0 + 13.0, y0 + 1.2)];
+    [p lineToPoint:NSMakePoint(x0 + 13.0, y0 + 9.4)];
+    p.lineWidth = 1.4;
+    [p stroke];
+}
+@end
 
 // 「展开/收起面板」图标按钮：圆角方框 + 靠右竖线 + 右侧栏展开时右半填充
 // 图标尺寸 16×16；右侧填充只在保存/恢复图形状态期间裁剪，
@@ -225,21 +254,26 @@ static NSTitlebarAccessoryViewController* g_exportAcc = nil;
 
 void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
                                   void(*exportFn)(void*), void(*panelFn)(void*), void(*immersiveFn)(void*),
-                                  void(*libraryFn)(void*), void(*fullscreenFn)(void*)) {
+                                  void(*libraryFn)(void*), void(*fullscreenFn)(void*),
+                                  void(*mediaBackFn)(void*)) {
     g_tbCtx = ctx;
     g_tbExportFn = exportFn;
     g_tbPanelFn = panelFn;
     g_tbImmersiveFn = immersiveFn;
     g_tbLibraryFn = libraryFn;
     g_tbFullscreenFn = fullscreenFn;
+    g_tbMediaBackFn = mediaBackFn;
     if (!win) return;
     NSView* view = reinterpret_cast<NSView*>(win->winId());
     NSWindow* nswin = [view window];
     if (!nswin) return;
 
     CGFloat iconW = 26.0;
-    // 从左到右：全屏、左侧栏开关、右侧栏开关、导出（导出在最右侧）
+    // 从左到右：返回主界面、全屏、左侧栏开关、右侧栏开关、导出（导出在最右侧）
     CGFloat x = kTbBtnGap;
+    g_mediaBackBtn = [[PXMediaBackBtnView alloc] initWithFrame:NSMakeRect(x, 3, iconW, kTbBtnH)];
+    g_mediaBackBtn.onClick = ^{ if (g_tbMediaBackFn) g_tbMediaBackFn(g_tbCtx); };
+    x += iconW + kTbIconGap;
     g_immersiveBtn = [[PXImmersiveBtnView alloc] initWithFrame:NSMakeRect(x, 3, iconW, kTbBtnH)];
     g_immersiveBtn.onClick = ^{ if (g_tbFullscreenFn) g_tbFullscreenFn(g_tbCtx); };
     x += iconW + kTbIconGap;
@@ -258,6 +292,7 @@ void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
     [g_exportContainer addSubview:g_panelBtn];
     [g_exportContainer addSubview:g_libraryBtn];
     [g_exportContainer addSubview:g_immersiveBtn];
+    [g_exportContainer addSubview:g_mediaBackBtn];
     g_exportAcc = [[NSTitlebarAccessoryViewController alloc] init];
     g_exportAcc.layoutAttribute = NSLayoutAttributeRight;
     g_exportAcc.view = g_exportContainer;
@@ -272,16 +307,18 @@ void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
 // panelCollapsed：右侧属性面板是否收起；immersive：是否沉浸模式
 void updateTitleBarEditorButtons(bool shown, bool exportEnabled,
                                  bool panelCollapsed, bool immersive, int iconMode,
-                                 bool libraryCollapsed) {
+                                 bool libraryCollapsed, bool mediaBackShown) {
     BOOL sh = shown ? YES : NO;
     BOOL en = exportEnabled ? YES : NO;
     BOOL pc = panelCollapsed ? YES : NO;
     BOOL im = immersive ? YES : NO;
     BOOL lc = libraryCollapsed ? YES : NO;
+    BOOL mb = mediaBackShown ? YES : NO;
     int mode = iconMode;
     if (sh == g_editorShown && en == g_exportEnabled
             && pc == g_panelCollapsed && im == g_immersive
-            && mode == g_iconMode && lc == g_libraryCollapsed) return;
+            && mode == g_iconMode && lc == g_libraryCollapsed
+            && mb == (g_mediaBackBtn && !g_mediaBackBtn.hidden)) return;
     g_editorShown = sh;
     g_exportEnabled = en;
     g_panelCollapsed = pc;
@@ -289,17 +326,21 @@ void updateTitleBarEditorButtons(bool shown, bool exportEnabled,
     g_iconMode = mode;
     g_libraryCollapsed = lc;
     g_exportContainer.hidden = !sh;
-    // mode 0=剪辑（右侧栏+沉浸）、1=播放对比（仅导出）、2=媒体分析（左侧栏+右侧栏+全屏）
-    const BOOL showPanel = (mode == 0 || mode == 2) ? YES : NO;
-    const BOOL showImmersive = (mode == 0 || mode == 2) ? YES : NO;
-    const BOOL showLibrary = (mode == 2) ? YES : NO;
+    // mode 0=剪辑（右侧栏+沉浸）、1=播放对比（仅导出）、3=媒体分析（返回+全屏+左右侧栏+导出）
+    const BOOL isMedia = (mode == 3);
+    const BOOL showPanel = (mode == 0 || isMedia) ? YES : NO;
+    const BOOL showImmersive = (mode == 0 || isMedia) ? YES : NO;
+    const BOOL showLibrary = isMedia ? YES : NO;
+    const BOOL showBack = (isMedia && mb) ? YES : NO;
     g_panelBtn.hidden = !showPanel;
     g_immersiveBtn.hidden = !showImmersive;
     g_libraryBtn.hidden = !showLibrary;
+    g_mediaBackBtn.hidden = !showBack;
     [g_exportBtn setNeedsDisplay:YES];
     [g_panelBtn setNeedsDisplay:YES];
     [g_immersiveBtn setNeedsDisplay:YES];
     [g_libraryBtn setNeedsDisplay:YES];
+    [g_mediaBackBtn setNeedsDisplay:YES];
 }
 
 // ─── 标题栏「公告文字」（原生 AppKit，嵌进系统标题栏，不占内容区）──────────
