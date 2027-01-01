@@ -732,36 +732,6 @@ Item {
                                 }
                             }
                         }
-                        Rectangle {
-                            width: 88; height: 28; radius: 6
-                            color: yuvExportHeadMa.containsMouse ? "#2a3f5a" : "#1c2430"
-                            border.color: "#3a6fd8"
-                            opacity: yuvSetupView._selectedCount() > 0 ? 1 : 0.45
-                            Text {
-                                anchors.centerIn: parent
-                                text: "导出统计"
-                                color: "#d8e4ff"; font.pixelSize: 12
-                            }
-                            MouseArea {
-                                id: yuvExportHeadMa
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                enabled: yuvSetupView._selectedCount() > 0 && !yuvSetupView.batchExporting
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    yuvSetupView.saveCurrentParams()
-                                    yuvSetupView.batchExportFirstUi = 1
-                                    yuvSetupView.batchExportLastUi = 0
-                                    yuvSetupView.batchExportStatus = ""
-                                    yuvSetupView.batchExportPath = ""
-                                    yuvSetupView.batchExportOk = false
-                                    yuvSetupView.batchExportRatio = 0
-                                    batchExportFirstField.text = "1"
-                                    batchExportLastField.text = ""
-                                    batchExportPopup.open()
-                                }
-                            }
-                        }
                         // 已选计数
                         Text {
                             visible: yuvSetupView._selectedCount() > 0
@@ -1228,6 +1198,23 @@ Item {
                         color: "#fa17171a"; border.color: "#3a3a44"; border.width: 1; radius: 6
                     }
                     readonly property bool single: yuvSetupView._ctxPaths.length === 1
+                    YuvMenuItem {
+                        text: "导出特征"
+                        enabled: yuvSetupView._ctxPaths.length > 0 && !yuvSetupView.batchExporting
+                        onTriggered: {
+                            yuvSetupView.saveCurrentParams()
+                            yuvSetupView.batchExportFirstUi = 1
+                            yuvSetupView.batchExportLastUi = 0
+                            yuvSetupView.batchExportStatus = ""
+                            yuvSetupView.batchExportPath = ""
+                            yuvSetupView.batchExportOk = false
+                            yuvSetupView.batchExportRatio = 0
+                            batchExportFirstField.text = "1"
+                            batchExportLastField.text = ""
+                            batchExportPopup.open()
+                        }
+                    }
+                    YuvMenuSeparator {}
                     YuvMenuItem {
                         text: "打开文件所在位置"
                         enabled: fileCtxMenu.single
@@ -2266,7 +2253,7 @@ Item {
                     anchors.left: parent.left
                     anchors.leftMargin: 16
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "批量导出统计"
+                    text: "批量导出特征"
                     color: "#e8eaed"
                     font.pixelSize: 14
                     font.bold: true

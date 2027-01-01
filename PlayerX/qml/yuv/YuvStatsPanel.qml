@@ -1294,7 +1294,7 @@ Item {
                     anchors.left: parent.left
                     anchors.leftMargin: 16
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "导出统计"
+                    text: "导出特征"
                     color: "#e8eaed"
                     font.pixelSize: 14
                     font.bold: true
