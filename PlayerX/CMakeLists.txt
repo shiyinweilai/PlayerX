@@ -295,7 +295,6 @@ qml/stream/StreamHierarchyChart.qml
         qml/image/ImageView.qml
         qml/image/ImageInfoCard.qml
         qml/image/MediaInfoCard.qml
-        qml/image/ImageInfoCardSection.qml
         # ── Main.qml 拆出的纯逻辑 JS ──
         qml/common/MainLogic.js
         qml/playback/RatingLogic.js

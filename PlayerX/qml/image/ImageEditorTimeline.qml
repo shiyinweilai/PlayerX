@@ -158,11 +158,6 @@ Item {
         const p = ed.mapFromItem(tl, 0, 0)
         return x >= p.x && x <= p.x + tl.width && y >= p.y && y <= p.y + tl.height
     }
-    // 工作区坐标处对应的时间
-    function timeAtEd(x) {
-        const p = ed.mapFromItem(tl, 0, 0)
-        return Math.max(0, (x - p.x - originX + flick.contentX) / ed.pxPerSec)
-    }
     // 播放位置对应的横坐标（内容坐标）
     function playheadX() { return originX + ed.playhead * ed.pxPerSec }
     // 让播放位置保持在可视范围内（播放中、跳转、缩放后）

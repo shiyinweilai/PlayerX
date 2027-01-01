@@ -177,7 +177,6 @@ Item {
     // 点击、拖动、滚轮都由画布根级固定铺满的指针交互层统一处理
     //（见 ImageCanvasView 的 moveArea），这里不再放铺满图层的鼠标区域：
     // 那样要么挡住交互层，要么鼠标区域随图层移动、产生拖动残影与闪烁
-    property bool _dragging: false
     property real dragDx: 0
     property real dragDy: 0
 }

@@ -113,13 +113,6 @@ Item {
     readonly property string inspectorMode: selection.length > 0 ? "clip"
                                        : (selectedText >= 0 ? "text"
                                        : (host && host._selectedCount() === 1 ? "media" : "draft"))
-    // 时间线当前所在的轨道位置上显示的文字（播放位置落在其时间范围内的文字）
-    function textsAt(t) {
-        const out = []
-        for (let i = 0; i < texts.length; ++i)
-            if (t >= texts[i].start - 0.0005 && t < texts[i].start + texts[i].dur - 0.0005) out.push(i)
-        return out
-    }
     // 正在输入文字（草稿名称等）时，不响应剪辑用的快捷键
     readonly property bool typing: {
         const f = Window.activeFocusItem
@@ -163,8 +156,6 @@ Item {
         _frameThumbs = t
         _thumbVer++
     }
-    property var _thumbQueue: []
-    property int _thumbReq: 0
     // 从素材库拖向时间线的素材 { paths, x, y }（坐标为工作区内坐标）
     property var _drag: null
 
@@ -475,17 +466,6 @@ Item {
     }
     // 从素材库加入（双击或点 +）
     function addFromLibrary(paths) { return addClips(paths, playhead) }
-    // 把第 from 个片段移到第 to 个位置；返回它移动后的序号
-    function moveClip(from, to, before) {
-        if (from === to) { _afterChange(); return from }
-        const list = clips.slice()
-        const c = list.splice(from, 1)[0]
-        list.splice(to, 0, c)
-        clips = list
-        selection = [to]
-        _commit(before)
-        return to
-    }
     // 第 track 层在 [start, start + dur) 这段时间里，除了 exclude 指定的片段外是否已经有片段
     function laneOccupied(track, start, dur, exclude) {
         for (let i = 0; i < clips.length; ++i) {
@@ -494,52 +474,6 @@ Item {
             if (start < s + displayDur(clips[i]) - 0.0005 && s < start + dur - 0.0005) return true
         }
         return false
-    }
-    function laneHasAnyClip(track) {
-        for (let i = 0; i < clips.length; ++i)
-            if (trackOf(clips[i]) === track) return true
-        return false
-    }
-    function freeEmptyTrack(track) {
-        const side = track > 0 ? 1 : -1
-        const max = timelinePanel.maxLanes
-        const startK = track === 0 ? 1 : Math.abs(track)
-        for (let k = startK; k <= max; ++k) {
-            const cand = side * k
-            if (!laneHasAnyClip(cand)) return cand
-        }
-        return side * max
-    }
-    function freeEmptyTrackIn(list, track) {
-        const side = track > 0 ? 1 : -1
-        const max = timelinePanel.maxLanes
-        const startK = track === 0 ? 1 : Math.abs(track)
-        for (let k = startK; k <= max; ++k) {
-            const cand = side * k
-            let used = false
-            for (let i = 0; i < list.length; ++i)
-                if (trackOf(list[i]) === cand) { used = true; break }
-            if (!used) return cand
-        }
-        return side * max
-    }
-    // 与 laneOccupied 相同，但检查指定列表（addClips 尚未写回 clips 时用）
-    function laneOccupiedIn(list, track, start, dur, exclude) {
-        for (let i = 0; i < list.length; ++i) {
-            if (i === exclude || trackOf(list[i]) !== track) continue
-            const s = clipStartOf(list[i], i)
-            if (start < s + displayDur(list[i]) - 0.0005 && s < start + dur - 0.0005) return true
-        }
-        return false
-    }
-    function freeTrackIn(list, track, start, dur, exclude) {
-        const side = track > 0 ? 1 : -1
-        const max = timelinePanel.maxLanes
-        for (let k = Math.max(1, Math.abs(track)); k <= max; ++k) {
-            const cand = side * k
-            if (!laneOccupiedIn(list, cand, start, dur, exclude)) return cand
-        }
-        return side * max
     }
     // 把一个片段放到第 track 层（大于 0 在主轨道上方，小于 0 在下方）时实际应放的层：
     // 这一层在该时间段内没有其它片段就用这一层；已经有的话改放同一侧更靠外的一层
@@ -553,25 +487,6 @@ Item {
             if (!laneOccupied(cand, start, dur, exclude)) return cand
         }
         return side * max
-    }
-    // 所有轨道共用的起点吸附：起点或终点靠近其它片段的边界/播放位置/0/末尾时贴齐
-    function snapOverlayStart(t, dur, exclude) {
-        let out = Math.max(0, t)
-        if (!snap) return out
-        const tol = 8 / pxPerSec
-        const marks = [0, playhead, totalDuration()]
-        for (let i = 0; i < clips.length; ++i) {
-            if (i === exclude) continue
-            marks.push(clipStart(i), clipStart(i) + displayDur(clips[i]))
-        }
-        let best = tol
-        for (let k = 0; k < marks.length; ++k) {
-            const m = marks[k]
-            if (m < -0.0005) continue
-            if (Math.abs(m - out) < best) { best = Math.abs(m - out); out = m }
-            if (Math.abs(m - (out + dur)) < best) { best = Math.abs(m - (out + dur)); out = m - dur }
-        }
-        return Math.max(0, out)
     }
     // 拖动已有片段：写回被拖片段的起点/轨道；shifts 是插入时被迫右推的同轨片段（可为空），
     // 和被拖片段在同一次撤销里提交。
@@ -1141,16 +1056,6 @@ Item {
         return { index: index, t: plan.start, target: index,
                  snapT: Math.abs(snapped - Math.max(0, tRaw)) > 0.0005 ? snapped : -1,
                  track: track, shifts: plan.shifts }
-    }
-    // 任意轨道片段自由修改起点（允许留空隙），所有轨道共用
-    function moveClipStart(index, start, before) {
-        const c = clips[index]
-        if (!c) return index
-        const s = Math.max(0, start)
-        if (Math.abs(s - (c.start || 0)) < 0.0005) { _afterChange(); return index }
-        _setClip(index, { start: s })
-        _commit(before)
-        return index
     }
     function moveText(i, t, before) {
         const dur = texts[i].dur

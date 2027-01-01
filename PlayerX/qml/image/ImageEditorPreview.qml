@@ -293,8 +293,6 @@ Item {
     }
     Timer { id: frameDelay; interval: 50; onTriggered: pv.updateFrame() }
 
-    // ── 在画面上直接调整所选片段 ──
-    function _beginAdjust() { return ed._snap() }
     function _endAdjust(before) {
         if (JSON.stringify(before.clips) !== JSON.stringify(ed.clips)) ed._commit(before)
         else ed._afterChange()

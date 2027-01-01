@@ -81,11 +81,6 @@ function isCropped(c) {
     var k = normCrop(c)
     return k.cropL > 0.0005 || k.cropT > 0.0005 || k.cropR > 0.0005 || k.cropB > 0.0005
 }
-// 裁剪后在画面里保留的区域（相对于画面宽高的比例）：x、y 是左上角，w、h 是宽高
-function cropKeep(c) {
-    var k = normCrop(c)
-    return { x: k.cropL, y: k.cropT, w: Math.max(cropMinKeep, 1 - k.cropL - k.cropR), h: Math.max(cropMinKeep, 1 - k.cropT - k.cropB) }
-}
 // 把裁剪框从「画面自身的方向」换算成「屏幕上的方向」。
 // 片段旋转后，画面自身的上下左右与屏幕上的不同；翻转作用在屏幕方向上。
 // 返回的 cropL/T/R/B 表示屏幕上从左、上、右、下裁掉的比例（相对于显示出的画面宽高）。
@@ -117,11 +112,6 @@ function baseName(p) {
     var s = String(p || "")
     return s.substring(s.lastIndexOf("/") + 1)
 }
-function dirName(p) {
-    var s = String(p || "")
-    var i = s.lastIndexOf("/")
-    return i > 0 ? s.substring(0, i) : ""
-}
 
 // 等比适配：把 sw × sh 的画面放进 bw × bh 的框里，返回放大倍数与画面尺寸
 function fitSize(sw, sh, bw, bh) {
@@ -138,6 +128,3 @@ function fitEven(sw, sh, bw, bh) {
     var h = Math.max(2, Math.round(f.h) & ~1)
     return { w: w, h: h }
 }
-
-// 百分比文字
-function pct(v) { return Math.round(v * 100) + "%" }

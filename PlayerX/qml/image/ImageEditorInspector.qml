@@ -61,8 +61,7 @@ Item {
     property var _liveBefore: null
     // 修改文字内容前的快照：输入过程中不逐字记入撤销历史，改完后再记一步
     property var _textBefore: null
-    onSelectedKeyChanged: _liveBefore = null
-    property string selectedKey: ed.selected + "|" + ed.clips.length
+    
 
     function live(patch) {
         if (ed.selected < 0) return
