@@ -921,10 +921,10 @@ MenuBar {
         }
     }
 
-    // ═══ 图片分析（模块打开入口 + 设置）══════════════
+    // ═══ 媒体剪辑（模块打开入口 + 设置）══════════════
     DarkMenu {
         id: imageMenu
-        title: qsTr("剪辑")
+        title: qsTr("媒体剪辑")
         // 打开图片文件
         DarkMenuItem {
             text: qsTr("打开图片 / 视频文件…")

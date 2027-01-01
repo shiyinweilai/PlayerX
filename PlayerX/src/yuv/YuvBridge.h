@@ -17,6 +17,7 @@
 #include <QVariantMap>
 #include <QTimer>
 #include <QFutureWatcher>
+#include <QSet>
 #include <atomic>
 #include <memory>
 #include <deque>
@@ -307,12 +308,26 @@ public:
     Q_INVOKABLE QString yuvFileParams(const QString& path) const;
     Q_INVOKABLE void setYuvFileParams(const QString& path, const QString& params);
 
+    // 文件缩略图（文件列表网格视图用）：按持久化参数打开一个临时 analyzer，
+    // 读首帧转 RGB 后等比缩到 maxSize 以内。失败（参数不符/打不开）返回空图。
+    Q_INVOKABLE QImage yuvFileThumb(const QString& path, int maxSize) const;
+
+    // 缩略图异步批量生成（网格视图预览全部首帧）：
+    // QtConcurrent 线程池并行解码，每张完成后发 yuvFileThumbReady(path, image)。
+    // 已在队列/已完成且未过期的路径自动跳过；QML 端缓存命中即可直接显示。
+    // staleToken：调用方缓存代际（列表变化/参数变更时 +1），完成后比对防止过期回填。
+    Q_INVOKABLE void requestYuvFileThumbs(const QStringList& paths, int maxSize, int staleToken);
+
     // ── "上次打开"位置持久化：FileDialog/FolderDialog 打开前读取、关闭后写入，
     //    让"添加文件/添加文件夹"按钮下次打开时跳回上次选的目录，而非根目录。 ──
     Q_INVOKABLE QString lastOpenedFolder() const;
     Q_INVOKABLE void    setLastOpenedFolder(const QString& folder);
 
+    // 文件是否存在（启动恢复列表时剔除已删除的残留条目）
+    Q_INVOKABLE bool fileExists(const QString& path) const;
+
 signals:
+    void yuvFileThumbReady(const QString& path, const QString& pngBase64);
     void frameChanged(int slot);
     void fileOpened(int slot);
     void displayModeChanged(int slot);
@@ -454,6 +469,13 @@ private:
     bool m_scanBusy{false};
     bool m_statsExportBusy{false};
     std::atomic<bool> m_statsExportCancel{false};
+
+    // ── 网格缩略图异步生成 ──
+    // m_thumbGen：正在生成/已入队的路径（防止重复提交）。
+    // m_thumbToken：调用方代际，QML 缓存重建（列表变化/清空/参数变更）时递增，
+    // 旧代际的结果回填时会被丢弃。
+    QSet<QString> m_thumbGen;
+    std::atomic<int> m_thumbToken{0};
     bool m_diffDetectEnabled{true};   // 差异检测开关（默认开启）
     bool m_diffPaused{false};         // 因差异暂停中（避免重复触发）
     // 用户选择"忽略差异继续播放"时置 true，下次播放不再检测差异，

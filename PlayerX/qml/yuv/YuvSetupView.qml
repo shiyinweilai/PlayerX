@@ -7,6 +7,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import PlayerX 1.0
+import PlayerX.ImageTools 1.0
 
 Item {
     id: yuvView
@@ -95,6 +96,8 @@ Item {
         property int _anchorIndex: -1
         // 文件信息缓存 { path: { fileSize, fileModified } }
         property var _fileInfoCache: ({})
+        // 视图模式：false=列表（默认）/ true=网格（文件夹式缩略图预览）
+        property bool gridView: true
         // 排序方式：0=加入时间（最新在前，默认）/ 1=名称 A→Z / 2=名称 Z→A
         //           3=修改时间 新→旧 / 4=修改时间 旧→新
         property int sortMode: 0
@@ -250,6 +253,90 @@ Item {
             }
             _fileInfoCache = Object.assign({}, _fileInfoCache)
         }
+
+        // ── 缩略图缓存（网格视图）：path → QImage ──
+        // 解码在 C++ QtConcurrent 线程池并行进行（requestYuvFileThumbs），
+        // 每张完成后经 yuvFileThumbReady 信号回填；UI 线程只做缓存赋值。
+        property var _thumbCache: ({})
+        property int _thumbToken: 0   // 缓存代际：列表重建时 +1，作废在途结果
+        function _requestThumb(path) {
+            if (_thumbCache[path] !== undefined) return
+            _thumbCache[path] = null  // 占位，避免重复请求
+        }
+        function _requestAllThumbs() {
+            const missing = []
+            for (let i = 0; i < fileList.length; ++i)
+                if (_thumbCache[fileList[i]] === undefined) missing.push(fileList[i])
+            if (missing.length === 0) return
+            const token = ++_thumbToken
+            // 重置代际后整体重发一次（在途的会跳过，未在途的补齐）
+            const m = Object.assign({}, _thumbCache)
+            for (let j = 0; j < missing.length; ++j) m[missing[j]] = null
+            _thumbCache = m
+            console.log("[THUMB] request", missing.length, "token", token)
+            YuvBridge.requestYuvFileThumbs(missing, 320, token)
+        }
+        Connections {
+            target: YuvBridge
+            function onYuvFileThumbReady(path, pngBase64) {
+                const m = Object.assign({}, yuvSetupView._thumbCache)
+                if (pngBase64 && pngBase64.length > 0)
+                    m[path] = pngBase64          // PNG Base64，显示处用 Image 元素加载
+                else if (m[path] !== undefined)
+                    m[path] = "failed"           // 解码失败 → 占位图标
+                yuvSetupView._thumbCache = m
+                console.log("[THUMB] ready", path.split("/").pop(), pngBase64 && pngBase64.length > 0 ? "OK(" + pngBase64.length + ")" : "FAILED")
+            }
+        }
+
+        // ── 右键菜单 ──
+        property var _ctxPaths: []
+        function _rightClickFile(path, ma, mx, my) {
+            // 右键的文件不在选区里：按单文件处理；在选区里：作用于整个选区
+            const sel = _selectedFiles
+            _ctxPaths = sel[path] ? _selectedPaths() : [path]
+            const gp = ma.mapToItem(yuvSetupView, mx, my)
+            fileCtxMenu.x = Math.min(gp.x, yuvSetupView.width - fileCtxMenu.width - 8)
+            fileCtxMenu.y = Math.min(gp.y + 4, yuvSetupView.height - fileCtxMenu.height - 8)
+            fileCtxMenu.open()
+        }
+        function _copyPathsToClipboard(paths) {
+            clipHelper.text = paths.join("\n")
+            clipHelper.selectAll()
+            clipHelper.copy()
+            clipHelper.deselect()
+            clipHelper.text = ""
+        }
+        TextEdit { id: clipHelper; visible: false; width: 0; height: 0 }
+
+        // ── 框选（橡皮筋）：把矩形映射回 sortedFileList 的展示次序 ──
+        function _bandPaths(isGrid, x, y, w, h) {
+            const list = sortedFileList
+            const out = []
+            const vx = w >= 0 ? x : x + w, vw = Math.abs(w)
+            const vy = h >= 0 ? y : y + h, vh = Math.abs(h)
+            for (let i = 0; i < list.length; ++i) {
+                let ix, iy, iw, ih
+                if (isGrid) {
+                    iw = yuvFileGridView.cellWidth; ih = yuvFileGridView.cellHeight
+                    ix = (i % yuvFileGridView.columns) * iw
+                    iy = Math.floor(i / yuvFileGridView.columns) * ih
+                } else {
+                    iw = yuvFileListView.width; ih = 38
+                    ix = 0
+                    iy = i * (ih + 2)
+                }
+                iy -= isGrid ? yuvFileGridView.contentY : yuvFileListView.contentY
+                if (vx < ix + iw && ix < vx + vw && vy < iy + ih && iy < vy + vh) out.push(list[i])
+            }
+            return out
+        }
+        function _setSelectedFromBand(paths) {
+            const m = {}
+            for (let i = 0; i < paths.length; ++i) m[paths[i]] = true
+            _selectedFiles = m
+            _selectAllChecked = _isAllSelected()
+        }
         // 当前正在编辑参数的文件（用于切换时保存旧参数、加载新参数）
         property string currentPath: ""
         // 防止初始化时空列表覆盖持久化数据
@@ -270,9 +357,16 @@ Item {
             const saved = YuvBridge.yuvFileList()
             console.log("[yuvSetupView] Component.onCompleted loaded:", saved.length, "files")
             if (saved && saved.length > 0) {
+                // 剔除磁盘上已不存在的残留条目，并回写持久化以清理死数据
                 const arr = []
+                const missing = []
                 for (let i = 0; i < saved.length; ++i) {
-                    arr.push(saved[i])
+                    if (YuvBridge.fileExists(saved[i])) arr.push(saved[i])
+                    else missing.push(saved[i])
+                }
+                if (missing.length > 0) {
+                    console.log("[yuvSetupView] dropped missing files:", missing.length)
+                    YuvBridge.setYuvFileList(arr)
                 }
                 if (arr.length > 0) {
                     fileList = arr
@@ -287,6 +381,9 @@ Item {
                 _batchLoadFileInfo()
             }
             _loaded = true
+            // 启动恢复的列表不触发 onFileListChanged（_loaded 守卫），
+            // 这里补一次缩略图批量请求
+            _requestAllThumbs()
         }
 
         onFileListChanged: {
@@ -311,6 +408,9 @@ Item {
             }
             // 批量加载新文件的文件大小/修改时间
             _batchLoadFileInfo()
+            // 网格缩略图：重建缓存代际（作废在途结果）并异步批量生成
+            _thumbCache = {}
+            _requestAllThumbs()
         }
 
         // ── 参数联动：切换文件时保存旧参数、加载新参数 ──
@@ -363,6 +463,17 @@ Item {
             const fps = parseFloat(yuvFpsCombo.displayText) || 30.0
             const bd  = currentBitDepth()
             YuvBridge.setYuvFileParams(currentPath, w + "x" + h + "|" + fmt + "|" + fps + "|" + bd)
+            // 参数变了：作废旧缩略图，按新参数重新生成
+            invalidateThumb(currentPath)
+        }
+
+        // 作废单文件缩略图并重新请求（参数保存后调用）
+        function invalidateThumb(path) {
+            if (!(path in _thumbCache)) return
+            const m = Object.assign({}, _thumbCache)
+            delete m[path]
+            _thumbCache = m
+            _requestAllThumbs()
         }
 
         function resolveExportJob(path) {
@@ -483,8 +594,8 @@ Item {
                         loadedBd = 10
                         fmtStr = fmtStr.replace("10le", "")
                     }
-                    // 在格式列表中匹配 baseFmt
-                    for (let i = 0; i < yuvFmtCombo.model.length; ++i) {
+                    // 在格式列表中匹配 baseFmt（model 尚未初始化时跳过）
+                    for (let i = 0; yuvFmtCombo.model && i < yuvFmtCombo.model.length; ++i) {
                         if (yuvFmtCombo.model[i].fmt === fmtStr) {
                             yuvFmtCombo.currentIndex = i
                             break
@@ -495,7 +606,7 @@ Item {
                 }
                 if (parts.length >= 3) {
                     const f = parseFloat(parts[2]) || 30.0
-                    for (let i = 0; i < yuvFpsCombo.model.length; ++i) {
+                    for (let i = 0; yuvFpsCombo.model && i < yuvFpsCombo.model.length; ++i) {
                         if (Math.abs(yuvFpsCombo.model[i].value - f) < 0.01) {
                             yuvFpsCombo.currentIndex = i
                             break
@@ -694,6 +805,12 @@ Item {
                             text: "+ 文件夹"
                             onClicked: yuvView.openFolderDialog()
                         }
+                        // 视图切换：网格 / 列表（参考素材库的排列方式）
+                        StreamFlatButton {
+                            text: yuvSetupView.gridView ? "☰ 列表" : "▦ 网格"
+                            enabled: yuvSetupView.fileList.length > 0
+                            onClicked: yuvSetupView.gridView = !yuvSetupView.gridView
+                        }
                         StreamFlatButton {
                             text: "清空"
                             bgNormal: "#807a2e2e"
@@ -714,6 +831,7 @@ Item {
 
                     // ── 列表区：空时显示提示 + 添加按钮；有文件时显示 ListView ──
                     Item {
+                        id: yuvListArea
                         Layout.fillWidth: true; Layout.fillHeight: true
 
                         // 空状态：居中提示 + 添加按钮
@@ -803,21 +921,21 @@ Item {
                             }
                         }
 
-                        // 有文件时：ListView，每项支持单独删除
-                        // model 走 sortedFileList，按 sortMode（添加顺序 / A→Z / Z→A）实时排序；
+                        // 有文件时：列表视图 / 网格视图（右上角按钮切换，参考素材库）。
+                        // 两种视图的 model 都走 sortedFileList，按 sortMode 实时排序；
                         // delegate 内通过 modelData 反查 fileList 中的真实索引，
                         // 保证 selectedIndex / 删除等操作始终指向源数组的正确位置。
                         ListView {
                             id: yuvFileListView
                             anchors.fill: parent
                             anchors.margins: 4
-                            visible: yuvSetupView.fileList.length > 0
+                            visible: yuvSetupView.fileList.length > 0 && !yuvSetupView.gridView
                             clip: true; spacing: 2
-                            model: yuvSetupView.sortedFileList
+                            model: visible ? yuvSetupView.sortedFileList : 0
 
                             // ListView 是 Flickable，空白区点击会被 viewport 吃掉；
                             // 用 z 高于 delegate 的判断层，indexAt 落在行内则穿透给
-                            // rowMa（保持选中/多选），行外空白直接取消选中。
+                            // rowMa（保持选中/多选），行外空白交给框选层。
                             MouseArea {
                                 z: 10
                                 width: yuvFileListView.width
@@ -958,11 +1076,301 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: (mouse) => yuvSetupView._onFileClicked(srcIndex, mouse.modifiers)
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onClicked: (mouse) => {
+                                        if (mouse.button === Qt.RightButton)
+                                            yuvSetupView._rightClickFile(modelData, fileItemMa, mouse.x, mouse.y)
+                                        else
+                                            yuvSetupView._onFileClicked(srcIndex, mouse.modifiers)
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── 网格视图（文件夹式缩略图预览，参考素材库）──
+                        GridView {
+                            id: yuvFileGridView
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            visible: yuvSetupView.fileList.length > 0 && yuvSetupView.gridView
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: visible ? yuvSetupView.sortedFileList : 0
+                            readonly property int columns: Math.max(2, Math.round(width / 150))
+                            cellWidth: width / columns
+                            cellHeight: cellWidth * 0.62 + 44
+                            delegate: Rectangle {
+                                id: gridCell
+                                required property string modelData
+                                required property int index
+                                readonly property int srcIndex: yuvSetupView._indexInFileList(modelData)
+                                readonly property bool selected: !!yuvSetupView._selectedFiles[modelData]
+                                readonly property bool hovered: gridCellMa.containsMouse
+                                width: yuvFileGridView.cellWidth - 8
+                                height: yuvFileGridView.cellHeight - 8
+                                radius: 6
+                                color: "#1e1e24"
+                                border.width: selected ? 2 : 1
+                                border.color: selected ? "#3a78c8" : (hovered ? "#3a3a44" : "#2c2c34")
+
+                                property bool failed: false
+                                readonly property var thumbEntry: yuvSetupView._thumbCache[modelData]
+                                readonly property bool thumbReady: thumbEntry !== undefined
+                                                                   && thumbEntry !== null
+                                                                   && thumbEntry !== "failed"
+                                Rectangle {
+                                    id: gridThumb
+                                    anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+                                    height: width * 0.62
+                                    radius: 6
+                                    color: "#141418"
+                                    clip: true
+                                    // Base64 缩略图（QImage 跨线程到 QML 会丢失，改传 PNG Base64）
+                                    Image {
+                                        id: thumbB64
+                                        anchors.fill: parent
+                                        anchors.margins: 2
+                                        visible: gridCell.thumbReady
+                                        source: gridCell.thumbReady ? "data:image/png;base64," + gridCell.thumbEntry : ""
+                                        fillMode: Image.PreserveAspectFit
+                                        cache: false
+                                        asynchronous: true
+                                    }
+                                    // 占位：尚未生成缩略图
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: !gridCell.thumbReady && !gridCell.failed
+                                        text: "YUV"
+                                        color: "#5a5a68"; font.pixelSize: 18; font.bold: true
+                                    }
+                                    // 生成失败（文件不存在 / 参数不符）
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: gridCell.failed
+                                        text: "无法预览"
+                                        color: "#8a5a5a"; font.pixelSize: 11
+                                    }
+                                }
+                                // 缓存里标记为失败哨兵 → 显示"无法预览"
+                                onThumbEntryChanged: failed = (thumbEntry === "failed")
+
+                                // 文件名 + 信息
+                                ColumnLayout {
+                                    anchors.left: parent.left; anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.margins: 6
+                                    spacing: 1
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: yuvView.fileBasename(gridCell.modelData)
+                                        color: gridCell.selected ? "#ffffff" : "#e8e8ec"
+                                        font.pixelSize: 11
+                                        elide: Text.ElideMiddle
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: {
+                                            var info = yuvSetupView._fileInfoCache[gridCell.modelData]
+                                            if (info && info.fileSize > 0)
+                                                return yuvView.formatFileSize(info.fileSize) + " · " + (info.fileModified || "")
+                                            return "—"
+                                        }
+                                        color: "#6a6f76"; font.pixelSize: 9
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: gridCellMa
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onClicked: (mouse) => {
+                                        if (mouse.button === Qt.RightButton)
+                                            yuvSetupView._rightClickFile(gridCell.modelData, gridCellMa, mouse.x, mouse.y)
+                                        else
+                                            yuvSetupView._onFileClicked(gridCell.srcIndex, mouse.modifiers)
+                                    }
                                 }
                             }
                         }
                     }
+                }
+
+                // ── 右键菜单（参考素材库）：打开所在位置 / 复制路径 / 从列表移除 ──
+                component YuvMenuItem: MenuItem {
+                    id: yuvMenuItem
+                    height: 28
+                    contentItem: Text {
+                        text: yuvMenuItem.text
+                        color: yuvMenuItem.enabled ? "#e8e8ec" : "#6a6f76"
+                        font.pixelSize: 12
+                        leftPadding: 12
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: yuvMenuItem.enabled && yuvMenuItem.hovered ? "#2a3a55" : "transparent"
+                        radius: 4
+                    }
+                }
+                component YuvMenuSeparator: MenuSeparator {
+                    height: 1; topPadding: 4; bottomPadding: 4
+                    contentItem: Rectangle { color: "#2c2c34"; implicitHeight: 1 }
+                    background: Rectangle { color: "transparent" }
+                }
+                Menu {
+                    id: fileCtxMenu
+                    width: 188
+                    topPadding: 6; bottomPadding: 6; leftPadding: 4; rightPadding: 4; spacing: 0
+                    background: Rectangle {
+                        implicitWidth: 188; implicitHeight: 32
+                        color: "#fa17171a"; border.color: "#3a3a44"; border.width: 1; radius: 6
+                    }
+                    readonly property bool single: yuvSetupView._ctxPaths.length === 1
+                    YuvMenuItem {
+                        text: "打开文件所在位置"
+                        enabled: fileCtxMenu.single
+                        onTriggered: Fs.revealInFileManager(yuvSetupView._ctxPaths[0])
+                    }
+                    YuvMenuItem {
+                        text: "复制文件路径"
+                        enabled: yuvSetupView._ctxPaths.length > 0
+                        onTriggered: yuvSetupView._copyPathsToClipboard(yuvSetupView._ctxPaths)
+                    }
+                    YuvMenuSeparator {}
+                    YuvMenuItem {
+                        text: yuvSetupView._ctxPaths.length > 1
+                              ? "从列表移除（" + yuvSetupView._ctxPaths.length + " 个文件）" : "从列表移除"
+                        enabled: yuvSetupView._ctxPaths.length > 0
+                        onTriggered: {
+                            const paths = yuvSetupView._ctxPaths.slice()
+                            const arr = yuvSetupView.fileList.filter(function(p) { return paths.indexOf(p) < 0 })
+                            yuvSetupView.fileList = arr
+                            const m = Object.assign({}, yuvSetupView._selectedFiles)
+                            for (let i = 0; i < paths.length; ++i) delete m[paths[i]]
+                            yuvSetupView._selectedFiles = m
+                            yuvSetupView._selectAllChecked = yuvSetupView._isAllSelected()
+                            yuvSetupView.selectedIndex = arr.length > 0 ? 0 : -1
+                        }
+                    }
+                }
+
+                // ── 框选（橡皮筋多选）：在空白处按住左键拖出白色边框的灰色半透明选择框 ──
+                // 在文件行/卡片上按下时放行给它们（单击选中 / 右键菜单）。
+                Timer {
+                    id: bandScroll
+                    interval: 16; repeat: true
+                    property var view: null
+                    property var ma: null
+                    property real dir: 0
+                    onTriggered: {
+                        if (!view || !ma || dir === 0) { stop(); return }
+                        view.contentY = Math.max(0, Math.min(view.contentY + dir * 12,
+                                                 Math.max(0, view.contentHeight - view.height)))
+                        ma.applyBand(ma.curX, ma.curY)
+                    }
+                }
+                MouseArea {
+                    id: listBandMa
+                    // 与 yuvListArea 同为卡片直接子节点：用其几何定位（不能 anchors.fill 到
+                    // ColumnLayout 内部的 ListView，QML 只允许锚到 parent 或 sibling）。
+                    x: yuvListArea.x + 4
+                    y: yuvListArea.y + 4
+                    width: yuvFileListView.width
+                    height: yuvFileListView.height
+                    enabled: yuvFileListView.visible
+                    acceptedButtons: Qt.LeftButton
+                    property bool banding: false
+                    property real ax: 0
+                    property real curX: 0
+                    property real curY: 0
+                    Rectangle {
+                        id: listBand
+                        visible: false
+                        color: "#33ffffff"; border.color: "#ffffff"; border.width: 1; z: 90
+                    }
+                    onPressed: (m) => {
+                        if (yuvFileListView.indexAt(m.x, m.y + yuvFileListView.contentY) >= 0) { m.accepted = false; return }
+                        banding = true
+                        ax = 0; curX = m.x; curY = m.y
+                        listBand.visible = true
+                        listBand.x = 0; listBand.y = m.y; listBand.width = yuvFileListView.width; listBand.height = 0
+                        yuvSetupView._setSelectedFromBand([])
+                    }
+                    onPositionChanged: (m) => {
+                        if (!banding) return
+                        curX = m.x; curY = m.y
+                        applyBand(m.x, m.y)
+                        const d = m.y < 20 ? -Math.min(1, (20 - m.y) / 20)
+                                           : m.y > height - 20 ? Math.min(1, (m.y - (height - 20)) / 20) : 0
+                        bandScroll.view = yuvFileListView; bandScroll.ma = listBandMa; bandScroll.dir = d
+                        if (d !== 0 && !bandScroll.running) bandScroll.restart()
+                        else if (d === 0 && bandScroll.running) bandScroll.stop()
+                    }
+                    function applyBand(px, py) {
+                        const by = Math.min(curY, py)
+                        const bh = Math.abs(py - curY)
+                        listBand.y = by; listBand.height = bh
+                        yuvSetupView._setSelectedFromBand(yuvSetupView._bandPaths(false, 0, by, yuvFileListView.width, bh))
+                    }
+                    onReleased: {
+                        bandScroll.stop()
+                        if (banding && listBand.height < 4) yuvSetupView._clearSelection()
+                        banding = false; listBand.visible = false
+                    }
+                    onCanceled: { bandScroll.stop(); banding = false; listBand.visible = false }
+                }
+                MouseArea {
+                    id: gridBandMa
+                    x: yuvListArea.x + 8
+                    y: yuvListArea.y + 8
+                    width: yuvFileGridView.width
+                    height: yuvFileGridView.height
+                    enabled: yuvFileGridView.visible
+                    acceptedButtons: Qt.LeftButton
+                    property bool banding: false
+                    property real ax: 0
+                    property real ayC: 0
+                    property real curX: 0
+                    property real curY: 0
+                    Rectangle {
+                        id: gridBand
+                        visible: false
+                        color: "#33ffffff"; border.color: "#ffffff"; border.width: 1; z: 90
+                    }
+                    onPressed: (m) => {
+                        if (yuvFileGridView.indexAt(m.x, m.y + yuvFileGridView.contentY) >= 0) { m.accepted = false; return }
+                        banding = true
+                        ax = m.x; ayC = m.y + yuvFileGridView.contentY
+                        curX = m.x; curY = m.y
+                        gridBand.visible = true
+                        gridBand.x = m.x; gridBand.y = m.y; gridBand.width = 0; gridBand.height = 0
+                        yuvSetupView._setSelectedFromBand([])
+                    }
+                    onPositionChanged: (m) => {
+                        if (!banding) return
+                        curX = m.x; curY = m.y
+                        applyBand(m.x, m.y)
+                        const d = m.y < 20 ? -Math.min(1, (20 - m.y) / 20)
+                                           : m.y > height - 20 ? Math.min(1, (m.y - (height - 20)) / 20) : 0
+                        bandScroll.view = yuvFileGridView; bandScroll.ma = gridBandMa; bandScroll.dir = d
+                        if (d !== 0 && !bandScroll.running) bandScroll.restart()
+                        else if (d === 0 && bandScroll.running) bandScroll.stop()
+                    }
+                    function applyBand(px, py) {
+                        const bx = Math.min(ax, px), bw = Math.abs(px - ax)
+                        const by = ayC - yuvFileGridView.contentY
+                        const byv = Math.min(by, py), bh = Math.abs(py - by)
+                        gridBand.x = bx; gridBand.y = byv; gridBand.width = bw; gridBand.height = bh
+                        yuvSetupView._setSelectedFromBand(yuvSetupView._bandPaths(true, bx, byv, bw, bh))
+                    }
+                    onReleased: {
+                        bandScroll.stop()
+                        if (banding && gridBand.width < 4 && gridBand.height < 4) yuvSetupView._clearSelection()
+                        banding = false; gridBand.visible = false
+                    }
+                    onCanceled: { bandScroll.stop(); banding = false; gridBand.visible = false }
                 }
 
                 // ── 排序下拉浮层 + 点击外部关闭：放在 ColumnLayout 之后、DropArea 之前，

@@ -13,6 +13,7 @@
 #include <QTextStream>
 #include <QTimer>
 #include <QUrl>
+#include <QBuffer>
 #include <QtConcurrent>
 #include <QFutureWatcher>
 #include <QMetaObject>
@@ -1666,6 +1667,99 @@ void YuvBridge::setYuvFileParams(const QString& path, const QString& params) {
     const QString key = QString::fromLatin1(kFileParamsPrefix) + basenameOf(path);
     yuvSettings().setValue(key, params);
     yuvSettingsSync();
+}
+
+bool YuvBridge::fileExists(const QString& path) const {
+    return QFileInfo::exists(normalizePath(path));
+}
+
+// ── 文件缩略图（文件列表网格视图用）──────────────────────────────────
+// 打开一个临时 YuvAnalyzer 读首帧（displayMode 0 = 全彩 YUV→RGB），
+// 等比缩到 maxSize 以内。与 openFiles 相同：参数取自持久化记录，无记录用默认。
+QImage YuvBridge::yuvFileThumb(const QString& path, int maxSize) const {
+    const QString p = normalizePath(path);
+    if (p.isEmpty()) return QImage();
+
+    int w = 1920, h = 1080;
+    QString fmt = "yuv420p";
+    double fps = 30.0;
+    const QString paramsStr = yuvFileParams(p);
+    if (!paramsStr.isEmpty()) {
+        const QStringList parts = paramsStr.split('|');
+        if (parts.size() >= 1) {
+            const QStringList wh = parts[0].split('x');
+            if (wh.size() == 2) {
+                w = wh[0].toInt();
+                h = wh[1].toInt();
+                if (w <= 0) w = 1920;
+                if (h <= 0) h = 1080;
+            }
+        }
+        if (parts.size() >= 2 && !parts[1].isEmpty()) fmt = parts[1];
+        if (parts.size() >= 3) {
+            fps = parts[2].toDouble();
+            if (fps <= 0.0) fps = 30.0;
+        }
+    }
+
+    rb::YuvAnalyzer analyzer;
+    if (!analyzer.open(p, w, h, fmt, fps)) return QImage();
+    QImage img = analyzer.getFrameImage();
+    analyzer.close();
+    if (img.isNull()) return QImage();
+    const int ms = qMax(32, maxSize);
+    if (img.width() > ms || img.height() > ms)
+        img = img.scaled(ms, ms, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    return img;
+}
+
+// ── 网格缩略图异步批量生成 ──────────────────────────────────────────
+// QML 网格视图对列表里所有文件并发请求首帧预览。之前是 UI 线程逐张同步
+// 解码（yuvFileThumb），1080p 文件一多界面只画得动第一张；现在全部交给
+// QtConcurrent 线程池并行解码（线程池按 CPU 核数调度，超出排队），
+// 每张完成即发 yuvFileThumbReady 回 UI 线程更新缓存。
+void YuvBridge::requestYuvFileThumbs(const QStringList& paths, int maxSize, int staleToken) {
+    // 采纳调用方最新代际（QML 每次重建缓存时 token 单调递增）；
+    // 旧批次的工作线程发现代际落后即中途放弃
+    m_thumbToken.store(staleToken);
+
+    // 未在途且未过期的才提交；已在 m_thumbGen 中的跳过
+    QStringList jobs;
+    for (const QString& raw : paths) {
+        const QString p = normalizePath(raw);
+        if (p.isEmpty() || m_thumbGen.contains(p)) continue;
+        m_thumbGen.insert(p);
+        jobs << p;
+    }
+    if (jobs.isEmpty()) return;
+
+    const int ms = qMax(32, maxSize);
+    const int token = staleToken;
+    // p/ms/token 按值拷贝进任务；this 由信号收发自动跨线程排队。
+    // 注意：QImage 跨线程经排队的信号传到 QML 会变成 undefined（匿名副本
+    // 无图像提供方），因此这里编码为 PNG Base64 字符串再发。
+    QtConcurrent::run([this, jobs, ms, token]() {
+        for (const QString& p : jobs) {
+            QString b64;
+            try {
+                const QImage img = yuvFileThumb(p, ms);   // 线程安全的只读解码
+                if (!img.isNull()) {
+                    QBuffer buf;
+                    buf.open(QIODevice::WriteOnly);
+                    img.save(&buf, "PNG");
+                    b64 = QString::fromLatin1(buf.data().toBase64());
+                }
+            } catch (...) {
+                b64.clear();
+            }
+            emit yuvFileThumbReady(p, b64);
+            // 整批期间 QML 端换了一次列表：后续结果全部作废
+            if (token != m_thumbToken.load()) break;
+        }
+        // 清理在途标记（用同样的代际语义：过期也照常清，防止泄漏）
+        for (const QString& p : jobs)
+            m_thumbGen.remove(p);
+    });
 }
 
 // ── "上次打开"位置持久化 ──────────────────────────────────────────────

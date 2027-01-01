@@ -102,7 +102,7 @@ Item {
                     }
                 }
 
-                // 图片分析
+                // 媒体剪辑
                 Rectangle {
                     Layout.preferredWidth: 190
                     Layout.preferredHeight: 120
@@ -114,8 +114,8 @@ Item {
                         anchors.centerIn: parent
                         spacing: 8
                         Text { Layout.alignment: Qt.AlignHCenter; text: "🖼"; font.pixelSize: 34 }
-                        Text { Layout.alignment: Qt.AlignHCenter; text: "图片分析"; color: "#e8e8ec"; font.pixelSize: 15; font.bold: true }
-                        Text { Layout.alignment: Qt.AlignHCenter; text: "多通道对比·滑动模式"; color: "#9aa0a6"; font.pixelSize: 12 }
+                        Text { Layout.alignment: Qt.AlignHCenter; text: "媒体剪辑"; color: "#e8e8ec"; font.pixelSize: 15; font.bold: true }
+                        Text { Layout.alignment: Qt.AlignHCenter; text: "多轨道剪辑·导出成片"; color: "#9aa0a6"; font.pixelSize: 12 }
                     }
                     MouseArea {
                         id: homeCardImageMA
