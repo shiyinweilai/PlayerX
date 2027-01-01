@@ -64,6 +64,12 @@ Item {
     // 第 k 层轨道的纵坐标（k 大于 0 是上方的层，小于 0 是下方的层），以及层内片段的高度
     function laneY(k) { return k > 0 ? rulerH + topGap + (lanes - k) * laneH : belowY + (-k - 1) * laneH }
     readonly property real laneClipH: laneH - laneGap
+    // 拖动悬浮时片段的纵坐标：中心跟随指针，但整个片段限制在时间线可视区内
+    function floatY(py, h) {
+        const top = flick.y + 2
+        const bottom = flick.y + flick.height - h - 2
+        return Ed.clamp(py - flick.y - h / 2, top, Math.max(top, bottom))
+    }
     // 面板高度跟随轨道数调整：放不下所有轨道时加高，轨道变少后收缩，
     // 避免下方大片空黑；即使只有主轨道，也保持能显示约两行轨道（预留拖放画中画的空间）
     function fitHeight() {
@@ -540,6 +546,19 @@ Item {
                 color: "#2effffff"
                 border.color: Ed.cSel; border.width: 1
             }
+            // 拖动已有片段时的落点预览框：在松手后将落的位置显示一个白框轮廓，
+            // 悬浮的片段本体跟手，落点看这里
+            Rectangle {
+                visible: tl.moving !== null
+                z: 9
+                x: tl.originX + tl.moving.t * ed.pxPerSec
+                y: tl.laneY(tl.moving.track || 0) + (tl.moving.track === 0 || tl.moving.track === undefined ? 0 : 0)
+                width: Math.max(5, ed.displayDur(ed.clips[tl.moving.index]) * ed.pxPerSec)
+                height: (tl.moving.track || 0) === 0 ? tl.trackH : tl.laneClipH
+                radius: 5
+                color: "transparent"
+                border.color: Ed.cSel; border.width: 1
+            }
 
             // 播放位置指示线
             // 层级要高于片段（拖动时 10）和文字条（8），这样白线始终压在缩略图上面，不会被遮挡
@@ -1014,21 +1033,24 @@ Item {
             // 拖动插入时被迫右推的同轨片段：实时预览它们将移动到的位置
             readonly property var pushedStart: (tl.moving !== null && tl.moving.shifts !== undefined && !clipItem.isMoving)
                                                ? tl.moving.shifts[clipItem.index] : undefined
-            x: tl.originX + (clipItem.isMoving ? tl.moving.t
-                             : (clipItem.pushedStart !== undefined ? clipItem.pushedStart : ed.displayStart(clipItem.index))) * ed.pxPerSec
-            y: onLane ? tl.laneY(track) : tl.trackY
+            // 拖动中：跟手悬浮——x 跟随鼠标真实位置（不吸附），y 中心跟随指针、限制在时间线内，
+            // 松手才落到预览框位置；平时：x 用片段起点（或被迫右推后的预览位置），y 固定在所在轨道
+            x: clipItem.isMoving ? tl.originX + tl.moving.raw * ed.pxPerSec
+                                 : tl.originX + (clipItem.pushedStart !== undefined ? clipItem.pushedStart : ed.displayStart(clipItem.index)) * ed.pxPerSec
+            y: clipItem.isMoving ? tl.floatY(tl.moving.py, clipItem.height)
+                                 : (onLane ? tl.laneY(track) : tl.trackY)
             width: Math.max(5, ed.displayDur(clipItem.c) * ed.pxPerSec)
             height: onLane ? tl.laneClipH : tl.trackH
             // 主轨道之外的片段画在主轨道片段上面（只是时间线上的画法；预览里的叠放顺序看加入先后）
             z: clipItem.isMoving ? 10 : (onLane ? 2 + track + tl.maxLanes : 1)
-            opacity: clipItem.isMoving ? 0.92 : 1
+            opacity: clipItem.isMoving ? 0.85 : 1
 
             Rectangle {
                 anchors.fill: parent
                 radius: 5
                 color: clipItem.c.isVideo ? Ed.cClipVid : Ed.cClipImg
                 border.width: clipItem.sel ? 2 : 1
-                border.color: clipItem.sel ? Ed.cSel : (bodyMa.containsMouse ? Ed.cDim : Ed.cLine2)
+                border.color: clipItem.isMoving ? Ed.cSel : (clipItem.sel ? Ed.cSel : (bodyMa.containsMouse ? Ed.cDim : Ed.cLine2))
                 clip: true
                 Behavior on border.color { ColorAnimation { duration: 80 } }
                 // 缩略图铺满整个片段。每张固定宽度、按固定间距排布，片段变窄（裁剪、缩小时间线）
@@ -1157,8 +1179,10 @@ Item {
                     if (lane === tl.dropNone) lane = trackOf(clipItem.c)
                     const start = pressStart + (px - pressX) / ed.pxPerSec
                     const pos = ed._dragPos(clipItem.index, start, lane)
+                    // raw / py：拖动中片段跟手悬浮用的真实位置（不吸附）；t 是松手后的落点
                     tl.moving = { index: clipItem.index, t: pos.t, target: pos.target,
-                                  snapT: pos.snapT, track: lane, shifts: pos.shifts }
+                                  snapT: pos.snapT, track: lane, shifts: pos.shifts,
+                                  raw: Math.max(0, start), py: py }
                 }
                 // 指针停在边缘、时间线自动滚动时，按新的滚动位置重算落点
                 function _refresh() {
