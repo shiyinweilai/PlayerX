@@ -79,26 +79,42 @@ static PXExportBtnView* g_exportBtn = nil;
 static NSView* g_exportContainer = nil;
 static NSTitlebarAccessoryViewController* g_exportAcc = nil;
 
-// 「展开/收起面板」图标按钮：方框 + 竖线（右侧栏视觉）
-// 与右侧四角括号图标、白色「导出」按钮高度对齐：按钮高 22pt，图标绘制跨度 20pt（1..21），
-// 线宽 1.6pt，三个按钮视觉高度与重量一致
+// 「展开/收起面板」图标按钮：圆角方框 + 靠右竖线 + 右侧栏展开时右半填充
+// 图标尺寸 16×16；右侧填充只在保存/恢复图形状态期间裁剪，
+// 不裁掉外框描边（否则按钮会视觉缩小一圈）
 @interface PXPanelBtnView : PXTitleBarButton @end
 @implementation PXPanelBtnView
 - (void)drawRect:(NSRect)dirtyRect {
     NSColor* fg = [NSColor labelColor];
     NSRect b = self.bounds;
-    // 以按钮自身 22pt 高度为基准，图标跨度 14pt（4..18），与导出文字、括号图标高度一致
-    CGFloat x0 = (b.size.width - 22.0) / 2.0;
-    CGFloat y0 = (b.size.height - 22.0) / 2.0;
+    CGFloat iconS = 16.0;
+    CGFloat x0 = (b.size.width - iconS) / 2.0;
+    CGFloat y0 = (b.size.height - iconS) / 2.0;
+    NSRect frame = NSMakeRect(x0, y0, iconS, iconS);
+    NSBezierPath* box = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:2.5 yRadius:2.5];
+    CGFloat divX = frame.origin.x + 12.0;   // 竖线靠右，约 75% 处
+
+    // 右侧栏打开时：右侧区域（竖线右边）白色填充，随圆角裁切。
+    // 必须包在 saveGraphicsState / restoreGraphicsState 里，否则 addClip
+    // 会一直作用到后面的 box/div 描边，把外框裁掉一圈导致按钮看起来变小。
+    if (!g_panelCollapsed) {
+        NSGraphicsContext* ctx = [NSGraphicsContext currentContext];
+        [ctx saveGraphicsState];
+        [box addClip];
+        NSRect right = NSMakeRect(divX, frame.origin.y,
+                                  NSMaxX(frame) - divX, frame.size.height);
+        [fg setFill];
+        [NSBezierPath fillRect:right];
+        [ctx restoreGraphicsState];
+    }
+
     [fg setStroke];
-    NSRect frame = NSMakeRect(x0 + 4.0, y0 + 4.0, 14.0, 14.0);
-    NSBezierPath* box = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:2.2 yRadius:2.2];
     box.lineWidth = 1.4;
     [box stroke];
-    // 中间竖线（偏右，右侧栏视觉：左宽右窄）
+    // 竖线靠右（左宽右窄，右侧栏视觉）
     NSBezierPath* div = [NSBezierPath bezierPath];
-    [div moveToPoint:NSMakePoint(x0 + 11.4, y0 + 5.0)];
-    [div lineToPoint:NSMakePoint(x0 + 11.4, y0 + 17.0)];
+    [div moveToPoint:NSMakePoint(divX, frame.origin.y + 1.2)];
+    [div lineToPoint:NSMakePoint(divX, NSMaxY(frame) - 1.2)];
     div.lineWidth = 1.4;
     [div stroke];
 }

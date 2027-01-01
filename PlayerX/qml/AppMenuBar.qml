@@ -127,19 +127,34 @@ MenuBar {
                     height: parent.height
 
                 // ─── 剪辑模块右侧栏图标按钮（与 macOS 原生标题栏同款同序）──
-                // 左到右：面板开关（方框+竖线）、沉浸切换（四角括号）、导出（白底最右）
+                // 左到右：面板开关（方框+靠右竖线，右侧栏打开时右半填充）、沉浸切换（四角括号）、导出（白底最右）
                 // 只在剪辑页显示；播放对比只显示导出按钮，其他模块完全不受影响
                 Item {
                     width: 26; height: parent.height
+                    readonly property bool panelOpen: appMenuBar.root && !appMenuBar.root._editorPanelCollapsed
                     Rectangle {
                         anchors.centerIn: parent
-                        width: 14; height: 14; radius: 2.2
+                        width: 16; height: 16; radius: 2.5
                         color: "transparent"; border.color: "#e8e8ec"; border.width: 1.4
+                    }
+                    // 右侧栏打开时：右侧（竖线右边）白色填充，随圆角裁切
+                    Rectangle {
+                        visible: parent.panelOpen
+                        anchors.centerIn: parent
+                        width: 16; height: 16; radius: 2.5
+                        color: "#e8e8ec"
+                        clip: true
+                        Rectangle {
+                            anchors.top: parent.top; anchors.bottom: parent.bottom
+                            anchors.right: parent.right
+                            width: 4
+                            color: "#e8e8ec"
+                        }
                     }
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
-                        x: parent.width / 2 + 3.4
-                        width: 1.4; height: 12
+                        x: parent.width / 2 + 4
+                        width: 1.4; height: 13.6
                         color: "#e8e8ec"
                     }
                     MouseArea {

@@ -160,7 +160,10 @@ ApplicationWindow {
     // 标题栏图标按钮模式：0=折叠+沉浸（剪辑）；1=仅折叠（YUV）；2=仅导出（播放对比）
     readonly property int _titleBarIconMode: _editorShown ? 0 : (_yuvExportShown ? 1 : 2)
     // 剪辑页右侧属性面板 / 沉浸模式状态：同步到标题栏图标按钮
-    readonly property bool _editorPanelCollapsed: _editorShown && imageViewComp.editorView.inspectorHidden
+    // YUV 分析：右侧栏打开 = 按钮右侧填充；收起 = 不填充
+    readonly property bool _editorPanelCollapsed: _editorShown
+        ? imageViewComp.editorView.inspectorHidden
+        : (_yuvExportShown ? !rightSidebarOpen : true)
     readonly property bool _editorImmersive: _editorShown && imageViewComp.editorView.immersive
     on_TitleBarExportShownChanged: root.syncNoticeBar()
     on_TitleBarExportEnabledChanged: root.syncNoticeBar()
@@ -313,6 +316,8 @@ ApplicationWindow {
         if (root.currentTab === "yuv") {
             YuvBridge.rightSidebarOpen = root.rightSidebarOpen
         }
+        // 标题栏右侧栏按钮的填充状态跟随右侧栏打开/收起
+        root.syncNoticeBar()
     }
     // 登录/个人信息对话框开关状态：供 Windows 自绘按钮绑定填色状态。
     property bool loginDialogOpen: loginDialog.visible
