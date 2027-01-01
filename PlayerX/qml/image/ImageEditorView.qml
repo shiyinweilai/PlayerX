@@ -346,6 +346,28 @@ Item {
         playhead = Math.min(playhead, totalDuration())
         _afterChange()
     }
+    // 主轨道归一化（磁带式）：所有主轨片段按时间次序从 0 起首尾相接、自动左对齐，
+    // 中间不留空隙。删除、裁剪、粘贴等任何改动之后都会自动收拢，
+    // 避免拖走/删掉前面的片段后开头出现黑屏。其余轨道不动。
+    // 次序按片段当前起点排（即拖动后的新次序），不能用数组下标序，
+    // 否则刚拖动互换位置的结果会被这里按旧布局覆盖回去，看起来像拖不动。
+    function _packMainTrack() {
+        if (clips.length === 0) return
+        const order = []
+        for (let i = 0; i < clips.length; ++i)
+            if ((clips[i].track || 0) === 0) order.push(i)
+        order.sort(function(a, b) { return (clips[a].start || 0) - (clips[b].start || 0) })
+        let cur = 0
+        let changed = false
+        const list = clips.slice()
+        for (let k = 0; k < order.length; ++k) {
+            const i = order[k]
+            const c = list[i]
+            if (Math.abs((c.start || 0) - cur) >= 0.0005) { list[i] = Object.assign({}, c, { start: cur }); changed = true }
+            cur += displayDur(c)
+        }
+        if (changed) clips = list
+    }
     // 上层轨道整理：空出来的层收起（上面的层依次下移）；主轨道变短后，
     // 超出成片末尾的上层片段往前挪回成片范围之内
     function _fixOverlays() {
@@ -374,6 +396,7 @@ Item {
     // 数据变化后的收尾：同步分析通道、自动保存、刷新预览
     function _afterChange() {
         _fixOverlays()
+        _packMainTrack()
         selection = selection.filter(function(i) { return i >= 0 && i < clips.length })
         if (selectedText >= texts.length) selectedText = -1
         playhead = Math.max(0, Math.min(playhead, totalDuration()))
@@ -963,8 +986,14 @@ Item {
             // 和下一个之间，仅把它后面的顺延）。素材库拖入同理。这样向右轻碰一组片段时只会停靠，
             // 不会把整组推远。
             // 判定点：向左拖用左边缘（这样才能插到最前面——落点最小为 0 时中心永远到不了
-            // 首片段的前半段）；向右拖或没有方向（素材库拖入）用落点中心。
+            // 首片段的前半段）；向右拖或没有方向（素材库拖入、跨轨道拖动）用落点中心。
+            // 跨轨道拖到最左时落点被夹到 0，中心落在首片段后半段会错插到它后面：
+            // 落点左边缘已经贴住（或越过）首片段起点时，按插到最前处理。
+            const front = (dir === 0 && others.length > 0 && raw <= others[0].s + eps)
             const judge = dir < 0 ? raw : raw + dur / 2
+            if (front) {
+                S = Math.max(0, others[0].s - dur)
+            } else {
             let hit = -1, deepest = -1
             for (let k = 0; k < others.length; ++k) {
                 const o = others[k]
@@ -982,9 +1011,39 @@ Item {
             let prevEnd = 0
             for (let k = 0; k < hit; ++k) prevEnd = Math.max(prevEnd, others[k].e)
             S = judge < (o.s + o.e) / 2 ? Math.max(prevEnd, o.s - dur) : o.e
+            }
         } else {
             // 不重叠：保持在落点；别的片段完全不动
             S = raw
+        }
+        // 主轨道是「磁带」：所有片段从 0 起首尾相接、自动左对齐，中间不留空隙。
+        // 落点只决定片段在磁带里的先后次序（插到谁前面/后面），
+        // 全部片段按次序重新紧凑排列，后面的依次接上，前面不会留下黑屏空隙。
+        // 其余轨道保持上面的行为（可留空隙，只推「刚好够」）。
+        if (track === 0) {
+            const entries = []
+            for (let k = 0; k < others.length; ++k) {
+                const o = others[k]
+                entries.push({ idx: o.idx, s: o.s, dur: o.e - o.s, mov: false })
+            }
+            entries.push({ idx: exclude, s: S, dur: dur, mov: true })
+            entries.sort(function(a, b) {
+                if (Math.abs(a.s - b.s) > eps) return a.s - b.s
+                if (a.mov !== b.mov) return a.mov ? -1 : 1
+                return a.idx - b.idx
+            })
+            let cur = 0
+            const packed = {}
+            for (let k = 0; k < entries.length; ++k) {
+                packed[entries[k].idx] = cur
+                cur += entries[k].dur
+            }
+            const sh = {}
+            for (let k = 0; k < others.length; ++k) {
+                const o = others[k]
+                if (Math.abs(packed[o.idx] - o.s) > eps) sh[o.idx] = packed[o.idx]
+            }
+            return { start: packed[exclude], shifts: sh }
         }
         const shifts = {}
         let cursor = S + dur
@@ -1184,6 +1243,7 @@ Item {
         loop = d.loop === true
         libraryPanel.railTab = d.railTab === "text" ? "text" : "media"
         libraryPanel.listMode = d.listMode === true
+        _packMainTrack()
         _syncSlots()
     }
 

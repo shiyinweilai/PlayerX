@@ -64,11 +64,11 @@ Item {
     // 第 k 层轨道的纵坐标（k 大于 0 是上方的层，小于 0 是下方的层），以及层内片段的高度
     function laneY(k) { return k > 0 ? rulerH + topGap + (lanes - k) * laneH : belowY + (-k - 1) * laneH }
     readonly property real laneClipH: laneH - laneGap
-    // 拖动悬浮时片段的纵坐标：中心跟随指针，但整个片段限制在时间线可视区内
+    // 拖动悬浮时片段的纵坐标：片段中心对准指针，但整个片段限制在时间线可视区内
     function floatY(py, h) {
-        const top = flick.y + 2
-        const bottom = flick.y + flick.height - h - 2
-        return Ed.clamp(py - flick.y - h / 2, top, Math.max(top, bottom))
+        const top = flick.contentY + 2
+        const bottom = flick.contentY + flick.height - h - 2
+        return Ed.clamp(py - h / 2, top, Math.max(top, bottom))
     }
     // 面板高度跟随轨道数调整：放不下所有轨道时加高，轨道变少后收缩，
     // 避免下方大片空黑；即使只有主轨道，也保持能显示约两行轨道（预留拖放画中画的空间）
