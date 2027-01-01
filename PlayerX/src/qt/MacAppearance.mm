@@ -29,10 +29,10 @@ static void* g_tbCtx = nullptr;
 static void (*g_tbExportFn)(void*) = nullptr;
 static void (*g_tbPanelFn)(void*) = nullptr;
 static void (*g_tbImmersiveFn)(void*) = nullptr;
-// 导出按钮是否显示（图片剪辑 / 播放对比界面显示）
+// 导出按钮是否显示（图片剪辑 / 播放对比 / YUV 分析界面显示）
 static BOOL g_editorShown = NO;
-// 当前是否处于播放对比导出上下文（播放对比只显示「导出」，不显示两个剪辑图标）
-static BOOL g_compareExportOnly = NO;
+// 标题栏图标按钮模式：0=折叠+沉浸双图标（媒体剪辑）；1=仅折叠（YUV 分析）；2=仅导出（播放对比）
+static int g_iconMode = 0;
 // 导出是否可用（时间线上有片段）；不可用时按钮变淡且不响应点击
 static BOOL g_exportEnabled = YES;
 static const CGFloat kTbBtnH = 22.0;
@@ -206,23 +206,26 @@ void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
 // shown：是否在剪辑界面；exportEnabled：时间线上是否有片段；
 // panelCollapsed：右侧属性面板是否收起；immersive：是否沉浸模式
 void updateTitleBarEditorButtons(bool shown, bool exportEnabled,
-                                 bool panelCollapsed, bool immersive, bool compareExportOnly) {
+                                 bool panelCollapsed, bool immersive, int iconMode) {
     BOOL sh = shown ? YES : NO;
     BOOL en = exportEnabled ? YES : NO;
     BOOL pc = panelCollapsed ? YES : NO;
     BOOL im = immersive ? YES : NO;
-    BOOL co = compareExportOnly ? YES : NO;
+    int mode = iconMode;
     if (sh == g_editorShown && en == g_exportEnabled
             && pc == g_panelCollapsed && im == g_immersive
-            && co == g_compareExportOnly) return;
+            && mode == g_iconMode) return;
     g_editorShown = sh;
     g_exportEnabled = en;
     g_panelCollapsed = pc;
     g_immersive = im;
-    g_compareExportOnly = co;
+    g_iconMode = mode;
     g_exportContainer.hidden = !sh;
-    g_panelBtn.hidden = co;
-    g_immersiveBtn.hidden = co;
+    // 图标按钮按模式显隐：双图标（剪辑）/ 仅折叠（YUV）/ 全隐藏（播放对比）
+    const BOOL showPanel = (mode == 0 || mode == 1) ? YES : NO;
+    const BOOL showImmersive = (mode == 0) ? YES : NO;
+    g_panelBtn.hidden = !showPanel;
+    g_immersiveBtn.hidden = !showImmersive;
     [g_exportBtn setNeedsDisplay:YES];
     [g_panelBtn setNeedsDisplay:YES];
     [g_immersiveBtn setNeedsDisplay:YES];

@@ -147,18 +147,24 @@ ApplicationWindow {
 
     // 标题栏公告（macOS 原生 overlay）显隐：仅播放对比 tab 可见。
     // 同时同步标题栏右上角「导出」按钮：媒体剪辑、播放对比两个界面都显示，
-    // 其余界面不显示。两模块共用同一个白底导出胶囊，点击按当前模块分流。
+    // 其余界面不显示。媒体剪辑、播放对比、YUV 分析共用同一个白底导出胶囊，
+    // 点击按当前模块分流。图标按钮按模块显示：剪辑=折叠+沉浸，YUV=折叠，播放对比=无图标。
     readonly property bool _editorShown: root.currentTab === "image"
     readonly property bool _compareExportShown: root.currentTab === "play"
-    readonly property bool _titleBarExportShown: _editorShown || _compareExportShown
+    // YUV 分析：渲染阶段（已加载文件）显示标题栏按钮
+    readonly property bool _yuvExportShown: root.currentTab === "yuv" && YuvBridge.slotCount > 0
+    readonly property bool _titleBarExportShown: _editorShown || _compareExportShown || _yuvExportShown
     readonly property bool _titleBarExportEnabled: _editorShown
         ? (imageViewComp.editorView.editing && imageViewComp.editorView.clips.length > 0)
-        : (_compareExportShown && Engine.fileCount > 0)
+        : (_compareExportShown ? Engine.fileCount > 0 : true)
+    // 标题栏图标按钮模式：0=折叠+沉浸（剪辑）；1=仅折叠（YUV）；2=仅导出（播放对比）
+    readonly property int _titleBarIconMode: _editorShown ? 0 : (_yuvExportShown ? 1 : 2)
     // 剪辑页右侧属性面板 / 沉浸模式状态：同步到标题栏图标按钮
     readonly property bool _editorPanelCollapsed: _editorShown && imageViewComp.editorView.inspectorHidden
     readonly property bool _editorImmersive: _editorShown && imageViewComp.editorView.immersive
     on_TitleBarExportShownChanged: root.syncNoticeBar()
     on_TitleBarExportEnabledChanged: root.syncNoticeBar()
+    on_TitleBarIconModeChanged: root.syncNoticeBar()
     on_EditorPanelCollapsedChanged: root.syncNoticeBar()
     on_EditorImmersiveChanged: root.syncNoticeBar()
     function syncNoticeBar() {
@@ -166,17 +172,38 @@ ApplicationWindow {
         NoticeBar.setVisible(root.currentTab === "play")
         NoticeBar.setEditorButtons(root._titleBarExportShown, root._titleBarExportEnabled,
                                    root._editorPanelCollapsed, root._editorImmersive,
-                                   root._compareExportShown)
+                                   root._titleBarIconMode)
     }
 
-    // 标题栏「导出」按钮：按当前模块分流，媒体剪辑走导出弹窗，播放对比走原导出设置弹窗
+    // 标题栏「导出」按钮：按当前模块分流，媒体剪辑走导出弹窗，播放对比走原导出设置弹窗，
+    // YUV 分析打开右侧统计面板的帧级统计导出弹窗
     function _onTitleBarEditorExport() {
         if (!root._titleBarExportEnabled) return
         if (root._compareExportShown) { root.openCompareExportPanel(); return }
+        if (root._yuvExportShown) { root.openYuvStatsExport(); return }
         imageViewComp.editorView.requestExport()
     }
-    // 标题栏「展开/收起面板」按钮：切换剪辑页右侧属性面板（原预览区标题栏按钮的功能）
+    // YUV 分析：标题栏「导出」转发到右侧统计面板的导出按钮（打开导出参数弹窗）
+    function openYuvStatsExport() {
+        const p = yuvStatsPanelItem()
+        if (p) { p.openExportPopup(); return }
+        // 右侧栏收起时先展开再打开（面板此时可能还没实例化）
+        if (root.currentTab === "yuv" && !root.rightSidebarOpen) {
+            root.rightSidebarOpen = true
+            Qt.callLater(function() {
+                const p2 = yuvStatsPanelItem()
+                if (p2) p2.openExportPopup()
+            })
+        }
+    }
+    function yuvStatsPanelItem() {
+        const l = rightSidebarLoader
+        return (l.item && l.sourceComponent === yuvStatsPanelComp) ? l.item : null
+    }
+    // 标题栏「展开/收起面板」按钮：剪辑页 = 切换右侧属性面板；
+    // YUV 分析 = 切换右侧统计栏收起/展开（样式与剪辑同款，功能对应右栏）
     function _onTitleBarEditorPanel() {
+        if (root._yuvExportShown) { root.rightSidebarOpen = !root.rightSidebarOpen; return }
         if (!root._editorShown) return
         imageViewComp.editorView.toggleInspector()
     }

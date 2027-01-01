@@ -551,10 +551,10 @@ Item {
             Rectangle {
                 visible: tl.moving !== null
                 z: 9
-                x: tl.originX + tl.moving.t * ed.pxPerSec
-                y: tl.laneY(tl.moving.track || 0) + (tl.moving.track === 0 || tl.moving.track === undefined ? 0 : 0)
-                width: Math.max(5, ed.displayDur(ed.clips[tl.moving.index]) * ed.pxPerSec)
-                height: (tl.moving.track || 0) === 0 ? tl.trackH : tl.laneClipH
+                x: tl.originX + (tl.moving ? tl.moving.t : 0) * ed.pxPerSec
+                y: tl.laneY(tl.moving ? (tl.moving.track || 0) : 0)
+                width: Math.max(5, (tl.moving && ed.clips[tl.moving.index] ? ed.displayDur(ed.clips[tl.moving.index]) : 0) * ed.pxPerSec)
+                height: (tl.moving ? (tl.moving.track || 0) : 0) === 0 ? tl.trackH : tl.laneClipH
                 radius: 5
                 color: "transparent"
                 border.color: Ed.cSel; border.width: 1

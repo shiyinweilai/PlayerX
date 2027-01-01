@@ -67,6 +67,17 @@ Item {
         if (exportGopField) exportGopField.text = String(r.g)
         return r
     }
+    // 供标题栏「导出」按钮调用（macOS）：打开帧级统计导出参数弹窗
+    function openExportPopup() {
+        const tot = YuvBridge.totalFrames(panel.activeSlot)
+        panel.exportFirstUi = 1
+        panel.exportLastUi = tot > 0 ? tot : 1
+        panel.exportStatus = ""
+        panel.exportPath = ""
+        panel.exportOk = false
+        panel.exportRatio = 0
+        exportPopup.open()
+    }
     function refreshCmpMetrics() {
         if (!panel.cmpAvailable) { panel.cmpMetrics = null; return }
         if (YuvBridge.isPlaying(0) || YuvBridge.isPlaying(1)) return
@@ -291,41 +302,6 @@ Item {
                 color: "#8a9098"
                 font.pixelSize: 11
                 font.family: "Menlo"
-            }
-            Rectangle {
-                Layout.preferredWidth: 36
-                Layout.preferredHeight: 22
-                radius: 4
-                color: exportBtnMa.containsMouse ? "#2a3f5a" : "#1a1d22"
-                border.color: "#2a2e33"
-                border.width: 1
-                opacity: (YuvBridge.slotCount > 0 && !panel.exporting) ? 1 : 0.45
-                Text {
-                    anchors.centerIn: parent
-                    text: "导出"
-                    color: "#9aa0a6"
-                    font.pixelSize: 11
-                }
-                MouseArea {
-                    id: exportBtnMa
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    enabled: YuvBridge.slotCount > 0 && !panel.exporting
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        const tot = YuvBridge.totalFrames(panel.activeSlot)
-                        panel.exportFirstUi = 1
-                        panel.exportLastUi = tot > 0 ? tot : 1
-                        panel.exportStatus = ""
-                        panel.exportPath = ""
-                        panel.exportOk = false
-                        panel.exportRatio = 0
-                        exportPopup.open()
-                    }
-                    ToolTip.visible: containsMouse
-                    ToolTip.delay: 400
-                    ToolTip.text: "按帧范围导出帧级统计"
-                }
             }
             Rectangle {
                 Layout.preferredWidth: 22
