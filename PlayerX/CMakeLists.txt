@@ -217,6 +217,8 @@ qt_add_qml_module(PlayerX
         # ── 从 Main.qml 拆分的功能模块 ──
         qml/ShortcutsAboutDialogs.qml
         qml/playback/RefLightbox.qml
+        # ── 媒体分析模块（媒体分析独立工作区） ──
+        qml/MediaAnalysisView.qml
         # ── YUV 分析模块（拆分至独立子目录 qml/yuv/） ──
         qml/yuv/YuvSetupView.qml
         qml/HomeView.qml

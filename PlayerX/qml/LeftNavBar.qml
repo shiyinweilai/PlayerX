@@ -51,9 +51,8 @@ Rectangle {
             model: [
                 { key: "home",   label: "首页" },
                 { key: "play",   label: "播放对比" },
-                { key: "yuv",    label: "YUV 分析" },
-                { key: "image",  label: "媒体剪辑" },
-                { key: "stream", label: "码流分析" }
+                { key: "media",  label: "媒体分析" },
+                { key: "image",  label: "媒体剪辑" }
             ]
             delegate: Rectangle {
                 id: navItem
@@ -128,8 +127,8 @@ Rectangle {
                                 ctx.lineTo(16.5, 10.25)
                                 ctx.closePath()
                                 ctx.fill()
-                            } else if (navItem.key === "yuv") {
-                                // 胶片帧图标：方形+齿孔
+                            } else if (navItem.key === "media") {
+                                // 胶片帧图标：方形+齿孔（媒体分析 = YUV + 码流）
                                 ctx.strokeRect(3, 3, 14, 14)
                                 // 上排齿孔
                                 ctx.fillRect(5, 3, 2, 2.5)
@@ -156,20 +155,6 @@ Rectangle {
                                 ctx.lineTo(14, 8.5)
                                 ctx.lineTo(17, 15)
                                 ctx.closePath()
-                                ctx.stroke()
-                            } else if (navItem.key === "stream") {
-                                // 波形/信号图标：三条弧线 + 圆点
-                                ctx.beginPath()
-                                ctx.arc(6, 10, 2, 0, Math.PI * 2)
-                                ctx.fill()
-                                ctx.beginPath()
-                                ctx.arc(6, 10, 5, -0.8, 0.8)
-                                ctx.stroke()
-                                ctx.beginPath()
-                                ctx.arc(6, 10, 8, -0.7, 0.7)
-                                ctx.stroke()
-                                ctx.beginPath()
-                                ctx.arc(6, 10, 11, -0.6, 0.6)
                                 ctx.stroke()
                             }
                         }

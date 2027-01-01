@@ -29,9 +29,14 @@ static void* g_tbCtx = nullptr;
 static void (*g_tbExportFn)(void*) = nullptr;
 static void (*g_tbPanelFn)(void*) = nullptr;
 static void (*g_tbImmersiveFn)(void*) = nullptr;
+static void (*g_tbLibraryFn)(void*) = nullptr;
+static void (*g_tbFullscreenFn)(void*) = nullptr;
 // 导出按钮是否显示（图片剪辑 / 播放对比 / YUV 分析界面显示）
 static BOOL g_editorShown = NO;
-// 标题栏图标按钮模式：0=折叠+沉浸双图标（媒体剪辑）；1=仅折叠（YUV 分析）；2=仅导出（播放对比）
+// 标题栏图标按钮模式：
+//   0 = 剪辑：右侧栏折叠 + 沉浸/全屏 + 导出
+//   1 = 播放对比：仅导出
+//   2 = 媒体分析：左侧栏收起 + 右侧栏折叠 + 全屏 + 导出
 static int g_iconMode = 0;
 // 导出是否可用（时间线上有片段）；不可用时按钮变淡且不响应点击
 static BOOL g_exportEnabled = YES;
@@ -71,8 +76,10 @@ static const CGFloat kTbRightGap = 10.0;
 // immersive：剪辑页是否处于沉浸模式（沉浸时图标为「恢复面板」，否则为「放大预览区」）
 static BOOL g_panelCollapsed = NO;
 static BOOL g_immersive = NO;
+static BOOL g_libraryCollapsed = NO;
 static PXTitleBarButton* g_panelBtn = nil;
 static PXTitleBarButton* g_immersiveBtn = nil;
+static PXTitleBarButton* g_libraryBtn = nil;
 
 @class PXExportBtnView;
 static PXExportBtnView* g_exportBtn = nil;
@@ -112,6 +119,41 @@ static NSTitlebarAccessoryViewController* g_exportAcc = nil;
     box.lineWidth = 1.4;
     [box stroke];
     // 竖线靠右（左宽右窄，右侧栏视觉）
+    NSBezierPath* div = [NSBezierPath bezierPath];
+    [div moveToPoint:NSMakePoint(divX, frame.origin.y + 1.2)];
+    [div lineToPoint:NSMakePoint(divX, NSMaxY(frame) - 1.2)];
+    div.lineWidth = 1.4;
+    [div stroke];
+}
+@end
+
+// 「展开/收起左侧栏」图标按钮：方框 + 靠左竖线 + 左侧栏展开时左侧填充（与右侧栏按钮镜像）
+@interface PXLibraryBtnView : PXTitleBarButton @end
+@implementation PXLibraryBtnView
+- (void)drawRect:(NSRect)dirtyRect {
+    NSColor* fg = [NSColor labelColor];
+    NSRect b = self.bounds;
+    CGFloat iconS = 16.0;
+    CGFloat x0 = (b.size.width - iconS) / 2.0;
+    CGFloat y0 = (b.size.height - iconS) / 2.0;
+    NSRect frame = NSMakeRect(x0, y0, iconS, iconS);
+    NSBezierPath* box = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:2.5 yRadius:2.5];
+    CGFloat divX = frame.origin.x + 4.0;   // 竖线靠左，约 25% 处
+
+    if (!g_libraryCollapsed) {
+        NSGraphicsContext* ctx = [NSGraphicsContext currentContext];
+        [ctx saveGraphicsState];
+        [box addClip];
+        NSRect left = NSMakeRect(frame.origin.x, frame.origin.y,
+                                 divX - frame.origin.x, frame.size.height);
+        [fg setFill];
+        [NSBezierPath fillRect:left];
+        [ctx restoreGraphicsState];
+    }
+
+    [fg setStroke];
+    box.lineWidth = 1.4;
+    [box stroke];
     NSBezierPath* div = [NSBezierPath bezierPath];
     [div moveToPoint:NSMakePoint(divX, frame.origin.y + 1.2)];
     [div lineToPoint:NSMakePoint(divX, NSMaxY(frame) - 1.2)];
@@ -182,21 +224,27 @@ static NSTitlebarAccessoryViewController* g_exportAcc = nil;
 @end
 
 void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
-                                  void(*exportFn)(void*), void(*panelFn)(void*), void(*immersiveFn)(void*)) {
+                                  void(*exportFn)(void*), void(*panelFn)(void*), void(*immersiveFn)(void*),
+                                  void(*libraryFn)(void*), void(*fullscreenFn)(void*)) {
     g_tbCtx = ctx;
     g_tbExportFn = exportFn;
     g_tbPanelFn = panelFn;
     g_tbImmersiveFn = immersiveFn;
+    g_tbLibraryFn = libraryFn;
+    g_tbFullscreenFn = fullscreenFn;
     if (!win) return;
     NSView* view = reinterpret_cast<NSView*>(win->winId());
     NSWindow* nswin = [view window];
     if (!nswin) return;
 
     CGFloat iconW = 26.0;
-    // 从左到右：沉浸切换、面板开关、设置、导出（导出在最右侧，按钮间距一致）
+    // 从左到右：全屏、左侧栏开关、右侧栏开关、导出（导出在最右侧）
     CGFloat x = kTbBtnGap;
     g_immersiveBtn = [[PXImmersiveBtnView alloc] initWithFrame:NSMakeRect(x, 3, iconW, kTbBtnH)];
-    g_immersiveBtn.onClick = ^{ if (g_tbImmersiveFn) g_tbImmersiveFn(g_tbCtx); };
+    g_immersiveBtn.onClick = ^{ if (g_tbFullscreenFn) g_tbFullscreenFn(g_tbCtx); };
+    x += iconW + kTbIconGap;
+    g_libraryBtn = [[PXLibraryBtnView alloc] initWithFrame:NSMakeRect(x, 3, iconW, kTbBtnH)];
+    g_libraryBtn.onClick = ^{ if (g_tbLibraryFn) g_tbLibraryFn(g_tbCtx); };
     x += iconW + kTbIconGap;
     g_panelBtn = [[PXPanelBtnView alloc] initWithFrame:NSMakeRect(x, 3, iconW, kTbBtnH)];
     g_panelBtn.onClick = ^{ if (g_tbPanelFn) g_tbPanelFn(g_tbCtx); };
@@ -208,6 +256,7 @@ void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
     g_exportContainer = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, totalW, 28)];
     [g_exportContainer addSubview:g_exportBtn];
     [g_exportContainer addSubview:g_panelBtn];
+    [g_exportContainer addSubview:g_libraryBtn];
     [g_exportContainer addSubview:g_immersiveBtn];
     g_exportAcc = [[NSTitlebarAccessoryViewController alloc] init];
     g_exportAcc.layoutAttribute = NSLayoutAttributeRight;
@@ -222,29 +271,35 @@ void installTitleBarEditorButtons(QQuickWindow* win, void* ctx,
 // shown：是否在剪辑界面；exportEnabled：时间线上是否有片段；
 // panelCollapsed：右侧属性面板是否收起；immersive：是否沉浸模式
 void updateTitleBarEditorButtons(bool shown, bool exportEnabled,
-                                 bool panelCollapsed, bool immersive, int iconMode) {
+                                 bool panelCollapsed, bool immersive, int iconMode,
+                                 bool libraryCollapsed) {
     BOOL sh = shown ? YES : NO;
     BOOL en = exportEnabled ? YES : NO;
     BOOL pc = panelCollapsed ? YES : NO;
     BOOL im = immersive ? YES : NO;
+    BOOL lc = libraryCollapsed ? YES : NO;
     int mode = iconMode;
     if (sh == g_editorShown && en == g_exportEnabled
             && pc == g_panelCollapsed && im == g_immersive
-            && mode == g_iconMode) return;
+            && mode == g_iconMode && lc == g_libraryCollapsed) return;
     g_editorShown = sh;
     g_exportEnabled = en;
     g_panelCollapsed = pc;
     g_immersive = im;
     g_iconMode = mode;
+    g_libraryCollapsed = lc;
     g_exportContainer.hidden = !sh;
-    // 图标按钮按模式显隐：双图标（剪辑）/ 仅折叠（YUV）/ 全隐藏（播放对比）
-    const BOOL showPanel = (mode == 0 || mode == 1) ? YES : NO;
-    const BOOL showImmersive = (mode == 0) ? YES : NO;
+    // mode 0=剪辑（右侧栏+沉浸）、1=播放对比（仅导出）、2=媒体分析（左侧栏+右侧栏+全屏）
+    const BOOL showPanel = (mode == 0 || mode == 2) ? YES : NO;
+    const BOOL showImmersive = (mode == 0 || mode == 2) ? YES : NO;
+    const BOOL showLibrary = (mode == 2) ? YES : NO;
     g_panelBtn.hidden = !showPanel;
     g_immersiveBtn.hidden = !showImmersive;
+    g_libraryBtn.hidden = !showLibrary;
     [g_exportBtn setNeedsDisplay:YES];
     [g_panelBtn setNeedsDisplay:YES];
     [g_immersiveBtn setNeedsDisplay:YES];
+    [g_libraryBtn setNeedsDisplay:YES];
 }
 
 // ─── 标题栏「公告文字」（原生 AppKit，嵌进系统标题栏，不占内容区）──────────

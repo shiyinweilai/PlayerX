@@ -122,11 +122,79 @@ MenuBar {
                 spacing: 4
 
                 Row {
-                    visible: appMenuBar.root && appMenuBar.root._editorShown
+                    visible: appMenuBar.root && (appMenuBar.root._editorShown || appMenuBar.root._analysisExportShown)
                     spacing: 4
                     height: parent.height
 
-                // ─── 剪辑模块右侧栏图标按钮（与 macOS 原生标题栏同款同序）──
+                // ─── 全屏按钮（媒体分析：同时收回所有侧栏；剪辑：切换沉浸）──
+                Item {
+                    width: 26; height: parent.height
+                    readonly property bool im: appMenuBar.root && appMenuBar.root._editorImmersive
+                    Rectangle {
+                        visible: !parent.im
+                        anchors.centerIn: parent
+                        width: 14; height: 14
+                        color: "transparent"
+                        Rectangle { x: 0; y: 0; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { x: 0; y: 0; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; y: 0; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; y: 0; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { x: 0; anchors.bottom: parent.bottom; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { x: 0; anchors.bottom: parent.bottom; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; anchors.bottom: parent.bottom; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; anchors.bottom: parent.bottom; width: 1.4; height: 5; color: "#e8e8ec" }
+                    }
+                    Rectangle {
+                        visible: parent.im
+                        anchors.centerIn: parent
+                        width: 14; height: 14
+                        color: "transparent"
+                        Rectangle { x: 5; y: 0; width: 9; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { x: 5; y: 0; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { x: 0; y: 5; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { x: 0; y: 5; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { x: 0; anchors.bottom: parent.bottom; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { x: 0; anchors.bottom: parent.bottom; width: 1.4; height: 5; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; y: 5; width: 5; height: 1.4; color: "#e8e8ec" }
+                        Rectangle { anchors.right: parent.right; y: 5; width: 1.4; height: 5; color: "#e8e8ec" }
+                    }
+                    MouseArea {
+                        anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: { if (appMenuBar.root) appMenuBar.root._onTitleBarFullscreenToggle() }
+                    }
+                }
+
+                // ─── 左侧栏收起/展开（仅媒体分析）──
+                Item {
+                    visible: appMenuBar.root && appMenuBar.root._analysisExportShown
+                    width: 26; height: parent.height
+                    readonly property bool libOpen: appMenuBar.root && !appMenuBar.root._editorLibraryCollapsed
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 16; height: 16; radius: 2.5
+                        color: "transparent"; border.color: "#e8e8ec"; border.width: 1.4
+                    }
+                    Rectangle {
+                        visible: parent.libOpen
+                        anchors.centerIn: parent
+                        width: 16; height: 16; radius: 2.5
+                        color: "#e8e8ec"; clip: true
+                        Rectangle { anchors.top: parent.top; anchors.bottom: parent.bottom
+                            anchors.left: parent.left; width: 4; color: "#e8e8ec" }
+                    }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: parent.width / 2 - 5.4
+                        width: 1.4; height: 13.6
+                        color: "#e8e8ec"
+                    }
+                    MouseArea {
+                        anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: { if (appMenuBar.root) appMenuBar.root._onTitleBarLibraryToggle() }
+                    }
+                }
+
+                // ─── 右侧栏图标按钮（与 macOS 原生标题栏同款同序）──
                 // 左到右：面板开关（方框+靠右竖线，右侧栏打开时右半填充）、沉浸切换（四角括号）、导出（白底最右）
                 // 只在剪辑页显示；播放对比只显示导出按钮，其他模块完全不受影响
                 Item {
@@ -888,23 +956,23 @@ MenuBar {
             title: qsTr("布局方式")
             DarkMenuItem {
                 text: qsTr("自动（自适应网格，默认）")
-                checked: yuvView.layoutMode === "auto"
-                onTriggered: yuvView.layoutMode = "auto"
+                checked: yuvView && yuvView.layoutMode === "auto"
+                onTriggered: { if (yuvView) yuvView.layoutMode = "auto" }
             }
             DarkMenuItem {
                 text: qsTr("轮播（单通道，Ctrl+↑↓ 切换）")
-                checked: yuvView.layoutMode === "carousel"
-                onTriggered: yuvView.layoutMode = "carousel"
+                checked: yuvView && yuvView.layoutMode === "carousel"
+                onTriggered: { if (yuvView) yuvView.layoutMode = "carousel" }
             }
             DarkMenuItem {
                 text: qsTr("横排（水平排列）")
-                checked: yuvView.layoutMode === "horizontal"
-                onTriggered: yuvView.layoutMode = "horizontal"
+                checked: yuvView && yuvView.layoutMode === "horizontal"
+                onTriggered: { if (yuvView) yuvView.layoutMode = "horizontal" }
             }
             DarkMenuItem {
                 text: qsTr("网格（块状排列）")
-                checked: yuvView.layoutMode === "grid"
-                onTriggered: yuvView.layoutMode = "grid"
+                checked: yuvView && yuvView.layoutMode === "grid"
+                onTriggered: { if (yuvView) yuvView.layoutMode = "grid" }
             }
 
             DarkMenuSeparator {}
@@ -914,23 +982,23 @@ MenuBar {
                 title: qsTr("网格列数")
                 DarkMenuItem {
                     text: qsTr("自动（2路2列，3路3列，4路2列…）")
-                    checked: yuvView.gridColumns === 0
-                    onTriggered: yuvView.gridColumns = 0
+                    checked: yuvView && yuvView.gridColumns === 0
+                    onTriggered: { if (yuvView) yuvView.gridColumns = 0 }
                 }
                 DarkMenuItem {
                     text: qsTr("2 列")
-                    checked: yuvView.gridColumns === 2
-                    onTriggered: yuvView.gridColumns = 2
+                    checked: yuvView && yuvView.gridColumns === 2
+                    onTriggered: { if (yuvView) yuvView.gridColumns = 2 }
                 }
                 DarkMenuItem {
                     text: qsTr("3 列")
-                    checked: yuvView.gridColumns === 3
-                    onTriggered: yuvView.gridColumns = 3
+                    checked: yuvView && yuvView.gridColumns === 3
+                    onTriggered: { if (yuvView) yuvView.gridColumns = 3 }
                 }
                 DarkMenuItem {
                     text: qsTr("4 列")
-                    checked: yuvView.gridColumns === 4
-                    onTriggered: yuvView.gridColumns = 4
+                    checked: yuvView && yuvView.gridColumns === 4
+                    onTriggered: { if (yuvView) yuvView.gridColumns = 4 }
                 }
             }
         }

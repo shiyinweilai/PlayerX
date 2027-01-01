@@ -36,15 +36,15 @@ Shortcut {
         // YUV 分析 tab：空格 = 播放/暂停所有已打开的 YUV slot
         // 走全局同步播放（globalTogglePlayPause），保证多路帧同步推进，
         // 而非逐 slot 独立播放（后者会让不同 fps 的通道各自跑速导致失步）。
-        if (root.currentTab === "yuv") {
+        if (root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv")) {
             YuvBridge.globalTogglePlayPause()
             return
         }
         // 码流分析 tab：该 tab 的播放由 StreamView 自有逐帧定时器驱动
         //（streamView.playing），不经过 Engine，故单独分流到 togglePlay()。
-        if (root.currentTab === "stream" && typeof streamViewComp !== "undefined"
-                && streamViewComp && streamViewComp.slotActive) {
-            streamViewComp.togglePlay()
+        if (root.currentTab === "media" && mediaAnalysisView && mediaAnalysisView.activeKind === "stream" && typeof mediaAnalysisView.streamView !== "undefined"
+                && mediaAnalysisView.streamView && mediaAnalysisView.streamView.slotActive) {
+            mediaAnalysisView.streamView.togglePlay()
             return
         }
         // 图片分析 tab：空格 = 剪辑工作区的播放 / 暂停
@@ -60,20 +60,20 @@ Shortcut {
 Shortcut {
     sequence: "V"; context: Qt.ApplicationShortcut
     onActivated: {
-        if (root.currentTab === "yuv") {
+        if (root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv")) {
             YuvBridge.requestToggleSlotInfo()
             YuvBridge.pixelInfoVisible = !YuvBridge.pixelInfoVisible
             return
         }
         // 码流分析 tab：V = 「仅画面 ⇄ 上次图层」切换（隐藏/恢复 CU 网格等图层）
-        if (root.currentTab === "stream" && typeof streamViewComp !== "undefined"
-                && streamViewComp && streamViewComp.slotActive) {
-            if (streamViewComp.overlayMode > 0) {
-                streamViewComp.overlayModeSaved = streamViewComp.overlayMode
-                streamViewComp.overlayMode = 0
+        if (root.currentTab === "media" && mediaAnalysisView && mediaAnalysisView.activeKind === "stream" && typeof mediaAnalysisView.streamView !== "undefined"
+                && mediaAnalysisView.streamView && mediaAnalysisView.streamView.slotActive) {
+            if (mediaAnalysisView.streamView.overlayMode > 0) {
+                mediaAnalysisView.streamView.overlayModeSaved = mediaAnalysisView.streamView.overlayMode
+                mediaAnalysisView.streamView.overlayMode = 0
             } else {
-                streamViewComp.overlayMode = streamViewComp.overlayModeSaved > 0
-                                             ? streamViewComp.overlayModeSaved : 1
+                mediaAnalysisView.streamView.overlayMode = mediaAnalysisView.streamView.overlayModeSaved > 0
+                                             ? mediaAnalysisView.streamView.overlayModeSaved : 1
             }
             return
         }
@@ -92,7 +92,7 @@ Shortcut {
 Shortcut {
     sequence: "C"; context: Qt.ApplicationShortcut
     onActivated: {
-        if (root.currentTab === "yuv") {
+        if (root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv")) {
             YuvBridge.requestToggleSlotInfo()
         } else if (root.currentTab === "image") {
             imageView.imageInfoVisible = !imageView.imageInfoVisible
@@ -111,7 +111,7 @@ Shortcut {
     // 首帧守卫（即时判定）：与工具栏 `<<` 按钮语义一致。
     onActivated: {
         // YUV 分析 tab：左键 = 单帧快退所有 slot（轮播切换用 Ctrl+↑↓）
-        if (root.currentTab === "yuv") {
+        if (root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv")) {
             const n = YuvBridge.slotCount
             for (let i = 0; i < n; ++i) YuvBridge.prevFrame(i)
             return
@@ -130,9 +130,9 @@ Shortcut {
             return
         }
         // 码流分析 tab：单帧后退（走 StreamBridge.prevFrame，非 Engine）
-        if (root.currentTab === "stream" && typeof streamViewComp !== "undefined"
-                && streamViewComp && streamViewComp.slotActive) {
-            streamViewComp.stepFrame(-1)
+        if (root.currentTab === "media" && mediaAnalysisView && mediaAnalysisView.activeKind === "stream" && typeof mediaAnalysisView.streamView !== "undefined"
+                && mediaAnalysisView.streamView && mediaAnalysisView.streamView.slotActive) {
+            mediaAnalysisView.streamView.stepFrame(-1)
             return
         }
         if (Logic._isAtFirstFrameNow()) return
@@ -144,7 +144,7 @@ Shortcut {
     // 末帧守卫（即时判定）：与工具栏 `>>` 按钮语义一致。
     onActivated: {
         // YUV 分析 tab：右键 = 单帧快进所有 slot（轮播切换用 Ctrl+↑↓）
-        if (root.currentTab === "yuv") {
+        if (root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv")) {
             const n = YuvBridge.slotCount
             for (let i = 0; i < n; ++i) YuvBridge.nextFrame(i)
             return
@@ -163,9 +163,9 @@ Shortcut {
             return
         }
         // 码流分析 tab：单帧前进（走 StreamBridge.nextFrame，非 Engine）
-        if (root.currentTab === "stream" && typeof streamViewComp !== "undefined"
-                && streamViewComp && streamViewComp.slotActive) {
-            streamViewComp.stepFrame(1)
+        if (root.currentTab === "media" && mediaAnalysisView && mediaAnalysisView.activeKind === "stream" && typeof mediaAnalysisView.streamView !== "undefined"
+                && mediaAnalysisView.streamView && mediaAnalysisView.streamView.slotActive) {
+            mediaAnalysisView.streamView.stepFrame(1)
             return
         }
         if (Logic._isAtLastFrameNow()) return
@@ -175,7 +175,7 @@ Shortcut {
 // YUV 分析专用：上/下键 = 15 帧快进/快退（仅 yuv tab 生效，避免与播放 tab 冲突）
 Shortcut {
     sequence: "Up"; context: Qt.ApplicationShortcut
-    enabled: root.currentTab === "yuv"
+    enabled: root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv")
     onActivated: {
         const n = YuvBridge.slotCount
         for (let i = 0; i < n; ++i) YuvBridge.skipForward(i, 15)
@@ -183,7 +183,7 @@ Shortcut {
 }
 Shortcut {
     sequence: "Down"; context: Qt.ApplicationShortcut
-    enabled: root.currentTab === "yuv"
+    enabled: root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv")
     onActivated: {
         const n = YuvBridge.slotCount
         for (let i = 0; i < n; ++i) YuvBridge.skipBackward(i, 15)
@@ -238,15 +238,15 @@ Shortcut {
     sequence: "R"; context: Qt.ApplicationShortcut
     onActivated: {
         // YUV 分析 tab：R = 重置到开头（所有 slot 跳到首帧，多路对齐）
-        if (root.currentTab === "yuv") {
+        if (root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv")) {
             const n = YuvBridge.slotCount
             for (let i = 0; i < n; ++i) YuvBridge.firstFrame(i)
             return
         }
         // 码流分析 tab：R = 重置到第 0 帧
-        if (root.currentTab === "stream" && typeof streamViewComp !== "undefined"
-                && streamViewComp && streamViewComp.slotActive) {
-            streamViewComp.resetToStart()
+        if (root.currentTab === "media" && mediaAnalysisView && mediaAnalysisView.activeKind === "stream" && typeof mediaAnalysisView.streamView !== "undefined"
+                && mediaAnalysisView.streamView && mediaAnalysisView.streamView.slotActive) {
+            mediaAnalysisView.streamView.resetToStart()
             return
         }
         // 播放 tab：R = 回到开头
@@ -259,7 +259,7 @@ Shortcut {
 Shortcut {
     sequence: StandardKey.Refresh  // 在不同平台映射为 Ctrl+R / ⌘+R
     context: Qt.ApplicationShortcut
-    enabled: root.currentTab === "yuv" && YuvBridge.slotCount > 0
+    enabled: root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv") && YuvBridge.slotCount > 0
     onActivated: YuvBridge.resetView()
 }
 // B：切换"滑动对比"模式
@@ -269,7 +269,7 @@ Shortcut {
 Shortcut {
     sequence: "B"; context: Qt.ApplicationShortcut
     onActivated: {
-        if (root.currentTab === "yuv") {
+        if (root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv")) {
             // 通过 YuvBridge 发出信号，YuvWindow 监听并切换
             YuvBridge.requestToggleSliderCompare()
         } else if (root.currentTab === "image") {
@@ -380,16 +380,16 @@ Shortcut {
 // 但 enabled 条件互斥（多组对比在播放 tab，轮播在 YUV tab），不会冲突。
 Shortcut {
     sequence: "Ctrl+Up"; context: Qt.ApplicationShortcut
-    enabled: root.currentTab === "yuv" && yuvView.layoutMode === "carousel" && yuvView.openSlotCount > 1
+    enabled: root.currentTab === "media" && mediaAnalysisView && mediaAnalysisView.activeKind === "yuv" && mediaAnalysisView.yuvView && mediaAnalysisView.yuvView.layoutMode === "carousel" && mediaAnalysisView.yuvView.openSlotCount > 1
     onActivated: {
-        yuvView.carouselIndex = (yuvView.carouselIndex - 1 + yuvView.openSlotCount) % yuvView.openSlotCount
+        mediaAnalysisView.yuvView.carouselIndex = (mediaAnalysisView.yuvView.carouselIndex - 1 + mediaAnalysisView.yuvView.openSlotCount) % mediaAnalysisView.yuvView.openSlotCount
     }
 }
 Shortcut {
     sequence: "Ctrl+Down"; context: Qt.ApplicationShortcut
-    enabled: root.currentTab === "yuv" && yuvView.layoutMode === "carousel" && yuvView.openSlotCount > 1
+    enabled: root.currentTab === "media" && mediaAnalysisView && mediaAnalysisView.activeKind === "yuv" && mediaAnalysisView.yuvView && mediaAnalysisView.yuvView.layoutMode === "carousel" && mediaAnalysisView.yuvView.openSlotCount > 1
     onActivated: {
-        yuvView.carouselIndex = (yuvView.carouselIndex + 1) % yuvView.openSlotCount
+        mediaAnalysisView.yuvView.carouselIndex = (mediaAnalysisView.yuvView.carouselIndex + 1) % mediaAnalysisView.yuvView.openSlotCount
     }
 }
 

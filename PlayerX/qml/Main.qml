@@ -116,29 +116,23 @@ ApplicationWindow {
     property url tutorialUrl: "https://iwiki.woa.com/p/4020492089"
 
     // ─── 左侧主导航当前选中的 Tab ──────────────────────────────────────
-    // 取值：home(首页) / play(播放对比) / yuv(YUV 分析) / image(剪辑，独立界面) / stream(码流分析)
+    // 取值：home(首页) / play(播放对比) / media(媒体分析，独立界面) / image(剪辑，独立界面)
     // 默认停留在「播放」tab，与旧版主界面行为一致；设置入口保留在顶栏菜单。
-    // 各内容区（refSidebar/videoArea/csvBottomBar/yuvView/imageView/homeView/streamView）
+    // 各内容区（refSidebar/videoArea/csvBottomBar/mediaView/imageView/homeView）
     // 以及底部工具栏（footer topBar）都据此决定是否显示，逻辑互不侵入。
     property string currentTab: "play"
-    // 回到首页时，右侧栏（YUV 统计 / 图片信息 / 码流分析）没有对应内容，
-    // 自动收起，避免露出空白面板。
+    // 回到首页时，右侧栏没有对应内容，自动收起，避免露出空白面板。
     onCurrentTabChanged: {
         if (root.currentTab === "home") root.rightSidebarOpen = false
         // 播放对比 tab：空态（未启动对比）默认展开右侧栏的快捷键速查；
         // 已在播放中则保持用户当前侧栏状态不变（由 fileCount 跃迁逻辑管理）。
         if (root.currentTab === "play" && Engine.fileCount <= 0)
             root.rightSidebarOpen = true
-        // 其他模块（YUV/码流）：未加载内容时右侧栏默认收起，不继承
-        // 播放 tab 空态展开的快捷键速查状态。已有的 slotCount===0 自动收起
-        // 只在 slotCount "变化"时触发，切 tab 时 slotCount 早已是 0，不会
-        // 触发，因此这里必须补一次显式收起。
-        // 图片分析模块不使用这个右侧栏（「图片信息」在它自己的右侧面板里），不参与。
-        if ((root.currentTab === "yuv" && YuvBridge.slotCount === 0)
-                || (root.currentTab === "stream" && StreamBridge.slotCount === 0))
+        // 媒体分析：未加载内容时右侧栏默认收起，不继承播放 tab 空态的快捷键速查状态。
+        if (root.currentTab === "media" && YuvBridge.slotCount === 0 && StreamBridge.slotCount === 0)
             root.rightSidebarOpen = false
-        // 切到 YUV tab 时同步右侧栏状态到 YuvBridge
-        if (root.currentTab === "yuv") {
+        // 切到媒体分析时同步右侧栏状态到 YuvBridge
+        if (root.currentTab === "media") {
             YuvBridge.rightSidebarOpen = root.rightSidebarOpen
         }
         // 标题栏公告只在「播放对比」tab 显示（打分原则提示，其它模块无关）
@@ -151,47 +145,54 @@ ApplicationWindow {
     // 点击按当前模块分流。图标按钮按模块显示：剪辑=折叠+沉浸，YUV=折叠，播放对比=无图标。
     readonly property bool _editorShown: root.currentTab === "image"
     readonly property bool _compareExportShown: root.currentTab === "play"
-    // YUV 分析：渲染阶段（已加载文件）显示标题栏按钮
-    readonly property bool _yuvExportShown: root.currentTab === "yuv" && YuvBridge.slotCount > 0
-    readonly property bool _titleBarExportShown: _editorShown || _compareExportShown || _yuvExportShown
+    // 媒体分析：渲染阶段（已加载文件）显示标题栏按钮
+    readonly property bool _analysisExportShown: root.currentTab === "media"
+                                                 && (YuvBridge.slotCount > 0 || StreamBridge.slotCount > 0)
+    readonly property bool _titleBarExportShown: _editorShown || _compareExportShown || _analysisExportShown
     readonly property bool _titleBarExportEnabled: _editorShown
         ? (imageViewComp.editorView.editing && imageViewComp.editorView.clips.length > 0)
         : (_compareExportShown ? Engine.fileCount > 0 : true)
-    // 标题栏图标按钮模式：0=折叠+沉浸（剪辑）；1=仅折叠（YUV）；2=仅导出（播放对比）
-    readonly property int _titleBarIconMode: _editorShown ? 0 : (_yuvExportShown ? 1 : 2)
+    // 标题栏图标按钮模式：0=折叠+沉浸（剪辑）；1=仅导出（播放对比）；2=左侧栏+右侧栏+全屏（媒体分析）
+    readonly property int _titleBarIconMode: _editorShown ? 0 : (_analysisExportShown ? 2 : 1)
     // 剪辑页右侧属性面板 / 沉浸模式状态：同步到标题栏图标按钮
-    // YUV 分析：右侧栏打开 = 按钮右侧填充；收起 = 不填充
+    // 媒体分析：右侧栏打开 = 按钮右侧填充；收起 = 不填充
     readonly property bool _editorPanelCollapsed: _editorShown
         ? imageViewComp.editorView.inspectorHidden
-        : (_yuvExportShown ? !rightSidebarOpen : true)
+        : (_analysisExportShown ? !rightSidebarOpen : true)
+    readonly property bool _editorLibraryCollapsed: _analysisExportShown
+        ? (mediaAnalysisView && mediaAnalysisView.libraryCollapsed) : false
     readonly property bool _editorImmersive: _editorShown && imageViewComp.editorView.immersive
     on_TitleBarExportShownChanged: root.syncNoticeBar()
     on_TitleBarExportEnabledChanged: root.syncNoticeBar()
     on_TitleBarIconModeChanged: root.syncNoticeBar()
     on_EditorPanelCollapsedChanged: root.syncNoticeBar()
+    on_EditorLibraryCollapsedChanged: root.syncNoticeBar()
     on_EditorImmersiveChanged: root.syncNoticeBar()
     function syncNoticeBar() {
         if (typeof NoticeBar === "undefined" || !NoticeBar) return
         NoticeBar.setVisible(root.currentTab === "play")
         NoticeBar.setEditorButtons(root._titleBarExportShown, root._titleBarExportEnabled,
                                    root._editorPanelCollapsed, root._editorImmersive,
-                                   root._titleBarIconMode)
+                                   root._titleBarIconMode, root._editorLibraryCollapsed)
     }
 
     // 标题栏「导出」按钮：按当前模块分流，媒体剪辑走导出弹窗，播放对比走原导出设置弹窗，
-    // YUV 分析打开右侧统计面板的帧级统计导出弹窗
+    // 媒体分析按当前 YUV / 码流子视图路由
     function _onTitleBarEditorExport() {
         if (!root._titleBarExportEnabled) return
         if (root._compareExportShown) { root.openCompareExportPanel(); return }
-        if (root._yuvExportShown) { root.openYuvStatsExport(); return }
+        if (root._analysisExportShown) {
+            if (mediaAnalysisView && mediaAnalysisView.activeKind === "stream") return
+            root.openYuvStatsExport(); return
+        }
         imageViewComp.editorView.requestExport()
     }
-    // YUV 分析：标题栏「导出」转发到右侧统计面板的导出按钮（打开导出参数弹窗）
+    // 媒体分析：标题栏「导出」转发到右侧统计面板的导出按钮（打开导出参数弹窗）
     function openYuvStatsExport() {
         const p = yuvStatsPanelItem()
         if (p) { p.openExportPopup(); return }
         // 右侧栏收起时先展开再打开（面板此时可能还没实例化）
-        if (root.currentTab === "yuv" && !root.rightSidebarOpen) {
+        if (root.currentTab === "media" && !root.rightSidebarOpen) {
             root.rightSidebarOpen = true
             Qt.callLater(function() {
                 const p2 = yuvStatsPanelItem()
@@ -204,9 +205,9 @@ ApplicationWindow {
         return (l.item && l.sourceComponent === yuvStatsPanelComp) ? l.item : null
     }
     // 标题栏「展开/收起面板」按钮：剪辑页 = 切换右侧属性面板；
-    // YUV 分析 = 切换右侧统计栏收起/展开（样式与剪辑同款，功能对应右栏）
+    // 媒体分析 = 切换右侧统计栏收起/展开（样式与剪辑同款，功能对应右栏）
     function _onTitleBarEditorPanel() {
-        if (root._yuvExportShown) { root.rightSidebarOpen = !root.rightSidebarOpen; return }
+        if (root._analysisExportShown) { root.rightSidebarOpen = !root.rightSidebarOpen; return }
         if (!root._editorShown) return
         imageViewComp.editorView.toggleInspector()
     }
@@ -214,6 +215,20 @@ ApplicationWindow {
     function _onTitleBarEditorImmersive() {
         if (!root._editorShown) return
         imageViewComp.editorView.immersive = !imageViewComp.editorView.immersive
+    }
+    // 标题栏「展开/收起左侧栏」按钮：媒体分析工作区左侧素材库
+    function _onTitleBarLibraryToggle() {
+        if (root._analysisExportShown && mediaAnalysisView)
+            mediaAnalysisView.toggleLibrary()
+    }
+    // 标题栏「全屏」按钮：媒体分析同时收回所有侧栏；剪辑页切沉浸
+    function _onTitleBarFullscreenToggle() {
+        if (root._analysisExportShown && mediaAnalysisView) {
+            mediaAnalysisView.toggleFullscreen()
+            return
+        }
+        if (root._editorShown)
+            imageViewComp.editorView.immersive = !imageViewComp.editorView.immersive
     }
 
     // ─── 沉浸模式 ───────────────────────────────────────────────────────
@@ -232,8 +247,7 @@ ApplicationWindow {
     //     用剪辑页左侧栏最上面的「主页」图标回到主界面
     readonly property bool immersive:
         (root.currentTab === "play" && Engine.fileCount > 0)
-        || (root.currentTab === "yuv" && YuvBridge.slotCount > 0)
-        || (root.currentTab === "stream" && StreamBridge.slotCount > 0)
+        || (root.currentTab === "media")
         || (root.currentTab === "image")
 
     // ─── 系统菜单栏（macOS 全局菜单 / Windows 窗口菜单） ──────────────────
@@ -252,7 +266,7 @@ ApplicationWindow {
         multiGroupDialog: multiGroupDialog
         ratingsDialog: ratingsDialog
         imageView: imageViewComp
-        yuvView: yuvView
+        yuvView: mediaAnalysisView.yuvView
     }
 
     // 登录态：评分人已设置（Rating.currentUser 非空）
@@ -313,7 +327,7 @@ ApplicationWindow {
     // 右侧栏展开 → 播放时也计算统计（兼顾实时渲染直方图）
     // 右侧栏收起 → 播放时跳过统计（保证最大帧率）
     onRightSidebarOpenChanged: {
-        if (root.currentTab === "yuv") {
+        if (root.currentTab === "media") {
             YuvBridge.rightSidebarOpen = root.rightSidebarOpen
         }
         // 标题栏右侧栏按钮的填充状态跟随右侧栏打开/收起
@@ -323,14 +337,14 @@ ApplicationWindow {
     property bool loginDialogOpen: loginDialog.visible
 
     // ── 顶部菜单「YUV 分析 ▸ 打开 YUV 文件/文件夹」的桥接入口 ──
-    // 先切到 YUV tab（让用户看到对话框与其结果），再触发 YuvSetupView 的对话框。
+    // 先切到媒体分析工作区，再触发 YuvSetupView 的对话框。
     function openYuvFileDialog() {
-        root.currentTab = "yuv"
-        yuvView.openFileDialog()
+        root.currentTab = "media"
+        mediaAnalysisView.importFileDialog.open()
     }
     function openYuvFolderDialog() {
-        root.currentTab = "yuv"
-        yuvView.openFolderDialog()
+        root.currentTab = "media"
+        mediaAnalysisView.importFolderDialog.open()
     }
 
     // ── 顶部菜单「图片分析 ▸ 打开图片文件/文件夹」的桥接入口 ──
@@ -2294,7 +2308,7 @@ ApplicationWindow {
         multiGroupDialog: multiGroupDialog
         ratingToast: videoArea.ratingToast
         imageView: imageViewComp
-        yuvView: yuvView
+        yuvView: mediaAnalysisView.yuvView
     }
 
     // ─── 参考图侧边栏 ───────────────────────────────────────────────
@@ -2415,9 +2429,9 @@ ApplicationWindow {
             // contentItem.bottom（已自动避开 footer TopBar 44px），无需再加 44。
             // · play：videoArea 延伸到 contentItem.bottom（footer 顶部），无内嵌控制条，bottomMargin=0
             // · yuv：YUV 视频区内嵌控制条 36px 高，需避开
-            if (root.currentTab === "yuv") return 36
+            if (root.currentTab === "media") return 36
             // stream：StreamView 底部有 36px 全局总控栏（进度条+播放按钮），需避开
-            if (root.currentTab === "stream") return 36
+            
             return 0
         }
         // 宽度策略：
@@ -2428,9 +2442,10 @@ ApplicationWindow {
         visible: root.rightSidebarOpen
         z: 200
         sourceComponent: {
-            if (root.currentTab === "yuv") return yuvStatsPanelComp
+            if (mediaAnalysisView && mediaAnalysisView.activeKind === "stream") return streamPanelComp
+            if (root.currentTab === "media") return yuvStatsPanelComp
             if (root.currentTab === "play") return playComparePanelComp
-            if (root.currentTab === "stream") return streamPanelComp
+            
             return null
         }
     }
@@ -2445,16 +2460,16 @@ ApplicationWindow {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.bottomMargin: {
-            if (root.currentTab === "yuv") return 36
-            if (root.currentTab === "stream") return 36
+            if (root.currentTab === "media") return 36
+            
             return 0
         }
         width: root.streamSidebarEffectiveW
         z: 199
         visible: root.rightSidebarOpen
                  && root.currentTab !== "image"
-                 && !((root.currentTab === "stream" && root.streamSidebarFloating)
-                      || (root.currentTab === "yuv" && root.yuvSidebarFloating))
+                 && !((mediaAnalysisView && mediaAnalysisView.activeKind === "stream" && root.streamSidebarFloating)
+                      || (mediaAnalysisView && mediaAnalysisView.activeKind === "yuv" && root.yuvSidebarFloating))
         acceptedButtons: Qt.NoButton  // 不拦截任何点击，透传给下方
         onWheel: function(wheel) {
             // 消费滚轮事件，阻止穿透到 ImageView
@@ -2478,9 +2493,9 @@ ApplicationWindow {
         // 命中区中心与 sidebar 左边缘对齐
         x: rightSidebarLoader.x - 3
         width: 6
-        visible: (root.currentTab === "stream" || root.currentTab === "yuv")
+        visible: root.currentTab === "media"
                  && root.rightSidebarOpen
-                 && !(root.currentTab === "stream" ? root.streamSidebarFloating
+                 && !((mediaAnalysisView && mediaAnalysisView.activeKind === "stream") ? root.streamSidebarFloating
                                                   : root.yuvSidebarFloating)
         z: 201
         color: streamSidebarSplitterMA.pressed
@@ -2547,16 +2562,16 @@ ApplicationWindow {
                 const maxByWin = Math.max(root.streamSidebarMinW, root.width - 400)
                 const maxW = Math.min(root.streamSidebarMaxW, maxByWin)
                 const clamped = Math.max(root.streamSidebarMinW, Math.min(maxW, nw))
-                if (root.currentTab === "yuv")
-                    root.yuvSidebarUserWidth = clamped
-                else
+                if (mediaAnalysisView && mediaAnalysisView.activeKind === "stream")
                     root.streamSidebarUserWidth = clamped
+                else
+                    root.yuvSidebarUserWidth = clamped
             }
             onDoubleClicked: {
-                if (root.currentTab === "yuv")
-                    root.yuvSidebarUserWidth = 320
-                else
+                if (mediaAnalysisView && mediaAnalysisView.activeKind === "stream")
                     root.streamSidebarUserWidth = 320
+                else
+                    root.yuvSidebarUserWidth = 320
             }
         }
     }
@@ -2930,16 +2945,19 @@ Component {
     readonly property int streamSidebarMinW: 260
     readonly property int streamSidebarMaxW: 640
     readonly property int streamSidebarEffectiveW: {
-        if (root.currentTab === "stream") return root.streamSidebarUserWidth
-        if (root.currentTab === "yuv") return root.yuvSidebarUserWidth
+        if (mediaAnalysisView && mediaAnalysisView.activeKind === "stream") return root.streamSidebarUserWidth
+        if (root.currentTab === "media") return root.yuvSidebarUserWidth
         return 320
     }
     Component {
         id: streamPanelComp
         StreamInfoCard {
-            slot: (typeof streamViewComp !== "undefined" && streamViewComp.effectiveSlot !== undefined)
-                  ? streamViewComp.effectiveSlot : 0
-            pinnedBlock: (typeof streamViewComp !== "undefined") ? streamViewComp.pinnedBlock : null
+            slot: (mediaAnalysisView && mediaAnalysisView.streamHost
+                   && mediaAnalysisView.streamHost.item
+                   && mediaAnalysisView.streamHost.item.effectiveSlot !== undefined)
+                  ? mediaAnalysisView.streamHost.item.effectiveSlot : 0
+            pinnedBlock: (mediaAnalysisView && mediaAnalysisView.streamHost && mediaAnalysisView.streamHost.item)
+                         ? mediaAnalysisView.streamHost.item.pinnedBlock : null
             floating: root.streamSidebarFloating
             onFloatingChanged: root.streamSidebarFloating = floating
         }
@@ -3195,7 +3213,7 @@ Component {
     Connections {
         target: YuvBridge
         function onSlotCountChanged() {
-            if (root.currentTab === "yuv") {
+            if (root.currentTab === "media" && (!mediaAnalysisView || mediaAnalysisView.activeKind === "yuv")) {
                 if (YuvBridge.slotCount === 0 && root.rightSidebarOpen)
                     root.rightSidebarOpen = false
                 else if (YuvBridge.slotCount > 0 && root._prevYuvSlots <= 0
@@ -3211,7 +3229,7 @@ Component {
     Connections {
         target: StreamBridge
         function onSlotCountChanged() {
-            if (root.currentTab === "stream") {
+            if (root.currentTab === "media" && mediaAnalysisView && mediaAnalysisView.activeKind === "stream") {
                 if (StreamBridge.slotCount === 0 && root.rightSidebarOpen)
                     root.rightSidebarOpen = false
                 else if (StreamBridge.slotCount > 0 && root._prevStreamSlots <= 0
@@ -3223,23 +3241,13 @@ Component {
     }
     // 图片分析模块不再使用这里的右侧栏：图片通道数量变化时不改动右侧栏的开关状态。
 
-    // ── YUV 分析视图：外层 host 用 rightMargin 腾位（与 StreamView 相同）──
-    // 不要用 anchors.right: sidebar.left 的三元锚点，Qt 里动态换 AnchorLine 经常不重算宽度。
-    Item {
-        id: yuvPlayHost
-        anchors.left: (YuvBridge.slotCount > 0) ? parent.left : leftNavBar.right
-        anchors.right: parent.right
-        anchors.rightMargin: (root.currentTab === "yuv" && root.rightSidebarOpen && !root.yuvSidebarFloating)
-                             ? root.yuvSidebarUserWidth : 0
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        visible: root.currentTab === "yuv"
-        clip: true
-
-        YuvSetupView {
-            id: yuvView
-            anchors.fill: parent
-        }
+    // ══════════════ 媒体分析视图（独立工作区，拆分至 MediaAnalysisView.qml）══════════════
+    // 左侧混合历史素材库（YUV / 码流），中间按类型复用 YuvSetupView / StreamView，
+    // 右侧沿用 rightSidebarLoader（YuvStatsPanel / streamPanelComp）。
+    MediaAnalysisView {
+        id: mediaAnalysisView
+        anchors.fill: parent
+        visible: root.currentTab === "media"
     }
 
     // ══════════════ 左侧主导航栏 ══════════════
@@ -3265,26 +3273,6 @@ Component {
         onSwitchTab: function(tab) { root.currentTab = tab }
         onRequestOpenFile: fileDialogs.addDialog.open()
         onRequestMultiGroup: multiGroupDialog.showAndRefresh()
-    }
-
-    // ══════════════ 码流分析视图（拆分至 StreamView.qml） ══════════════
-    // 仿 YuvSetupView 的两阶段锚点策略：
-    //   · setup 阶段（slotCount === 0）→ 让出左侧导航栏（anchors.left = leftNavBar.right）
-    //   · render 阶段（slotCount > 0） → 铺满整个 contentItem（沉浸满屏）
-    // 右侧栏腾位策略（2026-09-16）：
-    //   · stream tab 右侧栏关闭，或悬浮模式（floating）→ 铺满
-    //   · stream tab 右侧栏打开且为腾位模式 → 右缘左移 streamSidebarUserWidth，让出右侧栏空间
-    StreamView {
-        id: streamViewComp
-        anchors.left: (StreamBridge.slotCount > 0) ? parent.left : leftNavBar.right
-        anchors.right: parent.right
-        anchors.rightMargin: (root.currentTab === "stream" && root.rightSidebarOpen && !root.streamSidebarFloating)
-                             ? root.streamSidebarUserWidth : 0
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        visible: root.currentTab === "stream"
-        currentSlot: 0
-        onSwitchTab: function(tab) { root.currentTab = tab }
     }
 
     // ════════════ 图片分析模块（拆分至 ImageView.qml） ══════════════

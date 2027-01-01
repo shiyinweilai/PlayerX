@@ -78,7 +78,7 @@ Item {
                     }
                 }
 
-                // YUV 分析
+                // 媒体分析（YUV + 码流）
                 Rectangle {
                     Layout.preferredWidth: 190
                     Layout.preferredHeight: 120
@@ -90,15 +90,15 @@ Item {
                         anchors.centerIn: parent
                         spacing: 8
                         Text { Layout.alignment: Qt.AlignHCenter; text: "🎞"; font.pixelSize: 34 }
-                        Text { Layout.alignment: Qt.AlignHCenter; text: "YUV 分析"; color: "#e8e8ec"; font.pixelSize: 15; font.bold: true }
-                        Text { Layout.alignment: Qt.AlignHCenter; text: "裸数据逐帧查看"; color: "#9aa0a6"; font.pixelSize: 12 }
+                        Text { Layout.alignment: Qt.AlignHCenter; text: "媒体分析"; color: "#e8e8ec"; font.pixelSize: 15; font.bold: true }
+                        Text { Layout.alignment: Qt.AlignHCenter; text: "YUV 裸数据 · 码流解析"; color: "#9aa0a6"; font.pixelSize: 12 }
                     }
                     MouseArea {
                         id: homeCardYuvMA
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: homeViewRoot.switchTab("yuv")
+                        onClicked: homeViewRoot.switchTab("media")
                     }
                 }
 
@@ -126,29 +126,6 @@ Item {
                     }
                 }
 
-                // 码流分析
-                Rectangle {
-                    Layout.preferredWidth: 190
-                    Layout.preferredHeight: 120
-                    radius: 10
-                    color: homeCardStreamMA.containsMouse ? "#2a3a55" : "#1e1e24"
-                    border.color: homeCardStreamMA.containsMouse ? "#3a78c8" : "#3a3a44"
-                    border.width: 1
-                    ColumnLayout {
-                        anchors.centerIn: parent
-                        spacing: 8
-                        Text { Layout.alignment: Qt.AlignHCenter; text: "📡"; font.pixelSize: 34 }
-                        Text { Layout.alignment: Qt.AlignHCenter; text: "码流分析"; color: "#e8e8ec"; font.pixelSize: 15; font.bold: true }
-                        Text { Layout.alignment: Qt.AlignHCenter; text: "裸码流解析（开发中）"; color: "#9aa0a6"; font.pixelSize: 12 }
-                    }
-                    MouseArea {
-                        id: homeCardStreamMA
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: homeViewRoot.switchTab("stream")
-                    }
-                }
             }
 
             // ── 快速打开 ──
