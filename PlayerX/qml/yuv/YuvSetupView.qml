@@ -318,15 +318,19 @@ Item {
             for (let i = 0; i < list.length; ++i) {
                 let ix, iy, iw, ih
                 if (isGrid) {
-                    iw = yuvFileGridView.cellWidth; ih = yuvFileGridView.cellHeight
-                    ix = (i % yuvFileGridView.columns) * iw
-                    iy = Math.floor(i / yuvFileGridView.columns) * ih
+                    // 按卡片真实矩形判断：卡片位于单元格左上角，宽高各比单元格小 8，
+                    // 右侧和下方是缝隙。坐标与框选层一致（均为网格视图坐标系）。
+                    const cw = yuvFileGridView.cellWidth, ch = yuvFileGridView.cellHeight
+                    iw = cw - 8; ih = ch - 8
+                    ix = (i % yuvFileGridView.columns) * cw
+                    iy = Math.floor(i / yuvFileGridView.columns) * ch
+                    iy -= yuvFileGridView.contentY
                 } else {
                     iw = yuvFileListView.width; ih = 38
                     ix = 0
                     iy = i * (ih + 2)
+                    iy -= yuvFileListView.contentY
                 }
-                iy -= isGrid ? yuvFileGridView.contentY : yuvFileListView.contentY
                 if (vx < ix + iw && ix < vx + vw && vy < iy + ih && iy < vy + vh) out.push(list[i])
             }
             return out
@@ -1164,6 +1168,29 @@ Item {
                                     }
                                 }
                             }
+
+                            // 缝隙转发层：盖在可见区域之上，自己不画任何东西。
+                            // 按在卡片上时不处理（交给卡片，单击 / 右键照旧）；
+                            // 按在卡片之间或四周的缝隙上时接管，并转给外部的框选层。
+                            // 没有它时，缝隙里的按下会先被 GridView 当作拖拽滚动接住，
+                            // 外面的框选层收不到，所以只能从网格下方的空白开始框选。
+                            // 注意：直接写在 Flickable 里的子项会被放进滚动内容区并跟着
+                            // 内容滚动，所以这里显式把父级指定为 GridView 本身，让它
+                            // 固定在可见区域上；这样它的坐标与可见区域一致。
+                            MouseArea {
+                                id: gridGapMa
+                                parent: yuvFileGridView
+                                anchors.fill: parent
+                                z: 50
+                                acceptedButtons: Qt.LeftButton
+                                onPressed: (m) => {
+                                    if (gridBandMa._gridPressOnCard(m.x, m.y)) { m.accepted = false; return }
+                                    gridBandMa.bandStart(m.x, m.y)
+                                }
+                                onPositionChanged: (m) => gridBandMa.bandMove(m.x, m.y)
+                                onReleased: (m) => gridBandMa.bandEnd()
+                                onCanceled: gridBandMa.bandEnd()
+                            }
                         }
                     }
                 }
@@ -1260,10 +1287,14 @@ Item {
                 }
                 MouseArea {
                     id: listBandMa
-                    // 与 yuvListArea 同为卡片直接子节点：用其几何定位（不能 anchors.fill 到
-                    // ColumnLayout 内部的 ListView，QML 只允许锚到 parent 或 sibling）。
-                    x: yuvListArea.x + 4
-                    y: yuvListArea.y + 4
+                    // 与网格框选层同理：直接用列表视图映射到本层父级坐标系的
+                    // 位置，避免 yuvListArea 坐标基准不同带来的偏移。
+                    x: { const _w = yuvFileListView.width, _h = yuvFileListView.height,
+                                _lx = yuvListArea.x, _ly = yuvListArea.y
+                         return yuvFileListView.mapToItem(parent, 0, 0).x }
+                    y: { const _w = yuvFileListView.width, _h = yuvFileListView.height,
+                                _lx = yuvListArea.x, _ly = yuvListArea.y
+                         return yuvFileListView.mapToItem(parent, 0, 0).y }
                     width: yuvFileListView.width
                     height: yuvFileListView.height
                     enabled: yuvFileListView.visible
@@ -1310,8 +1341,18 @@ Item {
                 }
                 MouseArea {
                     id: gridBandMa
-                    x: yuvListArea.x + 8
-                    y: yuvListArea.y + 8
+                    // 框选层坐标必须与网格视图完全重合：yuvListArea 在带边距的
+                    // ColumnLayout 里，直接写 yuvListArea.x + 8 会少算 ColumnLayout
+                    // 的边距（水平 12、垂直 8），导致画出来的框比实际命中区域偏上，
+                    // 选中范围比框多出下面一行。这里直接取网格视图映射到本层父级
+                    // 坐标系的位置；额外读取尺寸与 yuvListArea 坐标，让绑定在
+                    // 窗口缩放 / 布局变化时重新计算（mapToItem 结果本身不被绑定追踪）。
+                    x: { const _w = yuvFileGridView.width, _h = yuvFileGridView.height,
+                                _lx = yuvListArea.x, _ly = yuvListArea.y
+                         return yuvFileGridView.mapToItem(parent, 0, 0).x }
+                    y: { const _w = yuvFileGridView.width, _h = yuvFileGridView.height,
+                                _lx = yuvListArea.x, _ly = yuvListArea.y
+                         return yuvFileGridView.mapToItem(parent, 0, 0).y }
                     width: yuvFileGridView.width
                     height: yuvFileGridView.height
                     enabled: yuvFileGridView.visible
@@ -1326,25 +1367,51 @@ Item {
                         visible: false
                         color: "#33ffffff"; border.color: "#ffffff"; border.width: 1; z: 90
                     }
-                    onPressed: (m) => {
-                        if (yuvFileGridView.indexAt(m.x, m.y + yuvFileGridView.contentY) >= 0) { m.accepted = false; return }
+                    // 判断网格坐标 (gx, gy) 是否落在卡片本身上。
+                    // GridView.indexAt 按整个单元格判定，而卡片只占单元格左上角
+                    //（宽高各比单元格小 8），单元格右侧和下方的缝隙也会返回索引，
+                    // 所以要再换算格内偏移确认是否真的按在卡片上。
+                    function _gridPressOnCard(gx, gy) {
+                        const gv = yuvFileGridView
+                        const contentY = gy + gv.contentY
+                        const col = Math.floor(gx / gv.cellWidth)
+                        const row = Math.floor(contentY / gv.cellHeight)
+                        if (col < 0 || col >= gv.columns || row < 0) return false
+                        const idx = row * gv.columns + col
+                        if (idx >= gv.count) return false
+                        const lx = gx - col * gv.cellWidth
+                        const ly = contentY - row * gv.cellHeight
+                        return lx >= 0 && lx < gv.cellWidth - 8 && ly >= 0 && ly < gv.cellHeight - 8
+                    }
+                    // 框选三步：开始 / 移动 / 结束。坐标均为 GridView 自身坐标系（不含滚动偏移）。
+                    function bandStart(gx, gy) {
                         banding = true
-                        ax = m.x; ayC = m.y + yuvFileGridView.contentY
-                        curX = m.x; curY = m.y
+                        ax = gx; ayC = gy + yuvFileGridView.contentY
+                        curX = gx; curY = gy
                         gridBand.visible = true
-                        gridBand.x = m.x; gridBand.y = m.y; gridBand.width = 0; gridBand.height = 0
+                        gridBand.x = gx; gridBand.y = gy; gridBand.width = 0; gridBand.height = 0
                         yuvSetupView._setSelectedFromBand([])
                     }
-                    onPositionChanged: (m) => {
+                    function bandMove(gx, gy) {
                         if (!banding) return
-                        curX = m.x; curY = m.y
-                        applyBand(m.x, m.y)
-                        const d = m.y < 20 ? -Math.min(1, (20 - m.y) / 20)
-                                           : m.y > height - 20 ? Math.min(1, (m.y - (height - 20)) / 20) : 0
+                        curX = gx; curY = gy
+                        applyBand(gx, gy)
+                        const d = gy < 20 ? -Math.min(1, (20 - gy) / 20)
+                                           : gy > height - 20 ? Math.min(1, (gy - (height - 20)) / 20) : 0
                         bandScroll.view = yuvFileGridView; bandScroll.ma = gridBandMa; bandScroll.dir = d
                         if (d !== 0 && !bandScroll.running) bandScroll.restart()
                         else if (d === 0 && bandScroll.running) bandScroll.stop()
                     }
+                    function bandEnd() {
+                        bandScroll.stop()
+                        if (banding && gridBand.width < 4 && gridBand.height < 4) yuvSetupView._clearSelection()
+                        banding = false; gridBand.visible = false
+                    }
+                    onPressed: (m) => {
+                        if (_gridPressOnCard(m.x, m.y)) { m.accepted = false; return }
+                        bandStart(m.x, m.y)
+                    }
+                    onPositionChanged: (m) => bandMove(m.x, m.y)
                     function applyBand(px, py) {
                         const bx = Math.min(ax, px), bw = Math.abs(px - ax)
                         const by = ayC - yuvFileGridView.contentY
@@ -1352,11 +1419,8 @@ Item {
                         gridBand.x = bx; gridBand.y = byv; gridBand.width = bw; gridBand.height = bh
                         yuvSetupView._setSelectedFromBand(yuvSetupView._bandPaths(true, bx, byv, bw, bh))
                     }
-                    onReleased: {
-                        bandScroll.stop()
-                        if (banding && gridBand.width < 4 && gridBand.height < 4) yuvSetupView._clearSelection()
-                        banding = false; gridBand.visible = false
-                    }
+                    onReleased: bandEnd()
+
                     onCanceled: { bandScroll.stop(); banding = false; gridBand.visible = false }
                 }
 
