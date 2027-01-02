@@ -13,6 +13,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import PlayerX 1.0
+import "image"
 
 Item {
     id: ma
@@ -20,6 +21,7 @@ Item {
 
     property bool libraryCollapsed: false
     property bool fullscreenMode: false
+    property bool listMode: false              // 默认网格预览；可切列表模式
     property string activeKind: "yuv"          // "yuv" | "stream"
     property string query: ""
     readonly property bool _rightOpen: root.rightSidebarOpen
@@ -205,6 +207,212 @@ Item {
             }
         }
     }
+    function _anchorRange(anchor, clicked, count, currentSelected) {
+        const next = Object.assign({}, currentSelected)
+        const lo = Math.min(anchor, clicked), hi = Math.max(anchor, clicked)
+        const items = visibleItems()
+        for (let i = lo; i <= hi && i < count && i < items.length; ++i)
+            next[items[i].path] = true
+        return next
+    }
+    function onAssetClicked(p, kind, index, modifiers, viewCount, itemAtFn) {
+        const ctrl = (modifiers & Qt.ControlModifier) !== 0
+        const shift = (modifiers & Qt.ShiftModifier) !== 0
+        let next = {}
+        let shouldOpen = false
+        if (shift && _anchorIndex >= 0) {
+            next = Object.assign({}, _selectedFiles)
+            const lo = Math.min(_anchorIndex, index), hi = Math.max(_anchorIndex, index)
+            for (let i = lo; i <= hi && i < viewCount && i < visibleItems().length; ++i) {
+                const it = itemAtFn ? itemAtFn(i) : visibleItems()[i]
+                if (it) next[it] = true
+            }
+        } else if (ctrl) {
+            next = Object.assign({}, _selectedFiles)
+            if (next[p]) delete next[p]; else next[p] = true
+            _anchorIndex = index
+        } else {
+            next = { [p]: true }
+            _anchorIndex = index
+            shouldOpen = true
+        }
+        _selectedFiles = next
+        if (shouldOpen) {
+            activeKind = kind
+            openSelected()
+        }
+    }
+    function onAssetDoubleClicked(p) {
+        _selectedFiles = ({ [p]: true })
+        openSelected()
+    }
+
+    // ── 右键菜单（恢复 YuvSetupView 原有能力，适配新左栏）──
+    property var _ctxPaths: []
+    property bool batchExporting: false
+    property string batchExportStatus: ""
+    property string batchExportPath: ""
+    property bool batchExportOk: false
+    property real batchExportRatio: 0
+    property int batchExportFirstUi: 1
+    property int batchExportLastUi: 0
+    property int batchExportGopSize: 32
+    property bool batchExpGop: true
+    property bool batchExpHistSummary: true
+    property bool batchExpHistBins: false
+    property bool batchExpGradient: true
+    property bool batchExpFeatures: true
+    TextEdit { id: ctxClipHelper; visible: false; width: 0; height: 0 }
+    function _copyPathsToClipboard(paths) {
+        ctxClipHelper.text = paths.join("\n")
+        ctxClipHelper.selectAll()
+        ctxClipHelper.copy()
+        ctxClipHelper.deselect()
+        ctxClipHelper.text = ""
+    }
+    function rightClickAsset(p, maItem, mx, my) {
+        console.log("[MEDIA RIGHT] reached, path:", p)
+        _ctxPaths = _selectedFiles[p] ? _selectedPathsOfKind(kindOf(p)) : [p]
+        const ov = typeof Overlay !== "undefined" && ma.Overlay ? ma.Overlay.overlay : null
+        const base = ov || ma
+        const gp = maItem.mapToItem(base, mx, my)
+        if (ov) assetCtxMenu.parent = ov
+        assetCtxMenu.x = Math.max(8, Math.min(gp.x, base.width - 204))
+        assetCtxMenu.y = Math.max(8, Math.min(gp.y + 4, base.height - 196))
+        console.log("[MEDIA RIGHT] open at", assetCtxMenu.x, assetCtxMenu.y, "ctx", _ctxPaths.length)
+        Qt.callLater(function() { assetCtxMenu.open() })
+    }
+    function removePathsFromHistory(paths) {
+        const yuvRemove = paths.filter(p => kindOf(p) === "yuv")
+        const streamRemove = paths.filter(p => kindOf(p) === "stream")
+        if (yuvRemove.length > 0) {
+            const arr = YuvBridge.yuvFileList().filter(p => yuvRemove.indexOf(p) < 0)
+            YuvBridge.setYuvFileList(arr)
+        }
+        if (streamRemove.length > 0) {
+            const arr = StreamBridge.streamFileList().filter(p => streamRemove.indexOf(p) < 0)
+            StreamBridge.setStreamFileList(arr)
+        }
+        const sel = Object.assign({}, _selectedFiles)
+        for (let i = 0; i < paths.length; ++i) delete sel[paths[i]]
+        _selectedFiles = sel
+        refreshHistory()
+    }
+    function parseFilenameParams(filePath) {
+        const name = baseName(filePath)
+        const parts = name.replace(/\.[^.]+$/, "").split('_')
+        let w = 0, h = 0, fps = 0, is10bit = false, whIdx = -1
+        for (let i = 0; i < parts.length; ++i) {
+            if (/^10bit$/i.test(parts[i])) { is10bit = true; continue }
+            const m = parts[i].match(/^(\d+)[xX](\d+)$/)
+            if (m && whIdx < 0) {
+                const pw = parseInt(m[1]), ph = parseInt(m[2])
+                if (pw >= 16 && pw <= 16384 && ph >= 16 && ph <= 16384) {
+                    w = pw; h = ph; whIdx = i
+                }
+            }
+        }
+        if (whIdx >= 0 && whIdx + 1 < parts.length) {
+            const f = parseFloat(parts[whIdx + 1])
+            if (!isNaN(f) && f >= 1 && f <= 240) fps = f
+        }
+        return { width: w, height: h, fps: fps, is10bit: is10bit }
+    }
+    function resolveExportJob(path) {
+        let w = 1920, h = 1080, fmt = "yuv420p", fps = 30.0
+        const stored = YuvBridge.yuvFileParams(path)
+        if (stored && stored.length > 0) {
+            const parts = stored.split('|')
+            const wh = parts[0].split('x')
+            if (wh.length === 2) { w = parseInt(wh[0]) || 1920; h = parseInt(wh[1]) || 1080 }
+            if (parts.length >= 2 && parts[1].length > 0) fmt = parts[1]
+            if (parts.length >= 3) fps = parseFloat(parts[2]) || 30.0
+        } else {
+            const parsed = parseFilenameParams(path)
+            if (parsed.width > 0) w = parsed.width
+            if (parsed.height > 0) h = parsed.height
+            if (parsed.fps > 0) fps = parsed.fps
+            if (parsed.is10bit && fmt.indexOf("10") < 0) fmt = fmt + "10le"
+            YuvBridge.setYuvFileParams(path, w + "x" + h + "|" + fmt + "|" + fps + "|" + (parsed.is10bit ? 10 : 8))
+        }
+        return { path: path, width: w, height: h, format: fmt, fps: fps }
+    }
+    function applyBatchExportRange() {
+        const a = Math.max(1, parseInt(ma.batchExportFirstField.text) || 1)
+        const lastTxt = ma.batchExportLastField.text ? ma.batchExportLastField.text.trim() : ""
+        const b = lastTxt.length === 0 ? 0 : Math.max(1, parseInt(lastTxt) || 0)
+        const g = Math.max(1, Math.min(4096, parseInt(ma.batchExportGopField.text) || 32))
+        batchExportFirstUi = a; batchExportLastUi = b; batchExportGopSize = g
+        ma.batchExportFirstField.text = String(a)
+        if (b > 0) ma.batchExportLastField.text = String(b)
+        return { a: a, b: b, g: g }
+    }
+    function startFeatureExport() {
+        const paths = _ctxPaths.length > 0 ? _ctxPaths : _selectedPathsOfKind("yuv")
+        const yuvPaths = paths.filter(p => kindOf(p) === "yuv")
+        if (yuvPaths.length === 0) {
+            batchExportStatus = "请选择要导出的 YUV 文件"
+            return
+        }
+        const r = applyBatchExportRange()
+        const jobs = yuvPaths.map(p => resolveExportJob(p))
+        batchExporting = true
+        batchExportOk = false
+        batchExportPath = ""
+        batchExportRatio = 0
+        batchExportStatus = "正在导出 " + jobs.length + " 个序列…"
+        YuvBridge.startExportFrameStatsBatch(jobs, {
+            histSummary: batchExpHistSummary,
+            histBins: batchExpHistBins,
+            gradient: batchExpGradient,
+            features: batchExpFeatures,
+            gopSummary: batchExpGop,
+            gopSize: r.g,
+            firstFrame: r.a - 1,
+            lastFrame: r.b > 0 ? (r.b - 1) : -1
+        })
+    }
+    Connections {
+        target: YuvBridge
+        function onStatsExportProgress(message, ratio) {
+            batchExporting = true
+            batchExportStatus = message
+            batchExportRatio = ratio
+        }
+        function onStatsExportFinished(ok, message, path) {
+            batchExporting = false
+            batchExportOk = ok
+            batchExportStatus = message
+            batchExportPath = path || ""
+        }
+    }
+
+    function startAssetDrag(p) { ma._draggingPath = p }
+    function updateAssetDrag(p, maItem, x, y) {
+        if (!(maItem.pressedButtons & Qt.LeftButton)) return
+        const pt = maItem.mapToItem(ma, x, y)
+        if (!maItem.dragging) {
+            if (Math.hypot(pt.x - maItem.pressX, pt.y - maItem.pressY) < 8) return
+            maItem.dragging = true
+            ma._manualDragging = true
+            ma._suppressClickPath = p
+        }
+        ma._dragX = pt.x
+        ma._dragY = pt.y
+        const top = centerHost.mapToItem(ma, 0, 0)
+        ma._dragInCenter = pt.x >= top.x && pt.x <= top.x + centerHost.width
+                           && pt.y >= top.y && pt.y <= top.y + centerHost.height
+    }
+    function endAssetDrag(maItem) {
+        if (maItem.dragging) ma.finishDrag(ma._draggingPath, ma._dragX, ma._dragY)
+        maItem.dragging = false
+    }
+    function cancelAssetDrag(maItem) {
+        ma._manualDragging = false
+        ma._dragInCenter = false
+        ma._draggingPath = ""
+        maItem.dragging = false
+    }
     property var _selectedFiles: ({})
     property int _anchorIndex: -1
     property int _pendingStreamSlot: -1
@@ -307,6 +515,22 @@ Item {
                 }
                 Text { text: ma.visibleItems().length + " 项"; color: "#6a6f76"; font.pixelSize: 11 }
                 Item { Layout.fillWidth: true }
+                    Rectangle {
+                        Layout.preferredWidth: 28; Layout.preferredHeight: 26; radius: 4
+                        color: viewModeMa.containsMouse ? "#2a2e38" : "transparent"
+                        ImageEdIcon {
+                            anchors.centerIn: parent
+                            name: ma.listMode ? "grid" : "list"
+                            size: 16
+                            color: viewModeMa.containsMouse ? "#e8e8ec" : "#9aa0a6"
+                        }
+                        MouseArea {
+                        id: viewModeMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: ma.listMode = !ma.listMode
+                        ToolTip.visible: containsMouse; ToolTip.delay: 400
+                        ToolTip.text: ma.listMode ? "切换为网格预览" : "切换为列表模式"
+                    }
+                }
                 Rectangle {
                     Layout.preferredWidth: 76; Layout.preferredHeight: 26; radius: 5
                     color: "#2a5fc0"
@@ -315,9 +539,10 @@ Item {
                 }
             }
 
-            // 素材网格
+            // 默认：网格预览
             GridView {
                 id: assetGrid
+                visible: !ma.listMode
                 Layout.fillWidth: true; Layout.fillHeight: true
                 clip: true
                 model: ma.visibleItems()
@@ -356,13 +581,6 @@ Item {
                             text: kind === "yuv" ? "YUV" : "码流"
                             color: "#5a5a68"; font.pixelSize: 14; font.bold: true
                         }
-                        Rectangle {
-                            anchors.left: parent.left; anchors.top: parent.top; anchors.margins: 4
-                            width: kind === "yuv" ? 28 : 34; height: 16; radius: 3
-                            color: kind === "yuv" ? "#2a3a55" : "#3a2d55"
-                            Text { anchors.centerIn: parent; text: kind === "yuv" ? "YUV" : "码流"
-                                color: kind === "yuv" ? "#cfe0ff" : "#e0d0ff"; font.pixelSize: 9; font.bold: true }
-                        }
                     }
                     ColumnLayout {
                         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -377,75 +595,340 @@ Item {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                         hoverEnabled: true
                         preventStealing: true
+                        acceptedButtons: Qt.LeftButton
                         property bool dragging: false
                         property real pressX: 0
                         property real pressY: 0
                         onPressed: (m) => {
-                            if (m.button === Qt.LeftButton) {
-                                const pt = cardDragMa.mapToItem(ma, m.x, m.y)
-                                pressX = pt.x; pressY = pt.y
-                                dragging = false
-                                ma._draggingPath = p
-                            }
-                        }
-                        onPositionChanged: (m) => {
-                            if (!(pressedButtons & Qt.LeftButton)) return
                             const pt = cardDragMa.mapToItem(ma, m.x, m.y)
-                            if (!dragging) {
-                                if (Math.hypot(pt.x - pressX, pt.y - pressY) < 8) return
-                                dragging = true
-                                ma._manualDragging = true
-                                ma._suppressClickPath = p
-                            }
-                            ma._dragX = pt.x
-                            ma._dragY = pt.y
-                            const top = centerHost.mapToItem(ma, 0, 0)
-                            ma._dragInCenter = pt.x >= top.x && pt.x <= top.x + centerHost.width
-                                               && pt.y >= top.y && pt.y <= top.y + centerHost.height
-                        }
-                        onReleased: {
-                            if (dragging) ma.finishDrag(p, ma._dragX, ma._dragY)
+                            pressX = pt.x; pressY = pt.y
                             dragging = false
+                            ma.startAssetDrag(p)
                         }
-                        onCanceled: {
-                            ma._manualDragging = false
-                            ma._dragInCenter = false
-                            ma._draggingPath = ""
-                            dragging = false
-                        }
+                        onPositionChanged: (m) => ma.updateAssetDrag(p, cardDragMa, m.x, m.y)
+                        onReleased: ma.endAssetDrag(cardDragMa)
+                        onCanceled: ma.cancelAssetDrag(cardDragMa)
                         onClicked: (m) => {
                             if (ma._suppressClickPath === p) {
                                 ma._suppressClickPath = ""
                                 return
                             }
-                            const ctrl = (m.modifiers & Qt.ControlModifier) !== 0
-                            const shift = (m.modifiers & Qt.ShiftModifier) !== 0
-                            let next = {}
-                            let shouldOpen = false
-                            if (shift && ma._anchorIndex >= 0) {
-                                next = Object.assign({}, ma._selectedFiles)
-                                const lo = Math.min(ma._anchorIndex, index), hi = Math.max(ma._anchorIndex, index)
-                                for (let i = lo; i <= hi && i < assetGrid.count; ++i)
-                                    next[assetGrid.itemAtIndex(i).p] = true
-                            } else if (ctrl) {
-                                next = Object.assign({}, ma._selectedFiles)
-                                if (next[p]) delete next[p]; else next[p] = true
-                                ma._anchorIndex = index
-                            } else {
-                                next = { [p]: true }
-                                ma._anchorIndex = index
-                                shouldOpen = true
+                            ma.onAssetClicked(p, kind, index, m.modifiers, assetGrid.count,
+                                              function(i) {
+                                                  const it = assetGrid.itemAtIndex(i)
+                                                  return it ? it.p : null
+                                              })
+                        }
+                        onDoubleClicked: ma.onAssetDoubleClicked(p)
+                    }
+                    // 独立右键层：与原 YuvSetupView 一致，不 preventStealing，
+                    // 避免拖拽手势吞掉 macOS 右键事件。
+                    MouseArea {
+                        id: cardRightMa
+                        anchors.fill: parent
+                        z: 2
+                        acceptedButtons: Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: (m) => ma.rightClickAsset(p, cardRightMa, m.x, m.y)
+                    }
+                }
+            }
+            // 列表模式：紧凑行 + 缩略图 + 文件名/路径，复用同一套选择/拖拽逻辑
+            ListView {
+                id: assetList
+                visible: ma.listMode
+                Layout.fillWidth: true; Layout.fillHeight: true
+                clip: true
+                model: ma.visibleItems()
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                delegate: Rectangle {
+                    id: assetRow
+                    required property var modelData
+                    required property int index
+                    readonly property string p: String(modelData.path)
+                    readonly property string kind: String(modelData.kind)
+                    readonly property string thumb: String(ma._thumbCache[p] || "")
+                    readonly property bool selected: !!ma._selectedFiles[p]
+                    width: assetList.width
+                    height: 44
+                    radius: 4
+                    color: selected ? "#1e2a3e" : (rowDragMa.containsMouse ? "#1e1e26" : "transparent")
+                    border.width: selected ? 1 : 0
+                    border.color: "#3a78c8"
+
+                    Rectangle {
+                        anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        anchors.margins: 4; width: 44; radius: 3; color: "#141418"; clip: true
+                        Image {
+                            anchors.fill: parent; anchors.margins: 1
+                            visible: kind === "yuv" && thumb !== "" && thumb !== "failed"
+                            source: visible ? "data:image/png;base64," + thumb : ""
+                            fillMode: Image.PreserveAspectFit; cache: false; asynchronous: true
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            visible: !(kind === "yuv" && thumb !== "" && thumb !== "failed")
+                            text: kind === "yuv" ? "YUV" : "码流"
+                            color: "#5a5a68"; font.pixelSize: 8; font.bold: true
+                        }
+                    }
+                    ColumnLayout {
+                        anchors.left: parent.left; anchors.leftMargin: 56; anchors.right: parent.right; anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter; spacing: 0
+                        Text { Layout.fillWidth: true; text: ma.baseName(p); color: "#e8e8ec"; font.pixelSize: 11; elide: Text.ElideRight }
+                        Text { Layout.fillWidth: true; text: p; color: "#6a6f76"; font.pixelSize: 8; elide: Text.ElideMiddle }
+                    }
+                    MouseArea {
+                        id: rowDragMa
+                        hoverEnabled: true
+                        preventStealing: true
+                        acceptedButtons: Qt.LeftButton
+                        cursorShape: Qt.PointingHandCursor
+                        property bool dragging: false
+                        property real pressX: 0
+                        property real pressY: 0
+                        onPressed: (m) => {
+                            const pt = rowDragMa.mapToItem(ma, m.x, m.y)
+                            pressX = pt.x; pressY = pt.y
+                            dragging = false
+                            ma.startAssetDrag(p)
+                        }
+                        onPositionChanged: (m) => ma.updateAssetDrag(p, rowDragMa, m.x, m.y)
+                        onReleased: ma.endAssetDrag(rowDragMa)
+                        onCanceled: ma.cancelAssetDrag(rowDragMa)
+                        onClicked: (m) => {
+                            if (ma._suppressClickPath === p) {
+                                ma._suppressClickPath = ""
+                                return
                             }
-                            ma._selectedFiles = next
-                            if (shouldOpen) {
-                                ma.activeKind = kind
-                                ma.openSelected()
+                            ma.onAssetClicked(p, kind, index, m.modifiers, assetList.count,
+                                              function(i) {
+                                                  const it = assetList.itemAtIndex(i)
+                                                  return it ? it.p : null
+                                              })
+                        }
+                        onDoubleClicked: ma.onAssetDoubleClicked(p)
+                    }
+                    MouseArea {
+                        id: rowRightMa
+                        anchors.fill: parent
+                        z: 2
+                        acceptedButtons: Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: (m) => ma.rightClickAsset(p, rowRightMa, m.x, m.y)
+                    }
+                }
+            }
+        }
+    }
+
+    component AssetMenuItem: MenuItem {
+        id: assetMenuItem
+        height: 28
+        contentItem: Text {
+            text: assetMenuItem.text
+            color: assetMenuItem.enabled ? "#e8e8ec" : "#6a6f76"
+            font.pixelSize: 12
+            leftPadding: 12
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            color: assetMenuItem.enabled && assetMenuItem.hovered ? "#2a3a55" : "transparent"
+            radius: 4
+        }
+    }
+    component AssetMenuSeparator: MenuSeparator {
+        height: 1; topPadding: 4; bottomPadding: 4
+        contentItem: Rectangle { color: "#2c2c34"; implicitHeight: 1 }
+        background: Rectangle { color: "transparent" }
+    }
+    Menu {
+        id: assetCtxMenu
+        width: 196
+        topPadding: 6; bottomPadding: 6; leftPadding: 4; rightPadding: 4; spacing: 0
+        background: Rectangle {
+            implicitWidth: 196; implicitHeight: 160
+            color: "#fa17171a"; border.color: "#3a3a44"; border.width: 1; radius: 6
+        }
+        readonly property bool single: ma._ctxPaths.length === 1
+        AssetMenuItem {
+            text: "导出特征"
+            enabled: ma._ctxPaths.length > 0 && !ma.batchExporting
+            onTriggered: {
+                const yuvs = ma._ctxPaths.filter(p => ma.kindOf(p) === "yuv")
+                if (yuvs.length === 0) {
+                    ma.batchExportStatus = "码流不支持导出特征"
+                    return
+                }
+                ma.batchExportFirstUi = 1
+                ma.batchExportLastUi = 0
+                ma.batchExportStatus = ""
+                ma.batchExportPath = ""
+                ma.batchExportOk = false
+                ma.batchExportRatio = 0
+                ma.batchExportFirstField.text = "1"
+                ma.batchExportLastField.text = ""
+                ma.featureExportPopup.open()
+            }
+        }
+        AssetMenuSeparator {}
+        AssetMenuItem {
+            text: "打开文件所在位置"
+            enabled: assetCtxMenu.single
+            onTriggered: Fs.revealInFileManager(ma._ctxPaths[0])
+        }
+        AssetMenuItem {
+            text: "复制文件路径"
+            enabled: ma._ctxPaths.length > 0
+            onTriggered: ma._copyPathsToClipboard(ma._ctxPaths)
+        }
+        AssetMenuSeparator {}
+        AssetMenuItem {
+            text: ma._ctxPaths.length > 1
+                  ? "从列表移除（" + ma._ctxPaths.length + " 个文件）" : "从列表移除"
+            enabled: ma._ctxPaths.length > 0
+            onTriggered: ma.removePathsFromHistory(ma._ctxPaths.slice())
+        }
+    }
+
+    // 批量导出特征弹窗（与 YuvSetupView 右键「导出特征」完整一致）
+    Popup {
+        id: featureExportPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        padding: 0
+        closePolicy: ma.batchExporting ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+        background: Rectangle { color: "#16181d"; radius: 10; border.color: "#2c3138"; border.width: 1 }
+        Column {
+            width: 368
+            Item {
+                width: parent.width; height: 44
+                Text { anchors.left: parent.left; anchors.leftMargin: 16; anchors.verticalCenter: parent.verticalCenter
+                    text: "批量导出特征"; color: "#e8eaed"; font.pixelSize: 14; font.bold: true }
+                Text { anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter
+                    text: ma._ctxPaths.filter(p => ma.kindOf(p) === "yuv").length + " 个序列"; color: "#7d848c"; font.pixelSize: 11 }
+            }
+            Rectangle { width: parent.width; height: 1; color: "#2c3138" }
+            Column {
+                width: parent.width; padding: 16; spacing: 12
+                Text { width: parent.width - 32; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6a7078"
+                    text: "不必开始渲染。按保存参数（或文件名解析）打开每个选中序列，范围对每个文件各自截断。" }
+                Row {
+                    width: parent.width - 32; spacing: 16
+                    Column {
+                        spacing: 6
+                        Text { text: "帧范围"; color: "#8b9198"; font.pixelSize: 11 }
+                        Row {
+                            spacing: 6
+                            Rectangle {
+                                width: 72; height: 28; radius: 5; color: "#0f1114"; border.color: "#2c3138"
+                                TextField {
+                                    id: batchExportFirstField
+                                    anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                                    text: "1"; color: "#e8eaed"; font.pixelSize: 12; font.family: "Menlo"
+                                    selectByMouse: true; enabled: !ma.batchExporting
+                                    verticalAlignment: Text.AlignVCenter; background: Item {}
+                                    onEditingFinished: ma.applyBatchExportRange()
+                                }
+                            }
+                            Text { anchors.verticalCenter: parent.verticalCenter; text: "–"; color: "#6a7078"; font.pixelSize: 12 }
+                            Rectangle {
+                                width: 72; height: 28; radius: 5; color: "#0f1114"; border.color: "#2c3138"
+                                TextField {
+                                    id: batchExportLastField
+                                    anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                                    placeholderText: "全部"; placeholderTextColor: "#5a6068"
+                                    color: "#e8eaed"; font.pixelSize: 12; font.family: "Menlo"
+                                    selectByMouse: true; enabled: !ma.batchExporting
+                                    verticalAlignment: Text.AlignVCenter; background: Item {}
+                                    onEditingFinished: ma.applyBatchExportRange()
+                                }
                             }
                         }
-                        onDoubleClicked: {
-                            ma._selectedFiles = ({ [p]: true })
-                            ma.openSelected()
+                    }
+                    Column {
+                        spacing: 6
+                        Text { text: "GOP 大小"; color: "#8b9198"; font.pixelSize: 11 }
+                        Rectangle {
+                            width: 88; height: 28; radius: 5; color: "#0f1114"; border.color: "#2c3138"
+                            TextField {
+                                id: batchExportGopField
+                                anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                                text: String(ma.batchExportGopSize); color: "#e8eaed"; font.pixelSize: 12; font.family: "Menlo"
+                                selectByMouse: true; enabled: !ma.batchExporting
+                                verticalAlignment: Text.AlignVCenter; background: Item {}
+                                onEditingFinished: ma.applyBatchExportRange()
+                            }
                         }
+                    }
+                }
+                Column {
+                    width: parent.width - 32; spacing: 6
+                    Text { text: "逐帧列"; color: "#8b9198"; font.pixelSize: 11 }
+                    Grid {
+                        width: parent.width; columns: 2; columnSpacing: 6; rowSpacing: 6
+                        Repeater {
+                            model: [
+                                { k: "batchExpHistSummary", t: "直方摘要", s: "均值 / 方差 / 极值" },
+                                { k: "batchExpHistBins", t: "直方桶", s: "Y/U/V 整列" },
+                                { k: "batchExpGradient", t: "梯度纹理", s: "四向 · Lap · Ten" },
+                                { k: "batchExpFeatures", t: "帧级特征", s: "TI / 限幅 / 块方差" }
+                            ]
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: 160; height: 40; radius: 6
+                                color: ma[modelData.k] ? "#1c2430" : "#121417"
+                                border.color: ma[modelData.k] ? "#3a6fd8" : "#2c3138"
+                                Text { anchors.left: parent.left; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                                    text: (ma[modelData.k] ? "✓  " : "    ") + modelData.t + "（" + modelData.s + "）"
+                                    color: "#e0e3e7"; font.pixelSize: 11 }
+                                MouseArea { anchors.fill: parent; enabled: !ma.batchExporting; cursorShape: Qt.PointingHandCursor
+                                    onClicked: ma[modelData.k] = !ma[modelData.k] }
+                            }
+                        }
+                    }
+                }
+                Text { visible: ma.batchExportStatus.length > 0; text: ma.batchExportStatus
+                    color: ma.batchExportOk && !ma.batchExporting ? "#6fbf73" : "#9aa0a6"; font.pixelSize: 11; wrapMode: Text.WordWrap; width: parent.width - 32 }
+                Row {
+                    spacing: 8
+                    Rectangle {
+                        visible: ma.batchExportOk && ma.batchExportPath.length > 0 && !ma.batchExporting
+                        width: 116; height: 28; radius: 5; color: "#252528"; border.color: "#3a3a44"
+                        Text { anchors.centerIn: parent; text: "打开所在文件夹"; color: "#cccccc"; font.pixelSize: 12 }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: Fs.revealInFileManager(ma.batchExportPath) }
+                    }
+                    Rectangle {
+                        width: 72; height: 28; radius: 5; color: ma.batchExporting ? "#807a2e2e" : "#2a5fc0"
+                        Text { anchors.centerIn: parent; text: ma.batchExporting ? "停止" : "导出"; color: "#fff"; font.pixelSize: 12 }
+                        MouseArea {
+                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (ma.batchExporting) { YuvBridge.stopExportFrameStats(); return }
+                                const r = ma.applyBatchExportRange()
+                                const paths = ma._ctxPaths.filter(p => ma.kindOf(p) === "yuv")
+                                if (paths.length === 0) { ma.batchExportStatus = "请先选择要导出的文件"; return }
+                                const jobs = paths.map(p => ma.resolveExportJob(p))
+                                ma.batchExporting = true; ma.batchExportOk = false; ma.batchExportPath = ""
+                                ma.batchExportRatio = 0
+                                ma.batchExportStatus = "正在导出 " + jobs.length + " 个序列…"
+                                YuvBridge.startExportFrameStatsBatch(jobs, {
+                                    histSummary: ma.batchExpHistSummary, histBins: ma.batchExpHistBins,
+                                    gradient: ma.batchExpGradient, features: ma.batchExpFeatures,
+                                    gopSummary: ma.batchExpGop, gopSize: r.g,
+                                    firstFrame: r.a - 1, lastFrame: r.b > 0 ? (r.b - 1) : -1
+                                })
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 72; height: 28; radius: 5; color: "#2a2a32"
+                        Text { anchors.centerIn: parent; text: "关闭"; color: "#cccccc"; font.pixelSize: 12 }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: featureExportPopup.close() }
                     }
                 }
             }
